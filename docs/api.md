@@ -904,6 +904,11 @@ whose job is older than the repository's newest twenty is still found.
 
 ### Release management calls
 
+`GithubClient` lives in `src/repos/github.ts`; the REST payload shapes and the
+`mapRepo` / `mapWorkflowRun` / `mapRelease` functions that turn them into the
+client's return types live in `src/repos/payloads.ts` (#1355), so an endpoint's
+payload is read in one place and its transport in another.
+
 `GithubClient` carries the release writes and reads used by `src/releases/release.ts`:
 `commitExists` (`GET /commits/{sha}`, `false` on 404, so a hand-typed SHA is a
 named refusal instead of a crash), `listTags` (paginated tags with their commit),

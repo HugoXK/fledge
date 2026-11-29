@@ -3505,6 +3505,14 @@ GitHub writes use `GithubClient.createBranch` (`POST /git/refs`) and
 `GithubClient.putFile` (`PUT /contents/:path`, with the blob SHA when updating).
 Nothing force-pushes and nothing merges the gate pull request.
 
+The client is split by concern under `src/repos/` (#1355). `github.ts` keeps the
+transport — `request`, the rate-limit budget, retries, the bounded log fetch —
+and the endpoint methods that assemble one request each; `payloads.ts` owns the
+REST payload shapes and the `mapRepo` / `mapWorkflowRun` / `mapRelease` functions
+that turn a payload into the types the rest of the platform reads. The mapping
+layer never fetches, so a new endpoint is one method in the client instead of
+another block of mapping in a file under the arch ratchet.
+
 ## Release tags for hosted repositories
 
 `src/releases/release.ts` turns a maintainer's release request into either a
