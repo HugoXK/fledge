@@ -571,7 +571,11 @@ reachability is not the test — the commit's pull request list is. The same sha
 with an unmerged or unfindable pull request still publishes `failure` naming the
 missing base, and a run whose evidence cannot be read publishes `failure` with the
 reason rather than silence. The skip is logged with the branch of the decision
-that fired, so a later reader can tell a skip from a failure.
+that fired, so a later reader can tell a skip from a failure. The payload is one
+callable function (`payloadDecision`) that reads the unsettled required jobs
+before it builds anything — that order is what keeps a half-settled run from
+publishing a verdict — so a test drives `checkRunPayload` and the `judgedBase` it
+carries without a token and without a check-run write.
 
 A job that keeps its required name and changes what it does is a separate hole
 (#1108): the publisher matches names, so a head could leave `mock-check` in place
