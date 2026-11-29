@@ -1,12 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+
+import { json, readBody, startFakeServer } from './helpers.js'
 
 import {
   commentDecision,
   decisionText,
   headMoveDecision,
   isMaintainer,
+  MAINTAINER_REQUEST_REASON,
   openRequestAt,
   parseReason,
   policyReviewer,
@@ -176,4 +184,80 @@ test('the entrypoint no longer reads the policy from the worktree', () => {
 test('the dry-run line names the pull request, the head and the decision', () => {
   const decision = headMoveDecision({ head: NEW, reviews: [changes(OLD)], hasOpenRequest: false })
   assert.equal(reportLine({ number: 7, head: NEW, decision }), `PR 7 head=${NEW} decision=request reason=head-moved`)
+})
+
+// #1357: the event file is not a source for the outbound request. The reason in
+// the posted comment is a constant, so no substring of `event.comment.body` can
+// reach the HTTP body — the flow that kept alert 190 open after #1346.
+test('the issue-comment lane never puts the event body into the outbound request', async () => {
+  const execFileAsync = promisify(execFile)
+  const sentinel = 'SENTINEL-EVENT-BODY-MUST-NOT-LEAVE-THE-RUNNER'
+  const posts: string[] = []
+  const github = await startFakeServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (request.method === 'POST' && url.pathname === '/repos/o/r/issues/1/comments') {
+      posts.push((await readBody(request)).toString())
+      json(response, 201, { id: 42 })
+      return
+    }
+    if (request.method === 'GET' && url.pathname === '/repos/o/r/pulls/1') {
+      json(response, 200, {
+        number: 1,
+        state: 'open',
+        draft: false,
+        head: { sha: NEW, ref: 'fix/event-body', repo: { full_name: 'o/r' } },
+        base: { sha: OLD, ref: 'main', repo: { full_name: 'o/r' } },
+        requested_reviewers: [],
+      })
+      return
+    }
+    if (request.method === 'GET' && url.pathname === '/repos/o/r/pulls/1/reviews') {
+      json(response, 200, [])
+      return
+    }
+    if (request.method === 'GET' && url.pathname === '/repos/o/r/issues/1/comments') {
+      json(response, 200, [])
+      return
+    }
+    if (request.method === 'GET' && url.pathname === '/repos/o/r/contents/.github/agent/review-policy.json') {
+      json(response, 200, { encoding: 'base64', content: Buffer.from(JSON.stringify({ requiredPass: 'HugoXK-bot' }), 'utf8').toString('base64') })
+      return
+    }
+    if (request.method === 'POST' && url.pathname === '/repos/o/r/pulls/1/requested_reviewers') {
+      json(response, 201, {})
+      return
+    }
+    if (request.method === 'GET' && url.pathname === '/repos/o/r/actions/runs') {
+      json(response, 200, { workflow_runs: [] })
+      return
+    }
+    json(response, 404, { message: `unexpected ${String(request.method)} ${url.pathname}` })
+  })
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-rereview-event-'))
+  const eventPath = join(dir, 'event.json')
+  writeFileSync(eventPath, JSON.stringify({
+    issue: { number: 1, pull_request: {} },
+    comment: { body: `Re-review: ${sentinel} — head ${NEW}`, author_association: 'OWNER' },
+  }))
+  try {
+    const script = fileURLToPath(new URL('../scripts/rereview.mjs', import.meta.url))
+    const result = await execFileAsync(process.execPath, [script], {
+      env: {
+        ...process.env,
+        GITHUB_TOKEN: 'test-token',
+        GITHUB_REPOSITORY: 'o/r',
+        GITHUB_EVENT_NAME: 'issue_comment',
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_API_URL: github.url,
+      },
+      encoding: 'utf8',
+    })
+    assert.equal(result.stderr, '', 'the request job exits cleanly')
+    assert.equal(posts.length, 1, 'one request comment is posted')
+    assert.equal(posts[0]?.includes(sentinel), false, 'event.comment.body must not reach the outbound request body')
+    assert.match(posts[0] ?? '', new RegExp(`Re-review: ${MAINTAINER_REQUEST_REASON}`))
+  } finally {
+    await github.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

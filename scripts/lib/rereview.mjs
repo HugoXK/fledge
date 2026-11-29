@@ -18,6 +18,9 @@
 
 export const MAINTAINER_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR']
 export const REQUEST_MARKER = 'Re-review:'
+// The outbound request text is fixed. It must not be derived from the event file:
+// that read-to-HTTP flow is `js/file-access-to-http`, alert 190's surviving path.
+export const MAINTAINER_REQUEST_REASON = 'a maintainer asked for a re-review'
 
 const HEAD_SUFFIX = /\s*—?\s*head ([0-9a-f]{7,40})\s*$/i
 

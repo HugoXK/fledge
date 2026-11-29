@@ -24,7 +24,7 @@ import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 import { arg, readEvent } from './lib/gate-env.mjs'
-import { commentDecision, decisionText, headMoveDecision, openRequestAt, parseReason, policyReviewer, reportLine, rerunAllowed } from './lib/rereview.mjs'
+import { commentDecision, decisionText, headMoveDecision, MAINTAINER_REQUEST_REASON, openRequestAt, policyReviewer, reportLine, rerunAllowed } from './lib/rereview.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const API = process.env.GITHUB_API_URL ?? 'https://api.github.com'
@@ -123,7 +123,11 @@ async function eventDecision(api, repo, eventName, event) {
       body: event?.comment?.body,
       hasOpenRequest,
     })
-    return { number, head, decided, reason: parseReason(event?.comment?.body), live }
+    // The reason is a constant, not the triggering comment's text: the event file
+    // is a local read, and a value from it in this body is the
+    // `js/file-access-to-http` flow of alert 190. The decision still reads the
+    // body above; only what leaves the runner is fixed.
+    return { number, head, decided, reason: MAINTAINER_REQUEST_REASON, live }
   }
   throw new Error(`the event is ${eventName === '' ? '(none)' : eventName}, not a pull request or a comment`)
 }
