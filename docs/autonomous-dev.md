@@ -1022,9 +1022,11 @@ body repaints that check and nothing else. Its activity types are `opened`,
 keeps GitHub's default three and is not restarted by a body edit, because
 `review-gate` is the check that must move only when a verdict does.
 
-`review-gate` runs on `pull_request`, `pull_request_review`, `merge_group` and on
-a verdict posted as a comment by an owner, member or collaborator
-(`issue_comment`), and it parses the newest conclusion at the PR head:
+`review-gate` runs on `pull_request`, `pull_request_review` and `merge_group`,
+and it parses the newest conclusion at the PR head. A verdict posted as a comment
+is answered by its own workflow, `.github/workflows/review-gate-comment.yml`,
+which repaints the head through the API; the required context is never published
+by a comment run (#1350 — see below):
 
 ```
 Verdict: PASS at <sha>
@@ -1137,11 +1139,18 @@ while the merge gate kept refusing.
   `STATE=wait` is to re-run `review-gate-repair` at that SHA once the live run has
   finished.
 
-The comment path is the job `review-gate-comment`, never `review-gate`: its checks
-land on the default branch, and a skipped job would still publish a check run
-under the required name. Its `if:` tests the event first and reaches the
-association test only for `issue_comment`, so a stranger cannot start the
-`actions: write` job and the other three events never evaluate the association.
+The comment path is the job `review-gate-comment`, never `review-gate`, and since
+#1350 it lives in its own file, `.github/workflows/review-gate-comment.yml`. Two
+GitHub behaviours force that split: an `issue_comment` run resolves against the
+default branch, and a skipped job still publishes a check run under its name — so
+a workflow that both answers comments and defines the required job republished
+`review-gate` on `main` on every verdict comment, and main's gate provenance was
+erased by conversation. No workflow file that defines a required context is
+triggered by a comment any more; the non-required `review-gate-comment` check
+still lands on the default branch's SHA, which is a stated choice because a check
+run is attached to the SHA its run resolves against. Its `if:` reaches the association test only for a pull request comment, so a
+stranger cannot start the `actions: write` job; the file has no other event for
+the association to be evaluated on.
 The association gate is per job, not per workflow: any job holding `actions:
 write` must test `author_association` on every event a stranger can trigger, and
 `review-gate-repair` does the same for `pull_request_review` (reading

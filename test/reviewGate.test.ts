@@ -13,6 +13,9 @@ const gateScript = fileURLToPath(new URL('../scripts/review-gate.mjs', import.me
 const repairScript = fileURLToPath(new URL('../scripts/gate-repair.mjs', import.meta.url))
 const workflowPath = fileURLToPath(new URL('../.github/workflows/review-gate.yml', import.meta.url))
 const workflow = readFileSync(workflowPath, 'utf8')
+// #1350: the comment path is its own workflow, so the required `review-gate`
+// context is never published by an `issue_comment` run.
+const commentWorkflow = readFileSync(fileURLToPath(new URL('../.github/workflows/review-gate-comment.yml', import.meta.url)), 'utf8')
 
 const SHA = '0123456789abcdef0123456789abcdef01234567'
 const OTHER_SHA = 'fedcba9876543210fedcba9876543210fedcba98'
@@ -1190,29 +1193,37 @@ function sections(text: string): Map<string, string> {
   return out
 }
 
-test('the workflow keeps the three merge events and adds only issue_comment', () => {
+test('the workflow keeps the three merge events and no comment trigger (#1350)', () => {
   const onBlock = workflow.slice(workflow.indexOf('\non:'), workflow.indexOf('\njobs:'))
-  for (const trigger of ['pull_request:', 'pull_request_review:', 'merge_group:', 'issue_comment:']) {
+  for (const trigger of ['pull_request:', 'pull_request_review:', 'merge_group:']) {
     assert.ok(onBlock.includes(trigger), `on: must keep ${trigger}`)
   }
+  // A comment must not start the workflow that publishes the required context: an
+  // `issue_comment` run resolves to the default branch, and a skipped job still
+  // publishes a check run under its name.
+  assert.doesNotMatch(onBlock, /^\s{2}issue_comment:/m, 'the required context must not be published by a comment run')
   assert.doesNotMatch(workflow, /pull_request_target/, 'pull_request_target must never be used')
+  assert.doesNotMatch(workflow, /^\s{2}review-gate-comment:/m, 'the comment job moved to review-gate-comment.yml')
 })
 
-test('exactly one job is named review-gate and the comment path is a different job', () => {
+test('exactly one job is named review-gate and the comment path is a different workflow', () => {
   const byName = [...workflow.matchAll(/^ {4}name: (.+)$/gm)].map((match) => match[1]!.trim())
   assert.equal(byName.filter((name) => name === 'review-gate').length, 1)
   const jobs = sections(workflow)
   assert.ok(jobs.has('review-gate'))
-  assert.ok(jobs.has('review-gate-comment'))
-  assert.match(jobs.get('review-gate-comment')!, /issue_comment/)
-  assert.match(jobs.get('review-gate-comment')!, /github\.event\.issue\.pull_request/)
+  const commentOn = commentWorkflow.slice(commentWorkflow.indexOf('\non:'), commentWorkflow.indexOf('\njobs:'))
+  assert.match(commentOn, /issue_comment:/, 'the comment path keeps its own trigger')
+  const commentJobs = sections(commentWorkflow)
+  assert.ok(commentJobs.has('review-gate-comment') && !commentJobs.has('review-gate'),
+    'the comment workflow publishes only the non-required name')
+  assert.match(commentJobs.get('review-gate-comment')!, /github\.event\.issue\.pull_request/)
   // #931: the guard asks the parser instead of restating its expression. A word
   // list or a second regex here is a second definition of "a verdict" and it
   // drifted once (`## REVIEW`); `test/reviewGatePrefilter.test.ts` pins that the
   // shapes the job starts on are the shapes the parser accepts.
-  assert.match(jobs.get('review-gate-comment')!, /parseConclusion/)
-  assert.doesNotMatch(jobs.get('review-gate-comment')!, /grep -qiE/, 'no second shape test survives in the comment job')
-  assert.match(jobs.get('review-gate-comment')!, /github\.event\.issue\.number/)
+  assert.match(commentJobs.get('review-gate-comment')!, /parseConclusion/)
+  assert.doesNotMatch(commentJobs.get('review-gate-comment')!, /grep -qiE/, 'no second shape test survives in the comment job')
+  assert.match(commentJobs.get('review-gate-comment')!, /github\.event\.issue\.number/)
 })
 
 test('the comment path only starts for a verdict an owner, member or collaborator posted', () => {
@@ -1220,23 +1231,21 @@ test('the comment path only starts for a verdict an owner, member or collaborato
   // shape instead: the event test comes first, so on `pull_request_review` and
   // `merge_group` the association test is never reached, and a stranger's
   // `issue_comment` cannot start the actions: write job.
-  const comment = sections(workflow).get('review-gate-comment')!
-  const ifLine = comment.split('\n').find((line) => /^\s+if: /.test(line))
+  const comment = sections(commentWorkflow).get('review-gate-comment')!
+  const ifLine = comment.split('\n').find((line: string) => /^\s+if: /.test(line))
   assert.ok(ifLine, 'the comment job must keep an if: guard')
-  const eventTest = `github.event_name == 'issue_comment'`
   const prTest = 'github.event.issue.pull_request != null'
   const association = `contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)`
-  assert.ok(ifLine.includes(eventTest), 'the guard must test the event first')
-  assert.ok(ifLine.includes(prTest), 'the comment path stays limited to pull requests')
-  assert.ok(ifLine.includes(association), 'a stranger comment must not start the actions: write job')
+  assert.ok(ifLine!.includes(prTest), 'the comment path stays limited to pull requests')
+  assert.ok(ifLine!.includes(association), 'a stranger comment must not start the actions: write job')
   assert.ok(
-    ifLine.indexOf(eventTest) < ifLine.indexOf(association),
-    'the association must be tested only after the event is issue_comment',
+    ifLine!.indexOf(prTest) < ifLine!.indexOf(association),
+    'the association is tested after the pull-request guard',
   )
-  // The guard belongs to the comment path only: the workflow still serves the
-  // other two events that publish `review-gate`.
+  // #1350: the file only answers comments, so no event test is needed; the two
+  // events that must publish `review-gate` stay in the other workflow.
   for (const trigger of ['pull_request_review:', 'merge_group:']) {
-    assert.ok(workflow.includes(trigger), `the workflow must keep ${trigger}`)
+    assert.ok(workflow.includes(trigger), `review-gate.yml must keep ${trigger}`)
   }
 })
 
@@ -1248,9 +1257,13 @@ test('the workflow keeps a top-level least-privilege permissions block', () => {
   assert.doesNotMatch(block, /actions: write|write-all/, 'the default must stay read-only')
 })
 
-test('the review-gate job is never skipped on an event that publishes it for a pull request', () => {
+test('the review-gate job cannot be skipped on an event that publishes it for a pull request', () => {
+  // #1350: the job carries no `if:` at all, because the workflow it lives in no
+  // longer answers comments; the required context is not published by an event
+  // that could skip it.
   const gate = sections(workflow).get('review-gate')!
-  assert.match(gate, /if: github\.event_name != 'issue_comment'/)
+  assert.doesNotMatch(gate, /^\s{4}if:/m, 'the required job must not be conditionally skipped')
+  assert.doesNotMatch(workflow, /^\s{2}issue_comment:/m, 'no comment trigger in this workflow')
 })
 
 test('every checkout in this workflow is pinned to a base ref, never the pull request head', () => {
@@ -1271,17 +1284,27 @@ test('every checkout in this workflow is pinned to a base ref, never the pull re
     assert.match(text, /base\.sha|base_sha|default_branch/, `checkout at line ${i + 1} must pin the base side`)
     assert.doesNotMatch(text, /pull_request\.head/, `checkout at line ${i + 1} must not check out the head`)
   }
-  // Three since #753 moved the `pr-lint` job (and its checkout) into its own
-  // workflow: the gate, the repair path and the comment path. The floor is
-  // asserted so a checkout that loses its ref pin cannot pass by being absent.
-  assert.ok(checked >= 3, `expected at least three checkouts, found ${checked}`)
+  // Two since #1350 moved the comment path (and its checkout) into its own
+  // workflow: the gate and the repair path. The floor is asserted so a checkout
+  // that loses its ref pin cannot pass by being absent, and the comment path's
+  // own checkout is pinned against the default branch in its file.
+  assert.ok(checked >= 2, `expected at least two checkouts, found ${checked}`)
+  const commentCheckout = commentWorkflow.indexOf('uses: actions/checkout@')
+  assert.notEqual(commentCheckout, -1, 'the comment workflow checks the repository out')
+  const commentBlock = commentWorkflow.slice(commentCheckout, commentCheckout + 400)
+  assert.match(commentBlock, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/,
+    'the comment path reads the default branch, never the pull request head')
+  assert.doesNotMatch(commentBlock, /pull_request\.head/, 'the comment path never checks out the head')
 })
 
-test('actions: write is granted only to the two jobs that re-run a workflow run', () => {
+test('actions: write is granted only to the jobs that re-run a workflow run', () => {
   for (const [name, body] of sections(workflow)) {
-    if (name === 'review-gate-repair' || name === 'review-gate-comment') assert.match(body, /actions: write/, `${name} needs actions: write`)
+    if (name === 'review-gate-repair') assert.match(body, /actions: write/, `${name} needs actions: write`)
     else assert.doesNotMatch(body, /actions: write/, `${name} must not hold actions: write`)
   }
+  // #1350: the comment path keeps its own single write scope, in its own file.
+  const comment = sections(commentWorkflow)
+  assert.match(comment.get('review-gate-comment')!, /actions: write/, 'the comment path still needs actions: write')
 })
 
 
