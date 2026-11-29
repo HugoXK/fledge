@@ -946,6 +946,74 @@ test('#770: a rejection is still decided by review-gate, not by a red pr-lint', 
   assert.deepEqual([...plan.ids].map(Number), [13], 'only the Review gate run paints the rejection')
 })
 
+// #1356: a cancelled run is a red the planner must re-run, not a permanent
+// block. The witnessed case had a cancelled `pr-lint` attempt 1 beside a newer
+// success in another suite; widening only the run filter is a no-op because the
+// run's own job concluded `cancelled` too.
+const cancelledLintRun = (id: number, attempt = 1, created = '2026-11-29T05:05:56Z') => ({
+  name: 'pr-lint',
+  path: '.github/workflows/pr-lint.yml',
+  id,
+  status: 'completed',
+  run_attempt: attempt,
+  conclusion: 'cancelled',
+  created_at: created,
+})
+const successLintRun = (id: number, created = '2026-11-29T05:19:15Z') => ({
+  name: 'pr-lint',
+  path: '.github/workflows/pr-lint.yml',
+  id,
+  status: 'completed',
+  run_attempt: 1,
+  conclusion: 'success',
+  created_at: created,
+})
+const lintCheck = (suite: number, id: number, conclusion: string, started: string) => ({
+  id,
+  check_suite: { id: suite },
+  name: 'pr-lint',
+  status: 'completed',
+  conclusion,
+  started_at: started,
+  completed_at: started,
+})
+
+test('#1356: a cancelled pr-lint run below the attempt cap is re-run, not blocked by a newer success', async () => {
+  const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
+  const plan = repairPlan({
+    expected: 'success',
+    checkRuns: [
+      lintCheck(501, 101, 'cancelled', '2026-11-29T05:05:56Z'),
+      lintCheck(502, 102, 'success', '2026-11-29T05:19:25Z'),
+      { name: 'review-gate', status: 'completed', conclusion: 'success' },
+    ],
+    runs: [cancelledLintRun(1001), successLintRun(1002)],
+    jobsFor: (id: number | string) => (Number(id) === 1001
+      ? [{ name: 'pr-lint', conclusion: 'cancelled' }]
+      : [{ name: 'pr-lint', conclusion: 'success' }]),
+    currentRunId: '900',
+  })
+  assert.equal(plan.action, 'rerun', 'a cancelled attempt 1 is repairable')
+  assert.deepEqual([...plan.ids].map(Number), [1001], 'the cancelled run is re-run; the newer success is left alone')
+})
+
+test('#1356: a cancelled run above the attempt cap blocks on a new commit, not a new run', async () => {
+  const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
+  const plan = repairPlan({
+    expected: 'success',
+    checkRuns: [
+      lintCheck(501, 101, 'cancelled', '2026-11-29T05:05:56Z'),
+      { name: 'review-gate', status: 'completed', conclusion: 'success' },
+    ],
+    runs: [cancelledLintRun(1001, 3)],
+    jobsFor: () => [{ name: 'pr-lint', conclusion: 'cancelled' }],
+    currentRunId: '900',
+  })
+  assert.equal(plan.action, 'blocked')
+  assert.match(plan.reason, /a new commit is needed/, 'a cancelled run at the cap needs a new tip')
+  assert.equal(/a new run of/.test(plan.reason), false, 'a fresh workflow run opens a new suite and cannot retire the cancelled one')
+})
+
 // --- the repair CLI over a fake API -----------------------------------------
 
 test('#770: a stale red pr-lint is repainted by the run of its own workflow', async () => {

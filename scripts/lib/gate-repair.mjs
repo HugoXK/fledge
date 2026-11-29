@@ -44,6 +44,16 @@ export const REPAIRABLE_CONTEXTS = [
   { context: 'pr-lint', workflowName: 'pr-lint', workflowPath: '.github/workflows/pr-lint.yml' },
 ]
 
+// A cancelled run is a standing red, not a non-event: a fresh workflow run opens
+// a new suite and cannot retire the suite the cancellation left behind. The run
+// itself has to be re-run, and its job concluded `cancelled` for the same reason,
+// so both predicates accept the pair.
+const RED_RUN_CONCLUSIONS = new Set(['failure', 'cancelled'])
+
+function isRedRunConclusion(conclusion) {
+  return RED_RUN_CONCLUSIONS.has(String(conclusion ?? ''))
+}
+
 // A run belongs to a context's workflow, by name or by path: both are what the
 // runs API reports, and a renamed workflow keeps its path.
 function ownsContext(run, spec) {
@@ -208,8 +218,8 @@ export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, v
   const repainted = []
   for (const spec of REPAIRABLE_CONTEXTS) {
     const failed = repairable(runs, currentRunId, spec)
-      .filter((run) => run.conclusion === 'failure')
-      .filter((run) => (jobsFor(run.id) ?? []).some((job) => job.name === spec.context && job.conclusion === 'failure'))
+      .filter((run) => isRedRunConclusion(run.conclusion))
+      .filter((run) => (jobsFor(run.id) ?? []).some((job) => job.name === spec.context && isRedRunConclusion(job.conclusion)))
     if (failed.length === 0) continue
     repainted.push(spec.context)
     targets.push(...failed)
@@ -235,7 +245,7 @@ export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, v
           reason: `run ${live.id} of ${spec.workflowName} is still ${String(live.status)} and was created after the standing ${String(red?.conclusion ?? 'failed')} ${spec.context} (${String(red?.started_at ?? red?.completed_at ?? 'unknown time')}); the result of that run decides again`,
         }
       }
-      return { action: 'blocked', ids: [], reason: `a ${String(red?.conclusion ?? 'failed')} ${spec.context} still stands at this SHA and no completed ${spec.workflowName} run below attempt ${MAX_REPAIR_ATTEMPT + 1} can be re-run; a new run of ${spec.workflowPath} is needed` }
+      return { action: 'blocked', ids: [], reason: `a ${String(red?.conclusion ?? 'failed')} ${spec.context} still stands at this SHA and no completed ${spec.workflowName} run below attempt ${MAX_REPAIR_ATTEMPT + 1} can be re-run; a new commit is needed` }
     }
     return { action: 'none', ids: [], reason: 'no failed required check at this SHA' }
   }
