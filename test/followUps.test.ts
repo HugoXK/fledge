@@ -1,0 +1,70 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { mergeParkedFollowUp, parkedReviewAuthor } from '../src/jobs/followUps.js'
+import type { ParkedFollowUpRequest } from '../src/jobs/followUps.js'
+import type { FollowUpRequest } from '../src/jobs/service.js'
+
+// The two rules the extraction made exportable, and the two the move's review
+// found unexercised: swapping `parkedReviewAuthor`'s precedence for `Set`
+// iteration order, and collapsing `mergeParkedFollowUp`'s duplicate test to
+// `reason`, each left every suite green (#1370 review `6101969703`). Both rules
+// are unchanged by the move, so these cases pin the behaviour the move claims to
+// preserve rather than a new one.
+
+function request(overrides: Partial<FollowUpRequest> = {}): FollowUpRequest {
+  return {
+    prUrl: 'https://github.com/o/w/pull/1',
+    branch: 'fledge/w',
+    reason: 'review requested changes',
+    headSha: 'a'.repeat(40),
+    instruction: 'fix the failing test',
+    trigger: { kind: 'review', commentId: '1001' },
+    ...overrides,
+  }
+}
+
+function parked(reviewAuthor: ParkedFollowUpRequest['reviewAuthor']): ParkedFollowUpRequest[] {
+  return [{ reason: 'review requested changes', reviewAuthor }]
+}
+
+test('a parked row is charged to a person before a bot class, and never by iteration order', () => {
+  assert.equal(parkedReviewAuthor(parked('reviewer')), 'reviewer')
+  assert.equal(parkedReviewAuthor(parked('bot')), 'bot')
+  assert.equal(parkedReviewAuthor(parked('human')), 'human')
+  assert.equal(parkedReviewAuthor([...parked('reviewer'), ...parked('bot')]), 'bot')
+  assert.equal(parkedReviewAuthor([...parked('bot'), ...parked('human'), ...parked('reviewer')]), 'human')
+  assert.equal(
+    parkedReviewAuthor([...parked('reviewer'), ...parked('human'), ...parked('bot')]),
+    'human',
+    'the precedence is the rule `#637` states, not the order the requests arrived in',
+  )
+  assert.equal(parkedReviewAuthor([{ reason: 'review requested changes' }]), undefined)
+  assert.equal(parkedReviewAuthor([]), undefined)
+})
+
+test('a merged park charges the person even when a bot class arrived first', () => {
+  const first = mergeParkedFollowUp(undefined, request({ reviewAuthor: 'bot' }))
+  const both = mergeParkedFollowUp(first, request({ trigger: { kind: 'review', commentId: '1002' }, reviewAuthor: 'human' }))
+  const merged = JSON.parse(both) as ParkedFollowUpRequest & { requests: ParkedFollowUpRequest[] }
+  assert.equal(merged.requests.length, 2)
+  assert.equal(merged.reviewAuthor, 'human', 'the replay reads the top-level author, so that is where the precedence must land')
+})
+
+test('the same update is not parked twice, and a different update on the same reason is', () => {
+  const first = mergeParkedFollowUp(undefined, request())
+  const same = JSON.parse(mergeParkedFollowUp(first, request())) as { requests: unknown[] }
+  assert.equal(same.requests.length, 1, 'the same review comment arriving twice is one request')
+
+  const second = JSON.parse(mergeParkedFollowUp(first, request({ trigger: { kind: 'review', commentId: '1002' } }))) as { requests: unknown[] }
+  assert.equal(second.requests.length, 2, '`#251`: the same reason on another update is a second request, not a duplicate')
+
+  const third = JSON.parse(mergeParkedFollowUp(first, request({ instruction: 'and fix the lint' }))) as { requests: unknown[] }
+  assert.equal(third.requests.length, 2, 'a different instruction on the same comment is a second request')
+})
+
+test('a corrupt parked row is replaced by the request in hand rather than dropped', () => {
+  const merged = JSON.parse(mergeParkedFollowUp('{not json', request())) as { reason: string; requests: unknown[] }
+  assert.equal(merged.reason, 'review requested changes')
+  assert.equal(merged.requests.length, 1)
+})
