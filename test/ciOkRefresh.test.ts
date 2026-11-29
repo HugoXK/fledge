@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-import { jobsOf, policyIdentity, parsePolicyIdentity, refreshDecision } from '../scripts/lib/ci-ok-refresh.mjs'
+import { jobsOf, policyIdentity, parsePolicyIdentity, refreshDecision, verdictJudged, verdictStartedAt } from '../scripts/lib/ci-ok-refresh.mjs'
+import { freshnessRefusal } from '../scripts/lib/ci-freshness.mjs'
 import { REQUIRED_JOBS } from '../scripts/ci-ok.mjs'
 import { checkRunPayload } from '../scripts/lib/ci-ok-run.mjs'
 
@@ -281,14 +282,14 @@ test('#1116: the scanner is idempotent: its own red already carries the current 
 
 test('#1116: the publisher writes the policy it computed under, so a later change is a hash mismatch', () => {
   const result = { needs: {}, lines: ['lint: success'], problems: [], ok: true }
-  const withPolicy = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 7, policy: identity() })
+  const withPolicy = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 7, policy: identity() , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)})
   assert.match(withPolicy.output.summary, new RegExp(`^${identity().text}$`, 'm'))
   assert.deepEqual(parsePolicyIdentity(withPolicy.output.summary), { requiredHash: identity().requiredHash, gateSha: GATE })
   // A verdict that names no policy is still publishable (the field is optional for
   // the legacy producers), but the scanner does not treat it as a verdict.
-  const withoutPolicy = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 8 })
+  const withoutPolicy = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 8 , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)})
   assert.equal(parsePolicyIdentity(withoutPolicy.output.summary), null)
-  assert.throws(() => checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 9, policy: { requiredHash: 'deadbeefcafe', gateSha: GATE, text: 'policy: nonsense' } }), /well-formed policy line/)
+  assert.throws(() => checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 9, runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40), policy: { requiredHash: 'deadbeefcafe', gateSha: GATE, text: 'policy: nonsense' } }), /well-formed policy line/)
 })
 
 test('#1116: the scanner is out of band on push-to-main, least privilege, and runs the tested script', () => {
@@ -308,4 +309,60 @@ test('#1116: the scanner is out of band on push-to-main, least privilege, and ru
   assert.match(script, /publisherPending/, 'the sweep tells the decision whether a publisher run is in flight')
   assert.match(script, /method: 'POST', body: JSON\.stringify\(payload\)/, 'the sweep publishes check runs and nothing else')
   assert.doesNotMatch(script, /--force|git push|pulls\/\$\{[^}]*\}\/merge/, 'it must not push or merge')
+})
+
+// #1344 Security finding (comment 7251231628, and the Lead's terms): timing alone
+// cannot carry the rule — an honest timestamp on an old tree must still refuse.
+// Both sides are built through `checkRunPayload` (the real source of the fields),
+// at the identical `started_at`, so dropping either the start or the base from the
+// payload fails this test.
+test('#1344: at the same judged start, an old base is refused and a base containing the gate change passes', () => {
+  const gate = { commit: 'e'.repeat(40), at: '2026-11-28T08:03:27Z', path: '.github/workflows/ci.yml' }
+  const judgedAt = '2026-11-28T09:00:00Z'
+  const result = { needs: {}, lines: ['lint: success'], problems: [], ok: true }
+  const oldBase = 'c'.repeat(40)
+  const currentBase = 'd'.repeat(40)
+  const contains = (ancestor: string, descendant: string) => ancestor === 'e'.repeat(40) && descendant === currentBase
+
+  const oldRun = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 42, runStartedAt: judgedAt, judgedBase: oldBase })
+  assert.equal(oldRun.started_at, judgedAt, 'the payload carries the judged run start, not the publish time')
+  assert.deepEqual(verdictJudged(oldRun.output.summary), { startedAt: judgedAt, base: oldBase })
+  assert.equal(
+    freshnessRefusal({ checkName: 'ci-ok', startedAt: judgedAt, base: gate, judgedBase: oldBase, contains }),
+    `freshness: ci-ok was judged against cccccccc, which does not contain the gate change eeeeeeee added .github/workflows/ci.yml on 2026-11-28T08:03:27Z; refusing`,
+  )
+
+  // The attacker path Security named: `ci-ok-publish` re-run on the same old run
+  // later. The verdict is re-dated at the check run, the judged start and base are
+  // not, so the re-published verdict is still refused.
+  const republished = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 42, runStartedAt: judgedAt, judgedBase: oldBase })
+  assert.equal(republished.started_at, judgedAt)
+  assert.deepEqual(verdictJudged(republished.output.summary), { startedAt: judgedAt, base: oldBase })
+
+  // The same timestamp passes when the judged base contains the gate change.
+  const currentRun = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 43, runStartedAt: judgedAt, judgedBase: currentBase })
+  assert.deepEqual(verdictJudged(currentRun.output.summary), { startedAt: judgedAt, base: currentBase })
+  assert.equal(
+    freshnessRefusal({ checkName: 'ci-ok', startedAt: judgedAt, base: gate, judgedBase: currentBase, contains }),
+    null,
+    'the same timestamp is fresh only when the judged base contains the gate change',
+  )
+
+  // A run that started before the gate change is refused on the time alone.
+  const early = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 44, runStartedAt: '2026-11-23T08:38:07Z', judgedBase: currentBase })
+  assert.match(
+    freshnessRefusal({ checkName: 'ci-ok', startedAt: '2026-11-23T08:38:07Z', base: gate, judgedBase: currentBase, contains }) ?? '',
+    /^freshness: ci-ok started 2026-11-23T08:38:07Z, before eeeeeeee added/,
+  )
+  assert.equal(verdictJudged(early.output.summary)?.base, currentBase)
+})
+
+test('#1344: a verdict with no judged start or no judged base cannot prove freshness', () => {
+  const gate = { commit: 'e'.repeat(40), at: '2026-11-28T08:03:27Z', path: '.github/workflows/ci.yml' }
+  assert.equal(verdictStartedAt('Verdict computed from the default branch, run #7.'), null)
+  assert.equal(verdictJudged('Verdict computed from the default branch, run #7.'), null)
+  assert.equal(
+    freshnessRefusal({ checkName: 'ci-ok', startedAt: '2026-11-28T09:00:00Z', base: gate }),
+    'freshness: ci-ok carries no judged base, so freshness cannot be proven; refusing',
+  )
 })

@@ -58,7 +58,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { REQUIRED_JOBS } from './ci-ok.mjs'
 import { policyIdentity } from './lib/ci-ok-refresh.mjs'
@@ -171,6 +171,25 @@ function range(run) {
   return { base: undefined, ref: undefined }
 }
 
+// `range()` throws for a malformed run: a pull request that names zero or
+// several base shas, or a queue entry whose first parent is not in the checkout.
+// The call is made above the `try` because the payload below reads it, so the
+// throw lands outside the refusal path — `main()` would exit on a stack trace
+// and publish nothing, and an unpublished `ci-ok` is the silent failure this
+// entry exists to end. The guard converts that throw into the refusal the `try`
+// publishes as a red verdict. Exported so a test can import the entry and
+// exercise this wiring (a lib-level test cannot see it).
+export function judgedRange(run) {
+  try {
+    return { from: range(run), refusal: null }
+  } catch (error) {
+    return {
+      from: { base: undefined, ref: undefined },
+      refusal: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
 // #1116: the policy this verdict is computed under, as the blob of the evaluator
 // the default branch publishes. An unreadable blob is not "no policy": a verdict
 // that cannot name its policy cannot be compared later, so it is red below.
@@ -276,10 +295,16 @@ async function main() {
   const gateSha = gateBlob()
   const policy = gateSha === '' ? undefined : policyIdentity({ required: REQUIRED_JOBS, gateSha })
   let result
+  // Hoisted above the `try` because the payload below reads it, and a value
+  // declared inside the block is not in scope there (the second `ReferenceError`
+  // of the same class as the missing import in `ci-ok-refresh.mjs`). The call
+  // itself stays guarded, so a malformed run publishes a red refusal instead of
+  // escaping `main()` with a stack trace.
+  const { from, refusal } = judgedRange(run)
   try {
+    if (refusal !== null) throw new Error(refusal)
     if (policy === undefined) throw new Error('the default branch checkout has no scripts/ci-ok.mjs blob, so the verdict cannot name its policy')
     const jobs = await loadJobs(run.id)
-    const from = range(run)
     const changes = changesFor(run, from)
     result = verdict({ jobs, eventName: run.event, changes })
     // #1108: the job list proves a job with a required *name* succeeded. The
@@ -312,6 +337,10 @@ async function main() {
     result,
     runId: run.id,
     runUrl: typeof run.html_url === 'string' ? run.html_url : undefined,
+    runStartedAt: String(run.run_started_at ?? ''),
+    // The base the run was judged against: a pull request's base, a queue
+    // entry's first parent, or the default-branch head for a push/schedule run.
+    judgedBase: from.base === undefined ? String(run.head_sha) : String(from.base),
     required: REQUIRED_JOBS,
     policy,
   })
@@ -321,4 +350,6 @@ async function main() {
   for (const problem of result.problems) console.error(problem)
 }
 
-await main()
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main()
+}

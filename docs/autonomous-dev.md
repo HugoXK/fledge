@@ -106,6 +106,38 @@ Add a changelog fragment for a user-visible change. Update the owned doc or add
 - Findings are fixed on the same branch; push a new tip and reply once.
 - A tip move voids the PASS. One tip carries one conclusion.
 - A non-blocking finding outside the diff becomes a follow-up issue immediately.
+- A repaired tip, or a body-only evidence edit, asks for one new read: see
+  “Re-review after a change request” below.
+
+### Re-review after a change request
+
+A change request is not a dead end, and it does not need the reviewer to happen to
+look again. `.github/workflows/rereview.yml` turns two events into one request; the
+decision is `scripts/lib/rereview.mjs`, and `scripts/rereview.mjs` performs it:
+
+- **the head moved** after `CHANGES_REQUESTED` (`pull_request: synchronize`) — the
+  blocker was fixed and pushed, and the newest verdict still points at the old tree;
+- **a maintainer wrote** `Re-review: <reason>` on the pull request
+  (`issue_comment`) — the only form that works when the tip does not move and only
+  the evidence changed, such as a body edit.
+
+Either source posts one comment `Re-review: <reason> — head <sha>`, asks the base
+branch policy's `requiredPass` account for one review, and re-runs the newest
+completed `Review gate` run at that head while it is at attempt 1 (one re-run), so
+the check is re-decided and not just the thread. The comment is written last: it is
+the record that a request is open, so a failed write leaves nothing to no-op
+against. The marker is accepted on its own line anywhere in a comment body, which
+is the rule the library and the workflow guard share. The write job's concurrency
+group is the head SHA: a second event at the same head queues behind the first,
+then finds its request open and writes nothing. A verdict review submitted at that
+head after the request answers it; a `COMMENTED` review does not.
+
+The request is never a PASS and carries no evidence — the reviewer still checks out
+the head, re-runs the gates and writes the verdict at it. A head with no
+`CHANGES_REQUESTED` at its base, a marker with no reason, and a comment from a
+non-maintainer are refused by name in the job log. `node scripts/rereview.mjs
+--dry-run` prints one line per open pull request (`PR <n> head=<sha>
+decision=<request|no-op|refused> reason=<code>`) and performs no write.
 
 ### 8. Merge
 
@@ -621,7 +653,29 @@ run is pending, the absence of any verdict at all is a missing verdict rather th
 a head still warming up — which is how the sweep closes the trigger's own evasion:
 a head that renames `name: CI` produces no publisher run at all. Intended
 recomputation, not evasion, is why the sweep reads the workflow by *path* rather
-than by name. The sweep is idempotent (its own red already names the current
+than by name.
+
+The same sweep also asks a second question about the green it finds (#1338): when
+did it start, and when did the base last change a gate input? A `ci-ok` that
+started before the base's last change to `.github/workflows/ci*.yml`,
+`scripts/ci-ok.mjs`, the arch ratchet or the review policy is red at the unchanged
+head, with the line `freshness: ci-ok started …, before <sha> added <file> on …`.
+The verdict carries two facts about the run it judged, and the rule needs both: the
+run's own `run_started_at` (`Judged run #<id> started <iso>`, and the check run's
+`started_at` set from it) and the base it was judged against (`Judged base <sha>`:
+a pull request's base, a queue entry's first parent, the default-branch head for a
+push or schedule run). GitHub stamps a check run's `started_at` when the verdict is
+published, so timing that field lets a re-published verdict on an old run read as
+fresh; and a timestamp can be honest on a tree that never saw the gate change
+(#1344, Security comment `7251231628`). The sweep therefore refuses when the start
+is before the gate change **or** the judged base does not contain the gate commit
+(`git merge-base --is-ancestor` on the default-branch checkout), and a verdict that
+carries no judged start or no judged base is refused by name. The comparison is `scripts/lib/ci-freshness.mjs`, it is
+fail-closed (no judged run start, an unreadable base or an unresolvable commit
+refuses with its own line), and the sweep needs the default branch's history for it
+(`fetch-depth: 0`).
+A stale head is cleared by a push or a close/reopen; an empty commit does not
+clear it. The sweep is idempotent (its own red already names the current
 policy), skips drafts and heads whose CI has not finished, and writes nothing but
 check runs: it pushes no branch, merges nothing and changes no file. A pull
 request that carries a superseded verdict is fixed by a new commit, which starts a
@@ -974,9 +1028,11 @@ body repaints that check and nothing else. Its activity types are `opened`,
 keeps GitHub's default three and is not restarted by a body edit, because
 `review-gate` is the check that must move only when a verdict does.
 
-`review-gate` runs on `pull_request`, `pull_request_review`, `merge_group` and on
-a verdict posted as a comment by an owner, member or collaborator
-(`issue_comment`), and it parses the newest conclusion at the PR head:
+`review-gate` runs on `pull_request`, `pull_request_review` and `merge_group`,
+and it parses the newest conclusion at the PR head. A verdict posted as a comment
+is answered by its own workflow, `.github/workflows/review-gate-comment.yml`,
+which repaints the head through the API; the required context is never published
+by a comment run (#1350 — see below):
 
 ```
 Verdict: PASS at <sha>
@@ -1062,6 +1118,11 @@ while the merge gate kept refusing.
   at most (1 → 2, then 2 → 3). Posting the same PASS twice is therefore not a
   no-op — the second trigger re-runs the attempt-2 run — while posting the same
   rejection twice writes nothing, because the red it painted is already standing;
+- a run that concluded `cancelled` is repairable like a failure, and its job is
+  matched on `cancelled` too (#1356). A fresh workflow run opens a new suite and
+  cannot retire the suite the cancellation left behind, so the run itself has to
+  be re-run; above the cap the advice is "a new commit is needed", never "a new
+  run ... is needed";
 - above the cap the count cannot decide, so the blocking red check's own
   `completed_at` does (#341). A red at or before the newest verdict was already
   there when the PASS arrived and is repainted once (`STATE=repainted run=<id>
@@ -1084,11 +1145,18 @@ while the merge gate kept refusing.
   `STATE=wait` is to re-run `review-gate-repair` at that SHA once the live run has
   finished.
 
-The comment path is the job `review-gate-comment`, never `review-gate`: its checks
-land on the default branch, and a skipped job would still publish a check run
-under the required name. Its `if:` tests the event first and reaches the
-association test only for `issue_comment`, so a stranger cannot start the
-`actions: write` job and the other three events never evaluate the association.
+The comment path is the job `review-gate-comment`, never `review-gate`, and since
+#1350 it lives in its own file, `.github/workflows/review-gate-comment.yml`. Two
+GitHub behaviours force that split: an `issue_comment` run resolves against the
+default branch, and a skipped job still publishes a check run under its name — so
+a workflow that both answers comments and defines the required job republished
+`review-gate` on `main` on every verdict comment, and main's gate provenance was
+erased by conversation. No workflow file that defines a required context is
+triggered by a comment any more; the non-required `review-gate-comment` check
+still lands on the default branch's SHA, which is a stated choice because a check
+run is attached to the SHA its run resolves against. Its `if:` reaches the association test only for a pull request comment, so a
+stranger cannot start the `actions: write` job; the file has no other event for
+the association to be evaluated on.
 The association gate is per job, not per workflow: any job holding `actions:
 write` must test `author_association` on every event a stranger can trigger, and
 `review-gate-repair` does the same for `pull_request_review` (reading

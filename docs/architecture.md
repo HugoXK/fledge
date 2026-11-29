@@ -942,7 +942,11 @@ and a skipped check never read the same. The writer of that field is the drill's
   triage-to-merge state machine (`proposed → triaged → assigned → in_progress →
   pr_ready → in_review → changes_requested → approved → merged/closed`, plus the
   direct `assigned → pr_ready` edge a job takes when it reports its pull request
-  while the row still reads `assigned`). Jobs
+  while the row still reads `assigned`). A `merged` or `closed` item is terminal
+  for these writers too: a later job reporting the same pull request's URL links
+  itself without reopening the item, a non-closing `pull_request` delivery
+  refreshes the title only, and a `pull_request_review` submission does not
+  change its state. Jobs
   link to a work item, and issue/PR/review webhooks keep state and PR outcome in
   sync. Issue labels map `priority:high|medium|low` (or `p0`–`p3`) to work-item
   priority, and an `agent-ready` label moves a proposed item to triaged. A
@@ -2114,6 +2118,13 @@ running review is never cancelled: an update that arrives after that point is no
 injected into its current turn, it waits in the same merged request and continues
 the session in the next task. A follow-up does not receive a second automation
 comment; the job list labels it "Follow-up".
+
+The bookkeeping behind both parks lives in `src/jobs/followUps.ts` (#1353): the
+three setting keys (`pending_followup:<repo>:<pr>:<head>`, `pending_mention:<repo>`,
+`mention_job:<job>`) and the merge that turns several arriving requests into one
+row, including who asked. `src/jobs/service.ts` keeps the flow that calls it; the
+merge itself is read-and-write over the row it is given, so a corrupt row is
+replaced without the service knowing how it was shaped.
 
 ### Default-branch failure intake
 
@@ -3500,6 +3511,14 @@ one branch, the composed files and one pull request.
 GitHub writes use `GithubClient.createBranch` (`POST /git/refs`) and
 `GithubClient.putFile` (`PUT /contents/:path`, with the blob SHA when updating).
 Nothing force-pushes and nothing merges the gate pull request.
+
+The client is split by concern under `src/repos/` (#1355). `github.ts` keeps the
+transport — `request`, the rate-limit budget, retries, the bounded log fetch —
+and the endpoint methods that assemble one request each; `payloads.ts` owns the
+REST payload shapes and the `mapRepo` / `mapWorkflowRun` / `mapRelease` functions
+that turn a payload into the types the rest of the platform reads. The mapping
+layer never fetches, so a new endpoint is one method in the client instead of
+another block of mapping in a file under the arch ratchet.
 
 ## Release tags for hosted repositories
 

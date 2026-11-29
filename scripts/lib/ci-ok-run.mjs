@@ -300,12 +300,27 @@ export function shouldPublish(run, mergedCandidate = null) {
  *  Every field is either a literal from this module, a validated number, or a
  *  string the evaluator formatted from the API's job results — no file read
  *  reaches the request. */
-export function checkRunPayload({ headSha, result, runId, runUrl, required = REQUIRED_JOBS, policy }) {
+const RUN_STARTED_AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/
+
+export function checkRunPayload({ headSha, result, runId, runUrl, runStartedAt, judgedBase, required = REQUIRED_JOBS, policy }) {
   if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/.test(headSha)) {
     throw new Error('the check run needs the judged head as a 40-character lowercase hex sha')
   }
   if (!Number.isSafeInteger(runId) || runId <= 0) {
     throw new Error('the check run needs the judged run id as a positive integer')
+  }
+  // Security finding on #1344 (comment 7251231628): the verdict must carry when the
+  // run it judged started. GitHub stamps the check run's `started_at` when the
+  // publisher creates it, so a re-published verdict on an old run is re-dated; the
+  // judged run start is evidence that cannot be re-dated by republishing.
+  if (typeof runStartedAt !== 'string' || !RUN_STARTED_AT.test(runStartedAt)) {
+    throw new Error('the check run needs the judged run start (run_started_at) as an ISO-8601 UTC instant')
+  }
+  // Security finding on #1344: a timestamp alone can be honest on a dishonest
+  // tree. The verdict also carries the base it was judged against, so the
+  // freshness rule can ask whether that base contains the gate change.
+  if (typeof judgedBase !== 'string' || !/^[0-9a-f]{40}$/.test(judgedBase)) {
+    throw new Error('the check run needs the judged base as a 40-character lowercase hex sha')
   }
   if (policy !== undefined) {
     if (typeof policy?.text !== 'string' || !/^policy: required=[0-9a-f]{12} gate=[0-9a-f]{40}$/.test(policy.text)) {
@@ -333,6 +348,8 @@ export function checkRunPayload({ headSha, result, runId, runUrl, required = REQ
   })
   const summary = [
     `Verdict computed from the default branch's copy of the gate, not from the pull request's \`ci.yml\` (run #${String(runId)}${source === undefined ? '' : `, ${source}`}).`,
+    `Judged run #${String(runId)} started ${runStartedAt}.`,
+    `Judged base ${judgedBase}.`,
     '',
     // #1116: the policy this verdict was computed under, so a later required-set
     // change is visible as a hash mismatch rather than inferred from a title.
@@ -350,6 +367,8 @@ export function checkRunPayload({ headSha, result, runId, runUrl, required = REQ
     head_sha: headSha,
     status: CHECK_STATUS,
     conclusion: result.ok ? CHECK_CONCLUSIONS.pass : CHECK_CONCLUSIONS.fail,
+    // The judged run's own start, not the moment the verdict is published.
+    started_at: runStartedAt,
     output: { title, summary },
   }
 }

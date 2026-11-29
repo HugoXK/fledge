@@ -37,6 +37,8 @@ export const REFRESH_CHECK: string
 export function policyIdentity(input: { required?: string[]; gateSha: string }): PolicyIdentity
 export function parsePolicyIdentity(summary: unknown): PublishedPolicy | null
 export function jobsOf(summary: unknown): string[]
+export function verdictStartedAt(summary: unknown): string | null
+export function verdictJudged(summary: unknown): { startedAt: string; base: string } | null
 export function refreshDecision(input: {
   headSha: string
   policy: PolicyIdentity

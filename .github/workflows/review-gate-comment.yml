@@ -1,0 +1,78 @@
+name: Review gate comment
+
+# #1350: the comment path lives in its own workflow so that `Review gate` never
+# runs on `issue_comment`. GitHub resolves an `issue_comment` run against the
+# default branch, and a job that is skipped still publishes a check run under its
+# name — so keeping the required `review-gate` job in a workflow that also
+# answers comments republished `review-gate` on `main`'s head every time someone
+# typed a verdict, and the default branch's gate provenance was erased by
+# conversation. No workflow file that defines a required context is triggered by
+# a comment any more.
+#
+# This file publishes one non-required check, `review-gate-comment`, on the
+# default branch's head SHA. That is a deliberate choice, not an accident: a
+# check run is attached to the SHA the run resolves against, so moving the job
+# here cannot move its check off `main`, and a non-required name is the only
+# thing that may land there. The pull request head is repainted by
+# `scripts/gate-repair.mjs` through the API, which is the path that must keep
+# working.
+
+on:
+  issue_comment:
+    types: [created]
+
+# Default-deny, as in `review-gate.yml`: this job reads the repository and asks
+# for the one write scope it needs.
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  # A verdict posted as a comment starts no pull request workflow run at all, so a
+  # green `review-gate` could survive a later rejection. This job is the only thing
+  # that can repaint the head SHA in that case.
+  review-gate-comment:
+    name: review-gate-comment
+    # A verdict is only read from an owner, member or collaborator (the same
+    # associations `scripts/lib/review-gate.mjs` filters), so a stranger's comment
+    # cannot start this `actions: write` job and paint someone else's tip red.
+    # #931: the job does not test the comment's shape. A word list here was a
+    # second definition of "a verdict" and it drifted — it listed `Review` and
+    # `review`, so a `## REVIEW` verdict started nothing while the parser accepted
+    # it. The guard step below asks the parser itself, after checking the default
+    # branch out, so one expression decides for both halves and a pull request
+    # cannot weaken it by editing its own copy.
+    if: github.event.issue.pull_request != null && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Only a verdict comment starts the gate
+        id: verdict
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          # `parseConclusion` is the only definition of a verdict: a `Verdict: ...`
+          # line or a `## Review — PASS` heading, first non-empty line, any case.
+          if node --input-type=module -e 'import("./scripts/lib/review-gate.mjs").then((m) => process.exit(m.parseConclusion(process.env.BODY) === null ? 1 : 0))'; then
+            echo "match=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "match=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.verdict.outputs.match == 'true'
+        with:
+          node-version: 22
+      - name: Repaint the head SHA when the verdict changed it
+        if: steps.verdict.outputs.match == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/gate-repair.mjs --pr "${{ github.event.issue.number }}"

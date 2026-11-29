@@ -194,7 +194,7 @@ test('two settled conclusions for one context: the newest wins and both are list
   jobs.push({ id: 502, name: 'changelog', status: 'completed', conclusion: 'success', completed_at: '2026-11-24T00:00:20Z' })
   const result = verdict({ jobs, eventName: 'pull_request', changes: { source: true } })
   assert.equal(result.needs.changelog?.result, 'success', 'the newest settled conclusion is the reading')
-  const payload = checkRunPayload({ headSha: 'b'.repeat(40), result, runId: 7 })
+  const payload = checkRunPayload({ headSha: 'b'.repeat(40), result, runId: 7 , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)})
   assert.match(payload.output.summary, /502/, 'the summary records the conclusion it read')
   assert.match(payload.output.summary, /501/, 'and the one it superseded, so two conclusions can be told from none')
   assert.match(payload.output.summary, /changelog/)
@@ -299,7 +299,7 @@ test('the published check run carries the required context and the failing job n
   const jobs = successJobs()
   jobs[jobs.findIndex((job) => job.name === 'lint')] = { name: 'lint', status: 'completed', conclusion: 'failure' }
   const red = verdict({ jobs, eventName: 'pull_request', changes: { source: true } })
-  const payload = checkRunPayload({ headSha: 'b'.repeat(40), result: red, runId: 7, runUrl: 'https://example.test/run/7' })
+  const payload = checkRunPayload({ headSha: 'b'.repeat(40), result: red, runId: 7, runUrl: 'https://example.test/run/7' , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)})
   assert.equal(payload.name, 'ci-ok', 'the payload must publish the context branch protection enforces')
   assert.equal(payload.head_sha, 'b'.repeat(40))
   assert.equal(payload.status, 'completed')
@@ -307,7 +307,7 @@ test('the published check run carries the required context and the failing job n
   assert.match(payload.output.summary, /lint/, 'the summary must name the job that failed')
   assert.match(payload.output.summary, /run\/7/, 'the summary must name the run it judged')
 
-  const green = checkRunPayload({ headSha: 'c'.repeat(40), result: verdict({ jobs: successJobs(), eventName: 'pull_request', changes: { source: true } }), runId: 8 })
+  const green = checkRunPayload({ headSha: 'c'.repeat(40), result: verdict({ jobs: successJobs(), eventName: 'pull_request', changes: { source: true } }), runId: 8, runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40) })
   assert.equal(green.conclusion, 'success')
   assert.match(green.output.title, /every required job passed/)
 })
@@ -340,18 +340,18 @@ test('the published body carries only whitelisted enums and a validated head', (
   const red = verdict({ jobs: successJobs().map((job) => (job.name === 'lint' ? { ...job, conclusion: 'failure' } : job)), eventName: 'pull_request', changes: { source: true } })
   assert.equal(CHECK_STATUS, 'completed')
   assert.deepEqual(Object.values(CHECK_CONCLUSIONS), ['success', 'failure'])
-  const payload = checkRunPayload({ headSha: 'd'.repeat(40), result: red, runId: 9 })
+  const payload = checkRunPayload({ headSha: 'd'.repeat(40), result: red, runId: 9 , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)})
   assert.equal(payload.status, CHECK_STATUS, 'the status is the module literal, not a value a run reported')
   assert.equal(payload.conclusion, CHECK_CONCLUSIONS.fail)
-  const green = checkRunPayload({ headSha: 'e'.repeat(40), result: verdict({ jobs: successJobs(), eventName: 'pull_request', changes: { source: true } }), runId: 10 })
+  const green = checkRunPayload({ headSha: 'e'.repeat(40), result: verdict({ jobs: successJobs(), eventName: 'pull_request', changes: { source: true } }), runId: 10, runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40) })
   assert.equal(green.conclusion, CHECK_CONCLUSIONS.pass)
 
-  assert.throws(() => checkRunPayload({ headSha: 'not-a-sha', result: red, runId: 9 }), /hex/)
-  assert.throws(() => checkRunPayload({ headSha: 'D'.repeat(40), result: red, runId: 9 }), /hex/, 'an uppercase sha is not the form the API returns')
-  assert.throws(() => checkRunPayload({ headSha: 'd'.repeat(40), result: red, runId: 0 }), /positive integer/)
-  assert.throws(() => checkRunPayload({ headSha: 'd'.repeat(40), result: red, runId: 1.5 }), /positive integer/)
+  assert.throws(() => checkRunPayload({ headSha: 'not-a-sha', result: red, runId: 9 , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)}), /hex/)
+  assert.throws(() => checkRunPayload({ headSha: 'D'.repeat(40), result: red, runId: 9 , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)}), /hex/, 'an uppercase sha is not the form the API returns')
+  assert.throws(() => checkRunPayload({ headSha: 'd'.repeat(40), result: red, runId: 0 , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)}), /positive integer/)
+  assert.throws(() => checkRunPayload({ headSha: 'd'.repeat(40), result: red, runId: 1.5 , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)}), /positive integer/)
 
-  const odd = checkRunPayload({ headSha: 'f'.repeat(40), result: red, runId: 11, runUrl: 'javascript:alert(1)' })
+  const odd = checkRunPayload({ headSha: 'f'.repeat(40), result: red, runId: 11, runUrl: 'javascript:alert(1)' , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)})
   assert.doesNotMatch(odd.output.summary, /javascript:/, 'a URL that is not plain https is not quoted')
 })
 
@@ -439,6 +439,78 @@ test('an unsettled required job makes the publisher create no check run at all',
       [],
       'zero check-run POST: an unsettled required set publishes nothing',
     )
+  } finally {
+    server.close()
+    rmSync(checkout, { recursive: true, force: true })
+  }
+})
+
+// The publish path itself, not the refusal path: a settled push run whose policy
+// is readable must reach `checkRunPayload` and publish. The judged base is read
+// when the payload is built; while `from` was declared inside the `try`, a
+// computation that threw crashed the publisher with `ReferenceError: from is not
+// defined` instead of publishing the red verdict it had already built, and every
+// open pull request head lost its `ci-ok` (2026-11-29).
+test('a settled push run reaches the payload and publishes a verdict', async () => {
+  const headSha = 'a'.repeat(40)
+  const runId = 5150
+  const jobs = successJobs().map((job) => ({ ...job, id: 1, completed_at: '2026-11-29T05:00:00Z' }))
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json')
+    if (request.method === 'GET' && request.url === `/repos/o/r/actions/runs/${String(runId)}`) {
+      response.end(JSON.stringify({
+        id: runId,
+        head_sha: headSha,
+        event: 'push',
+        conclusion: 'success',
+        html_url: `https://example.test/runs/${String(runId)}`,
+        pull_requests: [],
+        run_started_at: '2026-11-29T04:59:00Z',
+      }))
+      return
+    }
+    if (request.method === 'GET' && (request.url ?? '').startsWith(`/repos/o/r/actions/runs/${String(runId)}/jobs`)) {
+      response.end(JSON.stringify({ jobs }))
+      return
+    }
+    response.statusCode = 404
+    response.end(JSON.stringify({ message: 'unexpected route' }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const checkout = mkdtempSync(join(tmpdir(), 'ci-ok-publish-'))
+  try {
+    const base = join(checkout, 'base')
+    mkdirSync(join(base, 'scripts'), { recursive: true })
+    writeFileSync(join(base, 'scripts', 'ci-ok.mjs'), '// the policy blob only has to exist\n')
+    const git = (...args: string[]) => spawnSync('git', ['-C', base, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' })
+    assert.equal(git('init', '-q').status, 0)
+    assert.equal(git('add', 'scripts/ci-ok.mjs').status, 0)
+    assert.equal(git('commit', '-q', '-m', 'gate').status, 0)
+
+    const { port } = server.address() as AddressInfo
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/ci-ok-run.mjs', import.meta.url)), '--repo', checkout, '--dry-run'], {
+      env: {
+        ...process.env,
+        GITHUB_TOKEN: 'fixture-token',
+        GITHUB_REPOSITORY: 'o/r',
+        GITHUB_API_URL: `http://127.0.0.1:${String(port)}`,
+        CI_OK_RUN_ID: String(runId),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk)
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk)
+    })
+    const code = await new Promise<number | null>((resolve) => child.on('close', resolve))
+    assert.equal(code, 0, stderr)
+    assert.doesNotMatch(stderr, /ReferenceError/, 'the payload must not read a name the try block scoped away')
+    assert.match(stdout, /"head_sha": "a{40}"/, 'the dry run prints the payload it would publish')
+    assert.match(stdout, /"conclusion": "success"/, 'a settled push run is green')
   } finally {
     server.close()
     rmSync(checkout, { recursive: true, force: true })
