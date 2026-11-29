@@ -229,10 +229,8 @@ function progressSummary(value: unknown): string | undefined {
   return redact(value).slice(0, 4000)
 }
 
-// #251: the follow-up's duplicate key and parked key are both built from this,
-// never from `reason` alone. `reason` is the constant `review requested changes`
-// for a review, so keying on it collapsed two different requests on one commit
-// into a duplicate, and overwrote the first parked request with the second.
+// #637: a trigger is the update that asked for the review. It travels with the
+// request so a merged park can say who asked, not just what was asked.
 export interface FollowUpTrigger {
   kind: string
   commentId?: string
