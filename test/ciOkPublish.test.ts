@@ -444,3 +444,75 @@ test('an unsettled required job makes the publisher create no check run at all',
     rmSync(checkout, { recursive: true, force: true })
   }
 })
+
+// The publish path itself, not the refusal path: a settled push run whose policy
+// is readable must reach `checkRunPayload` and publish. The judged base is read
+// when the payload is built; while `from` was declared inside the `try`, a
+// computation that threw crashed the publisher with `ReferenceError: from is not
+// defined` instead of publishing the red verdict it had already built, and every
+// open pull request head lost its `ci-ok` (2026-11-29).
+test('a settled push run reaches the payload and publishes a verdict', async () => {
+  const headSha = 'a'.repeat(40)
+  const runId = 5150
+  const jobs = successJobs().map((job) => ({ ...job, id: 1, completed_at: '2026-11-29T05:00:00Z' }))
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json')
+    if (request.method === 'GET' && request.url === `/repos/o/r/actions/runs/${String(runId)}`) {
+      response.end(JSON.stringify({
+        id: runId,
+        head_sha: headSha,
+        event: 'push',
+        conclusion: 'success',
+        html_url: `https://example.test/runs/${String(runId)}`,
+        pull_requests: [],
+        run_started_at: '2026-11-29T04:59:00Z',
+      }))
+      return
+    }
+    if (request.method === 'GET' && (request.url ?? '').startsWith(`/repos/o/r/actions/runs/${String(runId)}/jobs`)) {
+      response.end(JSON.stringify({ jobs }))
+      return
+    }
+    response.statusCode = 404
+    response.end(JSON.stringify({ message: 'unexpected route' }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const checkout = mkdtempSync(join(tmpdir(), 'ci-ok-publish-'))
+  try {
+    const base = join(checkout, 'base')
+    mkdirSync(join(base, 'scripts'), { recursive: true })
+    writeFileSync(join(base, 'scripts', 'ci-ok.mjs'), '// the policy blob only has to exist\n')
+    const git = (...args: string[]) => spawnSync('git', ['-C', base, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' })
+    assert.equal(git('init', '-q').status, 0)
+    assert.equal(git('add', 'scripts/ci-ok.mjs').status, 0)
+    assert.equal(git('commit', '-q', '-m', 'gate').status, 0)
+
+    const { port } = server.address() as AddressInfo
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/ci-ok-run.mjs', import.meta.url)), '--repo', checkout, '--dry-run'], {
+      env: {
+        ...process.env,
+        GITHUB_TOKEN: 'fixture-token',
+        GITHUB_REPOSITORY: 'o/r',
+        GITHUB_API_URL: `http://127.0.0.1:${String(port)}`,
+        CI_OK_RUN_ID: String(runId),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk)
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk)
+    })
+    const code = await new Promise<number | null>((resolve) => child.on('close', resolve))
+    assert.equal(code, 0, stderr)
+    assert.doesNotMatch(stderr, /ReferenceError/, 'the payload must not read a name the try block scoped away')
+    assert.match(stdout, /"head_sha": "a{40}"/, 'the dry run prints the payload it would publish')
+    assert.match(stdout, /"conclusion": "success"/, 'a settled push run is green')
+  } finally {
+    server.close()
+    rmSync(checkout, { recursive: true, force: true })
+  }
+})

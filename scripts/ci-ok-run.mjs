@@ -275,11 +275,21 @@ async function main() {
   }
   const gateSha = gateBlob()
   const policy = gateSha === '' ? undefined : policyIdentity({ required: REQUIRED_JOBS, gateSha })
+  // `from` names the base the verdict was judged against, and it is read again
+  // when the payload is built. It used to be declared inside the `try`, so a
+  // computation that threw — the policy blob could not be named — reached the
+  // payload with no binding at all and killed the publisher with
+  // `ReferenceError: from is not defined` instead of publishing the red verdict
+  // it had just built. That is how every pull request head lost its `ci-ok` on
+  // 2026-11-29 (#1360 repairs the refresh sweep; this repairs the publisher).
+  // A run whose range was never read has no base to name, so the head stands in
+  // for it; the result on that path is already red.
+  let from = { base: undefined }
   let result
   try {
     if (policy === undefined) throw new Error('the default branch checkout has no scripts/ci-ok.mjs blob, so the verdict cannot name its policy')
     const jobs = await loadJobs(run.id)
-    const from = range(run)
+    from = range(run)
     const changes = changesFor(run, from)
     result = verdict({ jobs, eventName: run.event, changes })
     // #1108: the job list proves a job with a required *name* succeeded. The
