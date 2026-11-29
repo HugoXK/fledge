@@ -10,7 +10,9 @@ import { parseConclusion } from '../scripts/lib/review-gate.mjs'
 // `if:` and lets the guard step call the parser itself, so there is one
 // expression rather than two; this test reads the workflow and pins that.
 
-const WORKFLOW = readFileSync(new URL('../.github/workflows/review-gate.yml', import.meta.url), 'utf8')
+// #1350: the comment path is its own workflow, so the prefilter is pinned on the
+// file that actually answers comments.
+const WORKFLOW = readFileSync(new URL('../.github/workflows/review-gate-comment.yml', import.meta.url), 'utf8')
 
 function jobBlock(name: string): string {
   const start = WORKFLOW.indexOf(`\n  ${name}:`)
@@ -64,7 +66,7 @@ test('the comment prefilter starts a job for every shape the parser accepts', ()
 
 test('the comment job keeps its cheap guards and holds no second shape test', () => {
   const condition = ifLine(COMMENT_JOB)
-  assert.match(condition, /github\.event_name == 'issue_comment'/, 'the job stays comment-only')
+  assert.match(WORKFLOW.slice(WORKFLOW.indexOf('\non:'), WORKFLOW.indexOf('\njobs:')), /issue_comment:/, 'this is the workflow that answers comments')
   assert.match(condition, /github\.event\.issue\.pull_request != null/, 'and pull-request-only')
   assert.match(condition, /author_association/, 'and restricted to an owner, member or collaborator')
   const literals = bodyLiterals(condition)

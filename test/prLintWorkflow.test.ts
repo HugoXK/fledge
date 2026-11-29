@@ -137,8 +137,12 @@ test('no other workflow answers an edited body, so a body edit cannot restart ci
 
 test('the review gate keeps its own triggers', () => {
   const events = triggers(read('review-gate.yml', 'the review gate must keep its own triggers'), 'review-gate.yml')
-  assert.deepEqual([...events.keys()], ['pull_request', 'pull_request_review', 'merge_group', 'issue_comment'])
+  // #1350: a comment may not trigger the workflow that publishes the required
+  // `review-gate` context; the comment path is `review-gate-comment.yml`.
+  assert.deepEqual([...events.keys()], ['pull_request', 'pull_request_review', 'merge_group'])
   assert.equal(events.get('pull_request')?.types, null, 'a body edit must not start the gate, so pull_request stays typeless')
   assert.deepEqual(events.get('pull_request_review')?.types, ['submitted'])
-  assert.deepEqual(events.get('issue_comment')?.types, ['created'])
+  const comment = triggers(read('review-gate-comment.yml', 'the comment path lives in its own workflow'), 'review-gate-comment.yml')
+  assert.deepEqual([...comment.keys()], ['issue_comment'])
+  assert.deepEqual(comment.get('issue_comment')?.types, ['created'])
 })
