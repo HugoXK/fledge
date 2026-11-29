@@ -20,11 +20,11 @@
 //   node scripts/rereview.mjs --plan      the workflow's plan job: head=/decision= keys
 //   node scripts/rereview.mjs             the workflow's request job: perform one request
 
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 import { arg, readEvent } from './lib/gate-env.mjs'
-import { commentDecision, decisionText, headMoveDecision, openRequestAt, parseReason, reportLine, rerunAllowed } from './lib/rereview.mjs'
+import { commentDecision, decisionText, headMoveDecision, openRequestAt, parseReason, policyReviewer, reportLine, rerunAllowed } from './lib/rereview.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const API = process.env.GITHUB_API_URL ?? 'https://api.github.com'
@@ -129,18 +129,12 @@ async function eventDecision(api, repo, eventName, event) {
 }
 
 // The reviewer is the account the base branch's policy names, and a request that
-// cannot prove which identity to ask asks nobody: the policy is read from the
-// checkout of the base ref, never from the pull request head.
-function reviewerFor() {
-  let policy
-  try {
-    policy = JSON.parse(readFileSync('.github/agent/review-policy.json', 'utf8'))
-  } catch (error) {
-    throw new Error(`cannot read .github/agent/review-policy.json: ${error.message}`)
-  }
-  const reviewer = String(policy?.requiredPass ?? '')
-  if (reviewer === '') throw new Error('the review policy names no requiredPass account')
-  return reviewer
+// cannot prove which identity to ask asks nobody. The policy is fetched through
+// the contents API at the pull request's base sha — never from the worktree and
+// never from the head: a local file read feeding this request body is exactly the
+// `js/file-access-to-http` flow CodeQL reported at scripts/rereview.mjs:55.
+async function reviewerFor(api, repo, live) {
+  return policyReviewer({ api, repo, ref: String(live?.pr?.base?.sha ?? '') })
 }
 
 function requestComment({ reason, head }) {
@@ -173,7 +167,7 @@ async function request(api, repo, { number, head, decided, reason, live }) {
   // The comment is the record that a request is open, so it is written last:
   // if the reviewer cannot be resolved, asked, or the gate cannot be re-run, no
   // open request is left behind for the next trigger to no-op against.
-  const reviewer = reviewerFor()
+  const reviewer = await reviewerFor(api, repo, live)
   const already = (Array.isArray(live?.pr?.requested_reviewers) ? live.pr.requested_reviewers : []).some(
     (user) => user?.login === reviewer,
   )

@@ -101,6 +101,7 @@ the same convention the release routines use for their own routine comments.
 - The re-run ceiling is one re-run, held in one place (`RERUN_ATTEMPT_LIMIT` in
   `scripts/lib/rereview.mjs`): only a run at attempt 1 is re-run, so a head reaches
   attempt 2 at most and a request can never re-run a gate in a loop.
+- The reviewer identity is read through the contents API at the pull request's base sha, not from the worktree: a worktree file read whose value lands in the request body is exactly the `js/file-access-to-http` flow CodeQL reported on `scripts/rereview.mjs` (alert 190 on #1346), and the policy is still the same committed file the gate reads.
 - There is no rehearsal of the three writes before merge: the first live exercise
   is the first post-merge event. A pull request event takes this workflow from the
   head while the code it runs is the base checkout, so on the pull request that

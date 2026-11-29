@@ -9,6 +9,7 @@ import {
   isMaintainer,
   openRequestAt,
   parseReason,
+  policyReviewer,
   reportLine,
   rerunAllowed,
 } from '../scripts/lib/rereview.mjs'
@@ -136,6 +137,40 @@ test('the re-run ceiling is one re-run: attempt 1 only, attempt 2 and above are 
   assert.equal(rerunAllowed(3), false)
   assert.equal(rerunAllowed(0), false)
   assert.equal(rerunAllowed(Number.NaN), false)
+})
+
+
+test('the reviewer comes from the base policy through the contents API, not the worktree', async () => {
+  const calls: string[] = []
+  const api = async (path: string) => {
+    calls.push(path)
+    return { encoding: 'base64', content: Buffer.from(JSON.stringify({ requiredPass: 'HugoXK-bot' }), 'utf8').toString('base64') }
+  }
+  const reviewer = await policyReviewer({ api, repo: 'HugoXK/fledge', ref: 'a'.repeat(40) })
+  assert.equal(reviewer, 'HugoXK-bot')
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0]?.includes('/contents/.github/agent/review-policy.json?ref=' + 'a'.repeat(40)))
+})
+
+test('an unreadable policy fails closed before any write', async () => {
+  await assert.rejects(
+    policyReviewer({ api: async () => ({ encoding: 'none' }), repo: 'x/y', ref: 'main' }),
+    /not readable through the contents API/,
+  )
+  await assert.rejects(
+    policyReviewer({ api: async () => ({ encoding: 'base64', content: Buffer.from('{"requiredPass":""}').toString('base64') }), repo: 'x/y', ref: 'main' }),
+    /names no requiredPass/,
+  )
+})
+
+test('the entrypoint no longer reads the policy from the worktree', () => {
+  const source = readFileSync(new URL('../scripts/rereview.mjs', import.meta.url), 'utf8')
+  assert.equal(
+    source.includes('readFileSync'),
+    false,
+    'scripts/rereview.mjs must not read a file into the outbound request: that is the js/file-access-to-http flow of alert 190',
+  )
+  assert.ok(source.includes('policyReviewer'), 'the reviewer must come from the contents-API reader in scripts/lib/rereview.mjs')
 })
 
 test('the dry-run line names the pull request, the head and the decision', () => {

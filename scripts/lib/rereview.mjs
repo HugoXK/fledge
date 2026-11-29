@@ -137,3 +137,21 @@ export const RERUN_ATTEMPT_LIMIT = 2
 export function rerunAllowed(attempt) {
   return Number.isInteger(attempt) && attempt >= 1 && attempt < RERUN_ATTEMPT_LIMIT
 }
+
+// The reviewer identity the policy names, read through the contents API at the
+// base sha rather than from the worktree: a local file read whose value lands in
+// an outbound request body is the `js/file-access-to-http` flow CodeQL reported on
+// this file (alert 190 on #1346). The policy is still the same committed file the
+// gate reads; it is fetched with the token the workflow already uses, and an
+// unreadable policy still fails closed before any write.
+export async function policyReviewer({ api, repo, ref }) {
+  const at = String(ref ?? '').trim() === '' ? 'main' : String(ref).trim()
+  const file = await api(`/repos/${repo}/contents/.github/agent/review-policy.json?ref=${encodeURIComponent(at)}`)
+  if (file?.encoding !== 'base64' || typeof file?.content !== 'string') {
+    throw new Error(`the review policy at ${at} is not readable through the contents API`)
+  }
+  const policy = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'))
+  const reviewer = String(policy?.requiredPass ?? '')
+  if (reviewer === '') throw new Error('the review policy names no requiredPass account')
+  return reviewer
+}

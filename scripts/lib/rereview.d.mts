@@ -41,3 +41,8 @@ export function commentDecision(input: {
 export function decisionText(decided: RereviewDecision): string
 export function reportLine(input: { number: number; head: string; decision: RereviewDecision }): string
 export function rerunAllowed(attempt: number): boolean
+export function policyReviewer(input: {
+  api: (path: string) => Promise<unknown>
+  repo: string
+  ref?: string
+}): Promise<string>
