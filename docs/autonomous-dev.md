@@ -1110,6 +1110,11 @@ while the merge gate kept refusing.
   at most (1 → 2, then 2 → 3). Posting the same PASS twice is therefore not a
   no-op — the second trigger re-runs the attempt-2 run — while posting the same
   rejection twice writes nothing, because the red it painted is already standing;
+- a run that concluded `cancelled` is repairable like a failure, and its job is
+  matched on `cancelled` too (#1356). A fresh workflow run opens a new suite and
+  cannot retire the suite the cancellation left behind, so the run itself has to
+  be re-run; above the cap the advice is "a new commit is needed", never "a new
+  run ... is needed";
 - above the cap the count cannot decide, so the blocking red check's own
   `completed_at` does (#341). A red at or before the newest verdict was already
   there when the PASS arrived and is repainted once (`STATE=repainted run=<id>
