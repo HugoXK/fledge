@@ -22,7 +22,7 @@
 import { spawnSync } from 'node:child_process'
 
 import { REQUIRED_JOBS } from './ci-ok.mjs'
-import { policyIdentity, refreshDecision } from './lib/ci-ok-refresh.mjs'
+import { policyIdentity, refreshDecision, verdictJudged } from './lib/ci-ok-refresh.mjs'
 import { freshnessPayload, freshnessRefusal, GATE_PATHS, parseGateChange } from './lib/ci-freshness.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
