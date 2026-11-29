@@ -20,9 +20,10 @@
 // and not the pull request's copy.
 
 import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 
 import { REQUIRED_JOBS } from './ci-ok.mjs'
-import { policyIdentity, refreshDecision } from './lib/ci-ok-refresh.mjs'
+import { policyIdentity, refreshDecision, verdictJudged } from './lib/ci-ok-refresh.mjs'
 import { freshnessPayload, freshnessRefusal, GATE_PATHS, parseGateChange } from './lib/ci-freshness.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
@@ -163,6 +164,27 @@ async function publish(payload) {
   await api(`/repos/${REPO}/check-runs`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
+// The freshness decision, exported so `test/ciOkRefreshEntry.test.ts` can import
+// this entrypoint and exercise the wiring: a lib-level test cannot see that the
+// entry never imported `verdictJudged` (that is exactly how main d775f95 broke).
+export function judgedRefusal({ summary, gate, contains }) {
+  const judged = verdictJudged(summary)
+  if (judged === null) {
+    return 'freshness: ci-ok carries no judged run start and base, so freshness cannot be proven; refusing'
+  }
+  try {
+    return freshnessRefusal({
+      checkName: 'ci-ok',
+      startedAt: judged.startedAt,
+      base: gate,
+      judgedBase: judged.base,
+      contains,
+    })
+  } catch (error) {
+    return `freshness: the judged base cannot be checked for the gate change (${String(error?.message ?? error).slice(0, 160)}); refusing`
+  }
+}
+
 async function main() {
   if (TOKEN === '') fail('GITHUB_TOKEN is empty, and no check run can be created without it')
   if (REPO === '') fail('GITHUB_REPOSITORY is empty')
@@ -198,26 +220,7 @@ async function main() {
     // base's gate change is red at this unchanged head, whatever its policy says.
     const newest = newestVerdict(checks)
     if (newest !== null && !String(newest?.output?.summary ?? '').includes('reason: stale-freshness')) {
-      // Security finding on #1344: time the judged run the verdict names, never the
-      // check-run `started_at` GitHub stamps when the verdict is published — a
-      // re-published verdict on an old run would otherwise read as fresh.
-      const judged = verdictJudged(newest?.output?.summary)
-      let refusal
-      if (judged === null) {
-        refusal = 'freshness: ci-ok carries no judged run start and base, so freshness cannot be proven; refusing'
-      } else {
-        try {
-          refusal = freshnessRefusal({
-            checkName: 'ci-ok',
-            startedAt: judged.startedAt,
-            base: gate,
-            judgedBase: judged.base,
-            contains: containsInCheckout,
-          })
-        } catch (error) {
-          refusal = `freshness: the judged base cannot be checked for the gate change (${String(error?.message ?? error).slice(0, 160)}); refusing`
-        }
-      }
+      const refusal = judgedRefusal({ summary: newest?.output?.summary, gate, contains: containsInCheckout })
       if (refusal !== null) {
         await publish(freshnessPayload({ headSha, policy, refusal }))
         published += 1
@@ -244,4 +247,6 @@ async function main() {
   console.log(`ci-ok-refresh: ${String(published)} published, ${String(skipped)} skipped, ${String(pulls.length)} open pull request(s)`)
 }
 
-await main()
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main()
+}
