@@ -1,0 +1,1 @@
+A finished job now has one read-only replay document at `GET /repos/<id>/jobs/<jobId>/replay.json`: the response is exactly `schema`, an allowlisted `job` and `unknown`, with secrets redacted, addresses masked, and every absent or refused field named instead of silently dropped. A job that has not reached its terminal decision answers `409 JOB_NOT_FINISHED`.

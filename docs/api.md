@@ -64,6 +64,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/api/inbox/events` | approved | Server-Sent Events stream of the user's inbox |
 | POST | `/repos/:id/review` | owner + CSRF | Enqueue a manual review job |
 | GET | `/repos/:id/jobs/:jobId` | owner | Job detail: evidence, cost, attribution, retry |
+| GET | `/repos/:id/jobs/:jobId/replay.json` | owner or member | One read-only replay document for a finished job: `schema`, an allowlisted `job`, and `unknown` for every absent or refused field; secrets redacted, addresses masked, `409 JOB_NOT_FINISHED` before the terminal decision |
 | POST | `/repos/:id/jobs/:jobId/retry` | owner + CSRF | Retry a failed job, including its checkpoint |
 | POST | `/repos/:id/jobs/:jobId/approve-plan` | maintainer + CSRF | Approve a completed plan with allowed/forbidden paths |
 | POST | `/repos/:id/jobs/:jobId/reject-plan` | maintainer + CSRF | Reject a completed plan |
