@@ -660,9 +660,20 @@ did it start, and when did the base last change a gate input? A `ci-ok` that
 started before the base's last change to `.github/workflows/ci*.yml`,
 `scripts/ci-ok.mjs`, the arch ratchet or the review policy is red at the unchanged
 head, with the line `freshness: ci-ok started …, before <sha> added <file> on …`.
-The comparison is `scripts/lib/ci-freshness.mjs`, it is fail-closed (a check with
-no `started_at`, an unreadable base or an unresolvable commit refuses with its own
-line), and the sweep needs the default branch's history for it (`fetch-depth: 0`).
+The verdict carries two facts about the run it judged, and the rule needs both: the
+run's own `run_started_at` (`Judged run #<id> started <iso>`, and the check run's
+`started_at` set from it) and the base it was judged against (`Judged base <sha>`:
+a pull request's base, a queue entry's first parent, the default-branch head for a
+push or schedule run). GitHub stamps a check run's `started_at` when the verdict is
+published, so timing that field lets a re-published verdict on an old run read as
+fresh; and a timestamp can be honest on a tree that never saw the gate change
+(#1344, Security comment `7251231628`). The sweep therefore refuses when the start
+is before the gate change **or** the judged base does not contain the gate commit
+(`git merge-base --is-ancestor` on the default-branch checkout), and a verdict that
+carries no judged start or no judged base is refused by name. The comparison is `scripts/lib/ci-freshness.mjs`, it is
+fail-closed (no judged run start, an unreadable base or an unresolvable commit
+refuses with its own line), and the sweep needs the default branch's history for it
+(`fetch-depth: 0`).
 A stale head is cleared by a push or a close/reopen; an empty commit does not
 clear it. The sweep is idempotent (its own red already names the current
 policy), skips drafts and heads whose CI has not finished, and writes nothing but

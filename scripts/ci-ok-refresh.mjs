@@ -102,6 +102,16 @@ function baseGateChange() {
   return parseGateChange(result.stdout) ?? { error: 'the gate history did not resolve' }
 }
 
+// Whether the judged base contains the gate commit. The default-branch checkout
+// carries full history for this read; a git that cannot answer is an error the
+// caller turns into a refusal (fail closed), never an assumed fresh.
+function containsInCheckout(ancestor, descendant) {
+  const result = spawnSync('git', ['-C', CHECKOUT, 'merge-base', '--is-ancestor', ancestor, descendant], { encoding: 'utf8' })
+  if (result.status === 0) return true
+  if (result.status === 1) return false
+  throw new Error(`git merge-base exited ${String(result.status ?? 'null')}`)
+}
+
 function newestVerdict(checks) {
   const completed = (Array.isArray(checks) ? checks : []).filter((check) => check?.name === 'ci-ok' && check?.status === 'completed')
   if (completed.length === 0) return null
@@ -188,7 +198,26 @@ async function main() {
     // base's gate change is red at this unchanged head, whatever its policy says.
     const newest = newestVerdict(checks)
     if (newest !== null && !String(newest?.output?.summary ?? '').includes('reason: stale-freshness')) {
-      const refusal = freshnessRefusal({ checkName: 'ci-ok', startedAt: newest.started_at, base: gate })
+      // Security finding on #1344: time the judged run the verdict names, never the
+      // check-run `started_at` GitHub stamps when the verdict is published — a
+      // re-published verdict on an old run would otherwise read as fresh.
+      const judged = verdictJudged(newest?.output?.summary)
+      let refusal
+      if (judged === null) {
+        refusal = 'freshness: ci-ok carries no judged run start and base, so freshness cannot be proven; refusing'
+      } else {
+        try {
+          refusal = freshnessRefusal({
+            checkName: 'ci-ok',
+            startedAt: judged.startedAt,
+            base: gate,
+            judgedBase: judged.base,
+            contains: containsInCheckout,
+          })
+        } catch (error) {
+          refusal = `freshness: the judged base cannot be checked for the gate change (${String(error?.message ?? error).slice(0, 160)}); refusing`
+        }
+      }
       if (refusal !== null) {
         await publish(freshnessPayload({ headSha, policy, refusal }))
         published += 1

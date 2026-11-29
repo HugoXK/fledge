@@ -16,6 +16,10 @@ export function freshnessRefusal(input: {
   checkName?: string
   startedAt?: string | null
   base?: GateChange | GateChangeError | null
+  /** The base the run was judged against; the verdict carries it. */
+  judgedBase?: string
+  /** Whether `ancestor` is contained in `descendant`; throws when it cannot tell. */
+  contains?: (ancestor: string, descendant: string) => boolean
 }): string | null
 
 export function parseGateChange(log: string): GateChange | null

@@ -10,6 +10,8 @@ const STALE = {
   checkName: 'ci-ok',
   startedAt: '2026-11-23T08:34:56Z',
   base: { commit: '93307f5b7c2b0a5b9a4d3f2e1c0b9a8f7e6d5c4b', at: '2026-11-24T14:45:35Z', path: 'test/archBoundaries.test.ts' },
+  judgedBase: 'f'.repeat(40),
+  contains: () => true,
 }
 
 test('a check that started before the base gate change is refused with the three facts', () => {
@@ -67,4 +69,10 @@ test('the published payload carries the exact refusal line under the current pol
   assert.match(payload.output.summary, /policy: required=abc gate=a{40}/)
   assert.ok(payload.output.summary.includes(refusal), 'the summary carries the exact line')
   assert.match(payload.output.summary, /reason: stale-freshness/)
+})
+
+test('#1344: a verdict that names no judged base is refused instead of assumed fresh', () => {
+  const afterGate = { ...STALE, startedAt: '2026-11-25T09:00:00Z' }
+  assert.match(freshnessRefusal({ ...afterGate, judgedBase: undefined }) ?? '', /^freshness: ci-ok carries no judged base/)
+  assert.match(freshnessRefusal({ ...afterGate, contains: undefined }) ?? '', /^freshness: the judged base cannot be checked/)
 })

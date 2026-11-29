@@ -39,7 +39,7 @@ function isoOf(ms) {
  * null when the check is fresh. The line carries all three facts a reader needs:
  * the check name and start, the base commit, and when it changed a gate file.
  */
-export function freshnessRefusal({ checkName = 'ci-ok', startedAt, base } = {}) {
+export function freshnessRefusal({ checkName = 'ci-ok', startedAt, base, judgedBase, contains } = {}) {
   const started = instantOf(startedAt)
   if (started === null) return `freshness: ${checkName} has no started_at, so freshness cannot be proven; refusing`
   if (base === null || base === undefined) return 'freshness: the base gate change cannot be resolved; refusing'
@@ -49,9 +49,22 @@ export function freshnessRefusal({ checkName = 'ci-ok', startedAt, base } = {}) 
   if (at === null || typeof base.commit !== 'string' || !SHA.test(base.commit)) {
     return 'freshness: the base gate change cannot be resolved; refusing'
   }
-  if (started >= at) return null
   const path = typeof base.path === 'string' && base.path !== '' ? base.path : 'a gate file'
-  return `freshness: ${checkName} started ${isoOf(started)}, before ${base.commit.slice(0, 8)} added ${path} on ${isoOf(at)}`
+  if (started < at) {
+    return `freshness: ${checkName} started ${isoOf(started)}, before ${base.commit.slice(0, 8)} added ${path} on ${isoOf(at)}`
+  }
+  // A timestamp can be honest on a tree that never saw the gate change, and a
+  // re-published verdict on an old run is exactly that: same start, old base.
+  // The verdict must name the base it was judged against, and that base must
+  // contain the gate commit.
+  if (typeof judgedBase !== 'string' || !SHA.test(judgedBase)) {
+    return `freshness: ${checkName} carries no judged base, so freshness cannot be proven; refusing`
+  }
+  if (typeof contains !== 'function') return 'freshness: the judged base cannot be checked for the gate change; refusing'
+  if (!contains(base.commit, judgedBase)) {
+    return `freshness: ${checkName} was judged against ${judgedBase.slice(0, 8)}, which does not contain the gate change ${base.commit.slice(0, 8)} added ${path} on ${isoOf(at)}; refusing`
+  }
+  return null
 }
 
 /**
