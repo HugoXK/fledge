@@ -27,12 +27,6 @@
       "count": 1
     },
     {
-      "file": "src/repos/github.ts",
-      "rule": "eslint(no-unused-vars)",
-      "message": "Interface 'WorkflowJobsPayload' is declared but never used.",
-      "count": 1
-    },
-    {
       "file": "src/views/memory.ts",
       "rule": "eslint(no-unused-vars)",
       "message": "Parameter 't' is declared but never used. Unused parameters should start with a '_'.",

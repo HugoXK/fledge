@@ -4,6 +4,7 @@ import { endSpan, startSpan } from '../lib/otel.js'
 import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js'
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
+import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 
 const DEFAULT_API = 'https://api.github.com'
 const SEGMENT = /^[A-Za-z0-9_.-]+$/
@@ -142,57 +143,6 @@ export interface GithubReleaseInput {
   prerelease: boolean
 }
 
-interface GithubRepoPayload {
-  name: string
-  full_name: string
-  default_branch: string
-  private: boolean
-  html_url: string
-  fork?: boolean
-  parent?: { full_name?: string } | null
-  owner: { login: string }
-  permissions?: { push?: boolean; admin?: boolean; maintain?: boolean; triage?: boolean; pull?: boolean }
-}
-
-interface WorkflowRunPayload {
-  id?: number
-  name?: string | null
-  path?: string | null
-  status?: string
-  conclusion?: string | null
-  head_sha?: string
-  head_branch?: string | null
-  run_attempt?: number
-  html_url?: string
-  event?: string
-}
-
-interface WorkflowRunListPayload {
-  total_count?: number
-  workflow_runs?: WorkflowRunPayload[]
-}
-
-interface WorkflowJobPayload {
-  id?: number
-  name?: string
-  status?: string
-  conclusion?: string | null
-}
-
-interface WorkflowJobsPayload {
-  total_count?: number
-  jobs?: WorkflowJobPayload[]
-}
-
-interface ReleasePayload {
-  id?: number
-  tag_name?: string
-  name?: string | null
-  draft?: boolean
-  prerelease?: boolean
-  html_url?: string
-  target_commitish?: string | null
-}
 
 export class GithubError extends Error {
   constructor(
@@ -342,53 +292,6 @@ export class GithubClient {
     throw new GithubError(500, 'GitHub request failed')
   }
 
-  private mapRepo(repo: GithubRepoPayload): RepoInfo {
-    return {
-      owner: repo.owner.login,
-      name: repo.name,
-      fullName: repo.full_name,
-      defaultBranch: repo.default_branch,
-      private: repo.private,
-      canPush: repo.permissions?.push === true || repo.permissions?.admin === true || repo.permissions?.maintain === true,
-      htmlUrl: repo.html_url,
-      isFork: repo.fork === true,
-      parent: repo.parent?.full_name ?? null,
-      permissions: {
-        admin: repo.permissions?.admin === true,
-        maintain: repo.permissions?.maintain === true,
-        push: repo.permissions?.push === true,
-        triage: repo.permissions?.triage === true,
-        pull: repo.permissions?.pull === true,
-      },
-    }
-  }
-
-  private mapWorkflowRun(run: WorkflowRunPayload): WorkflowRunInfo {
-    return {
-      id: Number(run.id ?? 0),
-      name: typeof run.name === 'string' ? run.name : null,
-      path: typeof run.path === 'string' ? run.path : null,
-      status: String(run.status ?? 'unknown'),
-      conclusion: typeof run.conclusion === 'string' ? run.conclusion : null,
-      headSha: String(run.head_sha ?? ''),
-      headBranch: typeof run.head_branch === 'string' ? run.head_branch : null,
-      runAttempt: Number(run.run_attempt ?? 1),
-      htmlUrl: String(run.html_url ?? ''),
-      event: String(run.event ?? ''),
-    }
-  }
-
-  private mapRelease(release: ReleasePayload): GithubReleaseInfo {
-    return {
-      id: Number(release.id ?? 0),
-      tagName: String(release.tag_name ?? ''),
-      name: typeof release.name === 'string' ? release.name : null,
-      draft: release.draft === true,
-      prerelease: release.prerelease === true,
-      htmlUrl: String(release.html_url ?? ''),
-      targetCommitish: typeof release.target_commitish === 'string' ? release.target_commitish : null,
-    }
-  }
 
   async getViewer(): Promise<ViewerInfo> {
     const user = await this.request<{ login: string; id: number }>('GET', '/user')
@@ -402,7 +305,7 @@ export class GithubClient {
 
   async getRepo(owner: string, name: string): Promise<RepoInfo> {
     const repo = await this.request<GithubRepoPayload>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`)
-    return this.mapRepo(repo)
+    return mapRepo(repo)
   }
 
   async getRepoOrNull(owner: string, name: string): Promise<RepoInfo | null> {
@@ -416,7 +319,7 @@ export class GithubClient {
 
   async createFork(owner: string, name: string): Promise<RepoInfo> {
     const repo = await this.request<GithubRepoPayload>('POST', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/forks`, {})
-    return this.mapRepo(repo)
+    return mapRepo(repo)
   }
 
   async waitForRepo(owner: string, name: string, timeoutMs = 30_000, intervalMs = 2_000): Promise<RepoInfo> {
@@ -1171,7 +1074,7 @@ export class GithubClient {
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs?branch=${encodeURIComponent(ref)}&per_page=100&page=${page}`,
       )
       const entries = Array.isArray(list.workflow_runs) ? list.workflow_runs : []
-      for (const entry of entries) runs.push(this.mapWorkflowRun(entry))
+      for (const entry of entries) runs.push(mapWorkflowRun(entry))
       if (entries.length < 100) break
     }
     return runs.filter((run) => run.headSha === ref || run.headBranch === ref)
@@ -1183,7 +1086,7 @@ export class GithubClient {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/releases/tags/${encodeURIComponent(tag)}`,
       )
-      return this.mapRelease(release)
+      return mapRelease(release)
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
       throw error
@@ -1205,7 +1108,7 @@ export class GithubClient {
         prerelease: input.prerelease,
       },
     )
-    return this.mapRelease(release)
+    return mapRelease(release)
   }
 
   async updateRelease(
@@ -1219,7 +1122,7 @@ export class GithubClient {
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/releases/${releaseId}`,
       input,
     )
-    return this.mapRelease(release)
+    return mapRelease(release)
   }
 }
 
