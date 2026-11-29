@@ -38,6 +38,9 @@ import { quotaView } from './gateway/quota.js'
 import { parseAttributionJson } from './lib/attribution.js'
 import { decisionWithAnswer, jobIdFromQuestionId, jobQuestionId, storedDecision } from './lib/uncertainty.js'
 import { failureBreakdown } from './lib/failure.js'
+import { httpError } from './lib/httpError.js'
+import { jobSummary } from './lib/jobSummary.js'
+import { isTerminalStatus, replayDocument } from './lib/replay.js'
 import { fetchFailureLog, logFailureReason } from './actions/workflowLog.js'
 import { openApiDocument } from './api/openapi.js'
 import { parseVerification } from './lib/verification.js'
@@ -229,10 +232,6 @@ function platformQuotaPausesSomething(store: Store, user: UserRow, repos: RepoRo
   return !ownModel || hasPlatformFundedRepo(store, user, repos)
 }
 
-function httpError(statusCode: number, message: string, code = 'REQUEST_FAILED'): Error {
-  return Object.assign(new Error(message), { statusCode, code })
-}
-
 // #540 finding 3: the per-comment marker answers "was this comment handled?", and
 // a marker that only ever says "yes" is a tombstone — a process killed between the
 // marker and the command receipt left a comment that no later delivery would ever
@@ -342,32 +341,6 @@ function jobStrategyView(store: Store, repoId: string, job: JobRow): JobStrategy
 // The item contract, in one place: these ten fields and nothing else. The row
 // carries a callback hash, a platform token hash and a callback secret, so this
 // mapper is the boundary that keeps them out of the response.
-function jobSummary(job: JobRow): {
-  id: string
-  kind: string
-  status: string
-  repo: string
-  createdAt: string
-  finishedAt: string | null
-  prUrl: string | null
-  issueUrl: string | null
-  reviewScore: number | null
-  costUsd: number
-} {
-  return {
-    id: job.id,
-    kind: job.kind,
-    status: job.status,
-    repo: job.repo_id,
-    createdAt: job.created_at,
-    finishedAt: job.finished_at,
-    prUrl: job.pr_url,
-    issueUrl: job.issue_url,
-    reviewScore: job.review_score,
-    costUsd: job.cost_usd,
-  }
-}
-
 // The preview's query is a closed set of names, so it is read into a literal:
 // a user-supplied key never becomes a property name. A loop over
 // `Object.entries(query)` did, which is remote property injection (CodeQL
@@ -4075,6 +4048,24 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const back = `/repos/${repo.id}/jobs/${job.id}`
     if (outcome.ok) return reply.redirect(`${back}?notice=${encodeURIComponent(t('任务已取消。', 'Job cancelled.'))}`)
     return reply.redirect(`${back}?error=${encodeURIComponent(managementRefusal(t, outcome.code, t('取消失败。', 'The cancel failed.')))}&code=${outcome.code}`)
+  })
+
+  // #1379: one read-only replay document for a finished job. A machine surface,
+  // so its refusals are JSON envelopes rather than the HTML error page; a job
+  // from another repository answers the same 404 as a missing one, so an id
+  // cannot be probed. The document itself is assembled in `src/lib/replay.ts`.
+  app.get('/repos/:id/jobs/:jobId/replay.json', async (request, reply) => {
+    let owned: ReturnType<typeof ownedRepo>
+    try {
+      owned = ownedRepo(request, String((request.params as Record<string, string>).id))
+    } catch (error) {
+      const failure = error as { statusCode?: number; code?: string }
+      return reply.code(failure.statusCode ?? 500).send({ error: failure.code ?? 'ERROR' })
+    }
+    const job = store.getJob(String((request.params as Record<string, string>).jobId))
+    if (job === undefined || job.repo_id !== owned.repo.id) return reply.code(404).send({ error: 'JOB_NOT_FOUND' })
+    if (!isTerminalStatus(job.status)) return reply.code(409).send({ error: 'JOB_NOT_FINISHED' })
+    return reply.type('application/json').send(replayDocument(job))
   })
 
   // #540 slice 2: pausing goes through the same contract as cancelling. The

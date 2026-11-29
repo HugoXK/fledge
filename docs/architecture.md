@@ -45,6 +45,16 @@ per-bot model assignment. `<details>` still submits its inputs, so
 the per-bot model restart stays its own form and therefore outside the settings
 form.
 
+A finished job also has one read-only machine form, `GET
+/repos/:id/jobs/:jobId/replay.json` (#1379): the response is exactly `schema`,
+`job` and `unknown`, where `job` is an allowlist of the terminal record — never
+the row, whose credential and lease columns do not leave the process — and
+`unknown` names every field that was absent (`null`), unreadable (`unparsable`)
+or dropped for naming a credential (`redacted-key`). Every string leaf is
+redacted and any address in it is masked. A job that has not reached its
+terminal decision answers `409 JOB_NOT_FINISHED`; the route is behind the same
+`ownedRepo` gate as the page, and it writes nothing.
+
 The job page leads with one primary action (#865). The header picks it by what a
 reader must do first: *Acknowledge rule change* when a verification records an
 unacknowledged rule change, then *Execute this plan* for an approved plan, then
