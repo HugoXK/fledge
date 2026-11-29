@@ -148,6 +148,14 @@ close buttons, an info tip and the finished setup step — draw from `icon()` in
 changes weight with the platform's font; `test/layout.test.ts` asserts that no
 control renders one of those characters as its whole visible content.
 
+Status words have one home (`src/views/statusText.ts`, #1354): `statusLabel`,
+`deliveryStatusLabel`, `instanceReason`, the readiness pair, `triggerLabel`, the
+role and permission labels and the `badge` wrapper. `src/views/pages.ts` imports
+and composes them. Each dictionary is keyed by the stored code, which never
+changes, so a filter link such as `/admin/webhooks?status=failed` keeps filtering
+on the code while the page prints the reader's language — that is why the labels
+are not inlined where they are rendered.
+
 The console renders UTC and says so: every timestamp goes through
 `humanTimeShort` in `src/lib/time.ts`, which prints the UTC wall clock with an
 explicit `UTC` suffix. The digest is scheduled in `DIGEST_TIMEZONE` and
