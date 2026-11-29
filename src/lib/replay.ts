@@ -41,7 +41,17 @@ const SCALAR_FIELDS = [
 // A key inside a published JSON blob that names a credential or a lease is not a
 // string leaf to redact — it is a field that should not be in the document at
 // all, so it is named as `redacted-key` rather than masked into a fake value.
-const SECRET_KEY = /(?:^|_)(?:enc|hash|fingerprint|secret|password|token)$|^lease_|^(?:api_key|access_key|private_key|callback_secret|platform_token)$/i
+const SECRET_KEY = new RegExp(
+  [
+    // snake_case: `platform_token_enc`, `callback_hash`, `lease_owner`, …
+    '(?:^|_)(?:enc|hash|fingerprint|secret|password|token)$',
+    '^lease_',
+    '^(?:api_key|access_key|private_key|callback_secret|platform_token)$',
+    // camelCase: a blob may spell `apiKey`, `callbackSecret` — review `6104004434`
+    '(?:enc|hash|fingerprint|Secret|Password|Token|ApiKey|AccessKey|PrivateKey)$',
+  ].join('|'),
+  'i',
+)
 
 // `maskEmail()` masks one address, and a sentence is not an address: handing it a
 // summary or a provider label returns `***`, which would erase the field the

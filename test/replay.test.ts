@@ -128,6 +128,18 @@ test('a JSON column that does not parse is refused as unparsable instead of pass
   assert.deepEqual(body.unknown.find((entry) => entry.field === 'job.continuity_json'), { field: 'job.continuity_json', reason: 'unparsable' })
 })
 
+test('a camelCase credential key inside a published blob is dropped, not masked', async () => {
+  const f = await fixture()
+  f.store.updateJob(f.job.id, { model_json: JSON.stringify({ label: 'x', apiKey: 'k', callbackSecret: 's', testGreen: true }) })
+  const response = await get(f)
+  const body = response.json() as { job: Record<string, unknown>; unknown: Array<{ field: string; reason: string }> }
+  assert.deepEqual(body.job.model_json, { label: 'x', testGreen: true })
+  const fields = body.unknown.map((entry) => entry.field)
+  assert.ok(fields.includes('job.model_json.apiKey'))
+  assert.ok(fields.includes('job.model_json.callbackSecret'))
+  assert.equal(response.body.includes('"apiKey":"k"'), false)
+})
+
 test('every unknown reason belongs to the closed set', async () => {
   const f = await fixture()
   f.store.updateJob(f.job.id, { continuity_json: '{not json', model_json: null, base_sha: null })
