@@ -311,7 +311,7 @@ function mergeGroupFixture({ withOrigin = true }: { withOrigin?: boolean } = {})
 
   const clone = mkdtempSync(join(tmpdir(), 'arch-clone-'))
   git(clone, ['init', '-q'])
-  git(clone, ['remote', 'add', 'origin', origin])
+  git(clone, ['remote', 'add', 'origin', `file://${origin}`])
   git(clone, ['fetch', '-q', '--depth=1', 'origin', 'main:refs/remotes/origin/main'])
   git(clone, ['checkout', '-q', 'refs/remotes/origin/main'])
   if (!withOrigin) git(clone, ['remote', 'remove', 'origin'])
@@ -332,10 +332,21 @@ test('a pull_request run whose base cannot be read refuses at spawn level', () =
 
 test('a merge_group entry reads the base ledger at its first parent', () => {
   const clone = mergeGroupFixture()
+  const parent = git(clone, ['cat-file', '-p', 'HEAD'])
+    .split('\n')
+    .find((line) => line.startsWith('parent '))
+    ?.slice('parent '.length)
+    .trim()
+  assert.ok(parent !== undefined && parent !== '', 'the fixture HEAD must be a merge commit')
+
   const result = runArch(clone, { GITHUB_EVENT_NAME: 'merge_group' })
 
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /\(ledger from base:HEAD\^1\)/)
+  // The gate fetches exactly the first parent into the checkout, so the object
+  // is present afterwards even though the shallow graft keeps `HEAD^1` unusable.
+  assert.equal(spawnSync('git', ['cat-file', '-e', `${parent}^{commit}`], { cwd: clone, encoding: 'utf8' }).status, 0,
+    'the gate must have fetched the first parent into the checkout')
 })
 
 test('a merge_group entry whose first parent cannot be fetched keeps the named refusal', () => {
