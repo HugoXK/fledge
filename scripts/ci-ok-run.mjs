@@ -282,6 +282,36 @@ async function mergedHead(run) {
   return null
 }
 
+// The seam the card asks for (#1364): the payload decision, callable without a
+// token and without a check-run write, in the shape `judgedRefusal` already has
+// in the refresh entry. `checkRunPayload` and the `judgedBase` it carries are
+// built here and nowhere else, so a test calling this drives the real payload
+// path rather than re-deriving it.
+export function payloadDecision({ run, from, result, policy }) {
+  const pending = pendingRequired(result.needs)
+  if (pending.length > 0) return { payload: null, pending }
+  return {
+    pending,
+    payload: checkRunPayload({
+      headSha: String(run.head_sha),
+      result,
+      runId: run.id,
+      runUrl: typeof run.html_url === 'string' ? run.html_url : undefined,
+      runStartedAt: String(run.run_started_at ?? ''),
+      // The base the run was judged against: a pull request's base, a queue
+      // entry's first parent, or the default-branch head for a push/schedule run.
+      judgedBase: from.base === undefined ? String(run.head_sha) : String(from.base),
+      required: REQUIRED_JOBS,
+      policy,
+    }),
+  }
+}
+
+/** The red verdict a refused or uncomputable run publishes. */
+export function refusalResult(run, reason) {
+  return failingResult(`ci-ok could not be computed from run ${String(run.id)}: ${reason}`)
+}
+
 async function main() {
   if (TOKEN === '') fail('GITHUB_TOKEN is empty, and the check run cannot be created without it')
   if (REPO === '') fail('GITHUB_REPOSITORY is empty')
@@ -321,31 +351,20 @@ async function main() {
       }
     }
   } catch (error) {
-    result = failingResult(`ci-ok could not be computed from run ${String(run.id)}: ${error.message}`)
+    result = refusalResult(run, error.message)
   }
-  // #1273, shape 1: a required context that has not settled is not a verdict.
-  // This lands after `loadJobs` (`:273`) and before `publish` (`:301`) on
-  // purpose — the run-level skip above inspects only the run object, so a
-  // concluded run carrying an `in_progress` job walks past it.
-  const pending = pendingRequired(result.needs)
-  if (pending.length > 0) {
-    console.log(`ci-ok-run: pending — run ${String(run.id)} has unsettled required job(s): ${pending.join(', ')}; no check run is created`)
+  // #1273, shape 1: a required context that has not settled is not a verdict,
+  // and the order matters — `payloadDecision` reads `pendingRequired` *before*
+  // it builds anything, so a concluded run still carrying an `in_progress` job
+  // publishes nothing at all. Building the payload first and skipping afterwards
+  // would publish a verdict on a half-settled run, and no reader could tell.
+  const decision = payloadDecision({ run, from, result, policy })
+  if (decision.payload === null) {
+    console.log(`ci-ok-run: pending — run ${String(run.id)} has unsettled required job(s): ${decision.pending.join(', ')}; no check run is created`)
     return
   }
-  const payload = checkRunPayload({
-    headSha: String(run.head_sha),
-    result,
-    runId: run.id,
-    runUrl: typeof run.html_url === 'string' ? run.html_url : undefined,
-    runStartedAt: String(run.run_started_at ?? ''),
-    // The base the run was judged against: a pull request's base, a queue
-    // entry's first parent, or the default-branch head for a push/schedule run.
-    judgedBase: from.base === undefined ? String(run.head_sha) : String(from.base),
-    required: REQUIRED_JOBS,
-    policy,
-  })
-  await publish(payload)
-  console.log(`ci-ok-run: ${payload.conclusion} at ${payload.head_sha} (${payload.output.title})`)
+  await publish(decision.payload)
+  console.log(`ci-ok-run: ${decision.payload.conclusion} at ${decision.payload.head_sha} (${decision.payload.output.title})`)
   for (const line of result.lines) console.log(line)
   for (const problem of result.problems) console.error(problem)
 }
