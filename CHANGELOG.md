@@ -5,6 +5,24 @@ All notable changes to Fledge are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-11-29
+
+### Added
+
+- The admin automation card now names the oldest live job lease (job, kind, repository, age and expiry) and the newest reaped attempt, both read from the durable lease rows rather than the process counters. `/metrics` adds `fledge_job_lease_age_seconds` (absent when no lease is live) and `fledge_job_lease_renew_failures_total{kind}` for a live renewal refused because the lease moved, beside the existing `fledge_lease_expired_total{kind}` for the reaper's terminal attempt, and `FledgeLeaseReaped` pages when that counter increases within 15 minutes.
+- `/admin/metrics` now carries a read-only SQLite health card: file size, freelist, the largest tables and the slowest statements, with the newest slow query and the configured `SLOW_QUERY_MS` threshold. Every Store read and write is timed into `fledge_db_query_seconds{statement}`, labelled by verb and table (for example `select:jobs`) and never by SQL text or a parameter; a statement above the threshold enters a bounded 20-entry in-process ring. The card and the Prometheus series read the same names, and the card's own table counts do not fill the ring.
+
+### Fixed
+
+- A merged or closed work item stays terminal: a later job reporting the same pull request links itself without reopening it, a non-closing pull request delivery no longer moves a closed item back to PR ready, and a review submission no longer turns a closed item into approved.
+- The account-deletion preview and the trial-purge paragraph in `docs/security.md` no longer state a fixed backup window ("local encrypted copies 30 days, GitHub 14"). Both now name the configured keep count: `BACKUP_KEEP_ENCRYPTED` (default 30) sets how many of the newest local encrypted copies per class the prune retains, so the sentence matches a policy that counts copies rather than days, and the GitHub-side number nobody configured is gone. The warning that a deletion does not erase backups is unchanged.
+- The first-run checklist no longer shows a workspace step on a deployment that runs no workspaces, and its counter now counts only the steps it displays (`/dashboard` reads four steps there instead of a checked fifth row).
+
+### Security
+
+- Model provider base URLs are now re-validated at use time, not only when saved. The gateway resolves a user-supplied provider host once per call, refuses the call when any answer is loopback, RFC1918, link-local/cloud-metadata, ULA, unspecified, multicast or otherwise outside the save-time policy, and pins the approved addresses into the connection so a DNS rebind between save and use cannot redirect the request. The refusal is terminal (no retry, no fallback), consumes no quota and does not echo the provider key or the resolved address.
+
+
 ## [0.5.1] — 2026-11-28
 
 ### Added
