@@ -46,6 +46,7 @@ export interface CheckRunPayload {
   head_sha: string
   status: string
   conclusion: string
+  started_at: string
   output: { title: string; summary: string }
 }
 
@@ -86,6 +87,12 @@ export declare function checkRunPayload(input: {
   result: AggregateVerdict
   runId: number
   runUrl?: string
+  /** The judged run's own `run_started_at`; the verdict carries it so the
+   *  freshness rule times the run, not the publish. */
+  runStartedAt: string
+  /** The base the run was judged against (a PR base, a queue entry's first
+   *  parent, or the default-branch head for push/schedule). */
+  judgedBase: string
   required?: string[]
   /** #1116: the policy this verdict was computed under. When present it is
    *  written into the summary so the out-of-band scanner can compare hashes

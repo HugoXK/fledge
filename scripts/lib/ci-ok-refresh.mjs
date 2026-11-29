@@ -26,6 +26,25 @@ import { REQUIRED_JOBS } from '../ci-ok.mjs'
 /** The check run the scanner answers for. */
 export const REFRESH_CHECK = 'ci-ok'
 
+// The verdict carries when the run it judged started; GitHub's own check-run
+// `started_at` is stamped at publish time and can be moved by re-publishing an old
+// run's verdict, so it is not evidence of freshness.
+const JUDGED_START = /judged run #[0-9]+ started ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)/i
+const JUDGED_BASE = /judged base ([0-9a-f]{40})/i
+
+export function verdictStartedAt(summary) {
+  const match = JUDGED_START.exec(String(summary ?? ''))
+  return match === null ? null : match[1]
+}
+
+/** The judged run's start and the base it was judged against, or null. */
+export function verdictJudged(summary) {
+  const startedAt = verdictStartedAt(summary)
+  const match = JUDGED_BASE.exec(String(summary ?? ''))
+  if (startedAt === null || match === null) return null
+  return { startedAt, base: match[1] }
+}
+
 /** The line a verdict uses to name the policy it was computed under. */
 const POLICY_LINE = /^policy: required=([0-9a-f]{12}) gate=([0-9a-f]{40})$/m
 

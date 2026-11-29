@@ -312,6 +312,10 @@ async function main() {
     result,
     runId: run.id,
     runUrl: typeof run.html_url === 'string' ? run.html_url : undefined,
+    runStartedAt: String(run.run_started_at ?? ''),
+    // The base the run was judged against: a pull request's base, a queue
+    // entry's first parent, or the default-branch head for a push/schedule run.
+    judgedBase: from.base === undefined ? String(run.head_sha) : String(from.base),
     required: REQUIRED_JOBS,
     policy,
   })
