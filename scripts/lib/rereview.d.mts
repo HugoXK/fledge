@@ -20,6 +20,7 @@ export interface RereviewDecision {
 
 export const MAINTAINER_ASSOCIATIONS: readonly string[]
 export const REQUEST_MARKER: string
+export const MAINTAINER_REQUEST_REASON: string
 export const VERDICT_STATES: readonly string[]
 export const RERUN_ATTEMPT_LIMIT: number
 
