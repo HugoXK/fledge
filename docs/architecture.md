@@ -2119,6 +2119,13 @@ injected into its current turn, it waits in the same merged request and continue
 the session in the next task. A follow-up does not receive a second automation
 comment; the job list labels it "Follow-up".
 
+The bookkeeping behind both parks lives in `src/jobs/followUps.ts` (#1353): the
+three setting keys (`pending_followup:<repo>:<pr>:<head>`, `pending_mention:<repo>`,
+`mention_job:<job>`) and the merge that turns several arriving requests into one
+row, including who asked. `src/jobs/service.ts` keeps the flow that calls it; the
+merge itself is read-and-write over the row it is given, so a corrupt row is
+replaced without the service knowing how it was shaped.
+
 ### Default-branch failure intake
 
 A `workflow_run.completed` webhook is read as well, but only as intake: the

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { Config } from '../config.js'
 import type { AlertView, JobRow, RepoRow, ScheduleOccurrenceRow, SecurityFindingWrite, Store, UserRow } from '../db.js'
 import { formatReviewOutcomeDetail, formatReviewOverrideDetail } from '../db.js'
@@ -53,6 +52,7 @@ import { groundAttribution, observedAttribution } from '../lib/teamStats.js'
 import { normalizeReviewInstruction, reviewInstructionLine } from '../lib/followUpInstruction.js'
 import { decideMention, mentionIdentity, mentionJobKind, type MentionTarget } from '../lib/mentionGovernance.js'
 import { DEFAULT_MAX_REVISIONS, decideRevision, maxRevisionsSettingKey, parseMaxRevisions, revisionCounterKey, type ReviewAuthor } from '../lib/revisionBudget.js'
+import { followUpFingerprint, mergeParkedFollowUp, mentionJobKey, parkedReviewAuthor, pendingFollowUpKey, pendingMentionKey, type ParkedFollowUpRequest } from './followUps.js'
 import { sweepExpiredTrials, type TrialSweepResult } from '../users/trial.js'
 import { decryptSecret, encryptSecret, randomId, randomToken, safeEqual, sha256Hex } from '../lib/secrets.js'
 import { addMinutes, nowIso } from '../lib/time.js'
@@ -233,12 +233,6 @@ function progressSummary(value: unknown): string | undefined {
 // never from `reason` alone. `reason` is the constant `review requested changes`
 // for a review, so keying on it collapsed two different requests on one commit
 // into a duplicate, and overwrote the first parked request with the second.
-function followUpFingerprint(reason: string, instruction: string | undefined): string {
-  return createHash('sha256').update(`${reason}\n${instruction ?? ''}`).digest('hex').slice(0, 16)
-}
-
-// #637: a trigger is the update that asked for the review. It travels with the
-// request so a merged park can say who asked, not just what was asked.
 export interface FollowUpTrigger {
   kind: string
   commentId?: string
@@ -277,95 +271,6 @@ export type MentionResult =
   | { ok: true; action: 'record'; jobId: string }
   | { ok: true; action: 'park'; jobId: string }
   | { ok: false; action: 'refuse' | 'start'; code: string; error: string }
-
-interface ParkedFollowUpRequest {
-  reason: string
-  instruction?: string
-  trigger?: FollowUpTrigger
-  reviewAuthor?: ReviewAuthor
-}
-
-// One pull request at one head has ONE parked request, whatever arrived while the
-// review was running: the second update merges into the first, and the release
-// pass then queues one job carrying both. Keying the park by the request's
-// fingerprint turned two updates into two rows and later two jobs.
-// #637: the identity a mention job was started for, so a second mention with the
-// same identity is recognised without reading the job's goal.
-function mentionJobKey(jobId: string): string {
-  return `mention_job:${jobId}`.slice(0, 300)
-}
-
-// One parked mention per repository: the newest one is what starts next, so a
-// second mention replaces the first instead of queueing behind it.
-function pendingMentionKey(repoId: string): string {
-  return `pending_mention:${repoId}`.slice(0, 300)
-}
-
-function pendingFollowUpKey(repoId: string, prUrl: string, headSha: string): string {
-  return `pending_followup:${repoId}:${prUrl}:${headSha}`.slice(0, 300)
-}
-
-// #637: one parked row may hold several requests, but the replay starts one job,
-// so the row carries one author. A person's request wins: merging must never let
-// a budget refuse a job the budget would have allowed on its own. Otherwise the
-// strictest bot class present wins, so a third-party bot's single fix is charged
-// to it rather than hidden behind the platform's own larger allowance.
-function parkedReviewAuthor(requests: ParkedFollowUpRequest[]): ReviewAuthor | undefined {
-  const authors = new Set<ReviewAuthor>()
-  for (const request of requests) {
-    if (request.reviewAuthor !== undefined) authors.add(request.reviewAuthor)
-  }
-  if (authors.has('human')) return 'human'
-  if (authors.has('bot')) return 'bot'
-  if (authors.has('reviewer')) return 'reviewer'
-  return undefined
-}
-
-function mergeParkedFollowUp(existingJson: string | undefined, input: FollowUpRequest): string {
-  const requests: ParkedFollowUpRequest[] = []
-  if (existingJson !== undefined) {
-    try {
-      const parsed = JSON.parse(existingJson) as Partial<ParkedFollowUpRequest> & { requests?: ParkedFollowUpRequest[] }
-      if (Array.isArray(parsed.requests)) {
-        for (const request of parsed.requests) requests.push({ reason: request.reason, ...(request.instruction === undefined ? {} : { instruction: request.instruction }), ...(request.trigger === undefined ? {} : { trigger: request.trigger }), ...(request.reviewAuthor === undefined ? {} : { reviewAuthor: request.reviewAuthor }) })
-      } else if (typeof parsed.reason === 'string') {
-        requests.push({ reason: parsed.reason, ...(parsed.instruction === undefined ? {} : { instruction: parsed.instruction }), ...(parsed.trigger === undefined ? {} : { trigger: parsed.trigger }), ...(parsed.reviewAuthor === undefined ? {} : { reviewAuthor: parsed.reviewAuthor }) })
-      }
-    } catch {
-      // A corrupt parked row is replaced by the request in hand: losing the
-      // trigger that is arriving is worse than losing a row nobody can read.
-    }
-  }
-  const incoming: ParkedFollowUpRequest = {
-    reason: input.reason,
-    ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
-    ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
-    ...(input.reviewAuthor === undefined ? {} : { reviewAuthor: input.reviewAuthor }),
-  }
-  const duplicate = requests.some((request) =>
-    request.reason === incoming.reason &&
-    (request.instruction ?? '') === (incoming.instruction ?? '') &&
-    (request.trigger?.commentId ?? '') === (incoming.trigger?.commentId ?? ''))
-  if (!duplicate) requests.push(incoming)
-  const reasons = [...new Set(requests.map((request) => request.reason))]
-  const instructions = requests.flatMap((request) => (request.instruction === undefined || request.instruction === '' ? [] : [request.instruction]))
-  const author = parkedReviewAuthor(requests)
-  const merged = {
-    prUrl: input.prUrl,
-    branch: input.branch,
-    ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
-    reason: reasons.join(', '),
-    headSha: input.headSha,
-    ...(instructions.length === 0 ? {} : { instruction: instructions.join(' — also: ') }),
-    ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
-    // #637: the replay reads this row as a `FollowUpRequest`, so the author has
-    // to be at the top level; keeping it only inside `requests` made every
-    // parked fix start with no budget decision and no counter.
-    ...(author === undefined ? {} : { reviewAuthor: author }),
-    requests,
-  }
-  return JSON.stringify(merged)
-}
 
 export interface ReviewFollowUp {
   prUrl: string
