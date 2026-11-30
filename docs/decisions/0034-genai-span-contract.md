@@ -1,0 +1,144 @@
+# 0034 — a job's trace carries job, stage, model, tool and bridge spans under the OpenTelemetry GenAI conventions, and never records prompt or response content
+
+Status: **accepted** — decided on `#1405` (T0, docs only) as the contract `#394` implements; the card's acceptance criteria are the bar, and this file is the one place the names live
+Date: 2026-11-30
+Decision owner: Fledge Platform Dev Lead (sign-off); written by Fledge Platform Dev-3
+Settles: `#394`, whose "Product decision (ADR brief, 2026-11-20)" names the three options and the four rules the contract must fix; `#1405` is the card that decided it without code
+Pin: `ba112c5c0c48563a335b4c07a249abee9f53336a` — every `file:line` below resolves at it
+
+Numbering: `0031` is the highest entry on `main`; `0032` is staged in `#1404` and `0033` is reserved for `#1388` by `#1387`'s body. This decision therefore takes `0034`, and no number is reused if `#1404` or `#1388` is withdrawn — the reservation stays on record.
+
+## Context
+
+Fledge exports traces today, but they are platform-level and flat, and nothing in
+them can attribute a cost or a failure to a model call or a tool call:
+
+- **Every span is its own trace.** `startSpan` mints a `traceId` per call
+  (`src/lib/otel.ts:46-56`, `traceId: hex(16)` at `:48`), so three spans from one
+  job share no identifier and a trace cannot be read as one job.
+- **Three names exist, all transport-shaped**: `http.request`
+  (`src/app.ts:767`), `github.request` (`src/repos/github.ts:242` and `:619`) and
+  `bridge.dispatch` (`src/jobs/flybot.ts:169`, whose only attributes are `kind`
+  and `job`). No span names a stage, a model call or a tool call.
+- **Every span is exported as INTERNAL.** `kind: 1` is hard-coded in the OTLP
+  payload (`src/lib/otel.ts:94`), so a collector cannot tell a server span from a
+  client call even where the direction is known.
+- **Sampling is a side effect of configuration.** `sampled` is
+  `endpoint !== ''` (`src/lib/otel.ts:53`): either every span is exported or
+  none is, and there is no volume control short of turning the exporter off.
+- **The cost lives in the ledger, not in the trace.** `quota_ledger`
+  (`src/db.ts:1624-1637`) records `cost_usd`, `currency`, `cost_known`, `model`
+  and the usage JSON in `meta`, written through `recordUsage`
+  (`src/gateway/gateway.ts:518-525`). The trace has none of it, so "which model
+  call caused this spend" needs a join a person does by hand.
+- **No GenAI name appears anywhere in the tree.** The question `#394` opens with
+  — which model or tool caused this cost — cannot be answered from a trace as it
+  is built today.
+
+The cost of leaving it undecided is that each slice of `#394` invents its own
+names: a model-call span called `llm.call` in one slice and `model.request` in
+the next, token attributes that sometimes mean prompt tokens and sometimes
+total, and a second consumer that has to translate every one of them.
+
+## Decision
+
+Option 1 from the brief, with the names fixed here rather than in code.
+
+**Span kinds and names.** One job produces one trace; every span below carries
+that job's `traceId`, and a stage's children are the calls it caused.
+
+| Span kind | Span name | Required attributes |
+|---|---|---|
+| job | `job.run` | `fledge.job.id` (Fledge-specific), `fledge.repo.id` (Fledge-specific) |
+| stage | `job.stage` | `fledge.job.id` (Fledge-specific), `fledge.stage` (Fledge-specific) |
+| model call | `<gen_ai.operation.name> <gen_ai.request.model>` — for a chat completion, `chat <model>` | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (all six OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` (all Fledge-specific) |
+| tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` — for a tool execution, `execute_tool <tool>` | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id` (OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage` (Fledge-specific) |
+| bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind` (all Fledge-specific) |
+
+The attribute set is closed: an attribute not in that table is not part of the
+contract, and adding one is a change to this file first and to the code second.
+
+**Which names come from outside Fledge, and which do not.** The eight `gen_ai.*`
+names are the OpenTelemetry GenAI semantic conventions, adopted as spelled:
+`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`,
+`gen_ai.response.model`, `gen_ai.usage.input_tokens`,
+`gen_ai.usage.output_tokens`, `gen_ai.tool.name`, `gen_ai.tool.call.id`. Every
+other attribute is Fledge-specific and carries the `fledge.` prefix, so a
+consumer can tell a standard name from ours by the prefix alone and a future
+convention rename touches only the `gen_ai.*` half.
+
+**Span kinds in the OTLP payload.** `job.run` and `job.stage` are `INTERNAL`;
+`bridge.dispatch`, `http.request`, `github.request` and every model and tool call
+are `CLIENT`/`SERVER` as the direction demands. The hard-coded `kind: 1`
+(`src/lib/otel.ts:94`) is what `#394` replaces; this file fixes the target, not
+the patch.
+
+**Content rule: prompt and response are never recorded.** No span, log line or
+exported attribute carries prompt text, response text, a tool argument or a tool
+result. A model or tool span records the sha256 of the exact bytes and their
+length — `fledge.content.prompt.sha256`, `fledge.content.prompt.length`,
+`fledge.content.response.sha256`, `fledge.content.response.length` — so two calls
+with the same input are recognizable without the input being recoverable. A
+caller that cannot hash the content (a stream that is not materialized) omits the
+attribute and cannot substitute the text: an unhashable body is dropped, never
+recorded.
+
+**Token and cost attributes equal the ledger for the same call.** The model-call
+span's `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` are the
+`usage.prompt_tokens` and `usage.completion_tokens` values carried in `meta` of
+the `quota_ledger` row that call wrote, and `fledge.cost.usd`,
+`fledge.cost.currency` and `fledge.cost.known` are that same row's `cost_usd`,
+`currency` and `cost_known` (`src/db.ts:1624-1637`,
+`src/gateway/gateway.ts:518-525`). The span reads the ledger row it caused; it
+never prices a call on its own, and a call whose row is written after the span
+closes gets the row's values, not an estimate. A call with no ledger row — a
+refused request, an unpriced model — carries `fledge.cost.known=false` and no
+token attributes rather than zeros that read as a real measurement.
+
+**Trace context propagates Fledge → bridge → return.** The dispatch POST carries
+the W3C `traceparent` (and `tracestate` when non-empty) of the `bridge.dispatch`
+span; the bridge forwards the header to the agent it starts and echoes it on
+every callback POST to `callbackUrl`, so the callback's spans join the job's
+trace rather than starting a second one. A missing header starts a new trace; a
+malformed one starts a new trace and is logged once, never fails the job.
+
+**Sampling is a setting, and it is the standard one.** Volume is controlled by
+`OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` — for example
+`parentbased_traceidratio` with `0.1` — read beside the exporter endpoint
+(`src/config.ts:629`). The default is the current behaviour: no endpoint means no
+export. Sampling out a trace does not change `/metrics`, the quota ledger or any
+counter: a sampled-out job is still counted, still billed, and still visible on
+the job page. The exporter remains optional and best-effort: a failed POST is
+logged and dropped (`src/lib/otel.ts:107-124`, the catch at `:119-121`) and never
+fails a job.
+
+## Consequences
+
+- An operator answers "which model or tool caused this cost" from one trace: the
+  model span carries the same numbers the ledger row carries, so the two agree by
+  construction rather than by a later reconciliation.
+- A second consumer maps eight standard names once and reads our ids verbatim;
+  no per-vendor translation layer is needed, and a future convention change
+  touches only the `gen_ai.*` half.
+- `#394` becomes a mechanical compliance change: thread one `traceId` through a
+  job, name the spans and attributes in the table, add the two content hashes,
+  send the header, read the sampling setting. The design question is closed
+  before the code starts.
+- The contract constrains the implementation in three places that are easy to get
+  wrong: a per-span `traceId` (`src/lib/otel.ts:48`) must become a shared one, a
+  hard-coded `kind: 1` (`:94`) must become the direction, and a cost must be read
+  from the ledger row instead of computed in the span.
+- Two surfaces now say the same thing: this file and the section in
+  `docs/observability.md`. The section is a reader's entry point and names the
+  same attribute set; a change to one without the other is an error, and the
+  card's acceptance criteria check both directions.
+- The existing exporter, the OTLP JSON shape and `/metrics` stay compatible: no
+  attribute here replaces an existing one, and nothing in this decision requires
+  a collector, a vendor backend or a dashboard.
+
+## Non-goals
+
+No code, no configuration and no test in this change. No new collector, vendor
+backend or dashboard. No prompt or response body in any record, at any sampling
+rate. No change to the cost ledger's semantics: this file says a span must agree
+with the ledger, not that the ledger moves to the span.
