@@ -146,10 +146,25 @@ function liveRunBehindRed(runs, spec, red, currentRunId) {
   return [...live].sort(newestFirst)[0]
 }
 
+// #1413: the rejection path's version of the same boundary. A gate run created at
+// or after the rejection is executing at the head: it has painted nothing yet, but
+// it is the run that will evaluate the rejected tree, and a re-run is refused while
+// it is live (409) while "a new commit is needed" would be false. No verdict
+// timestamp means no boundary, so the plan fails closed to `blocked` here too
+// rather than waiting on a run that may predate the rejection.
+function liveRunBehindVerdict(runs, spec, verdictAt, currentRunId) {
+  const verdictMs = Date.parse(String(verdictAt ?? ''))
+  if (!Number.isFinite(verdictMs)) return undefined
+  const live = (runs ?? []).filter((run) => ownsContext(run, spec)
+    && String(run.id) !== String(currentRunId ?? '')
+    && (run?.status === 'queued' || run?.status === 'in_progress')
+    && Date.parse(String(run?.created_at ?? '')) >= verdictMs)
+  return [...live].sort(newestFirst)[0]
+}
+
 function startedAt(check) {
   return Date.parse(check.started_at ?? check.completed_at ?? '') || 0
 }
-
 // The newest check run of each suite stands at the SHA. Ties break on the id,
 // because a re-run can start in the same second as the run it replaces. A payload
 // that does not name its suite (an older caller or a fixture) falls back to the
@@ -210,7 +225,19 @@ export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, v
   if (expected === 'failure') {
     if (reds.length > 0) return { action: 'none', ids: [], reason: 'a failed review-gate already stands at this SHA' }
     const newest = [...repairable(runs, currentRunId)].sort(newestFirst)[0]
-    if (newest === undefined) return { action: 'blocked', ids: [], reason: 'no Review gate run at this SHA can be re-run to paint a rejection' }
+    if (newest === undefined) {
+      // #1413: before saying the tip cannot be repainted, check whether the run
+      // that will answer it is already in flight.
+      const live = liveRunBehindVerdict(runs, REPAIRABLE_CONTEXTS[0], verdictAt, currentRunId)
+      if (live !== undefined) {
+        return {
+          action: 'wait',
+          ids: [],
+          reason: `run ${live.id} (attempt ${String(live.run_attempt ?? 0)}) is still ${String(live.status)} and was created at or after the rejection (${String(verdictAt)}); the result of that run decides again`,
+        }
+      }
+      return { action: 'blocked', ids: [], reason: 'no Review gate run at this SHA can be re-run to paint a rejection' }
+    }
     return { action: 'rerun', ids: [newest.id], reason: 'the rejection is not visible at the head SHA yet' }
   }
 

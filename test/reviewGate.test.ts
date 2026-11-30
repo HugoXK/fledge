@@ -652,6 +652,51 @@ test('a rejection that is already red does nothing', async () => {
   assert.deepEqual(plan.ids, [])
 })
 
+// #1413 route: the rejection path had the PASS path's #1143 shape but not its
+// guard. A `Review gate` run created after the rejection is already executing at
+// the head and cannot be re-run (`POST /actions/runs/<id>/rerun` answers 409 while
+// it is live), so "no run can be re-run to paint a rejection" is false: that run
+// publishes its own conclusion and the next trigger decides again. Measured as
+// five `Review gate retrigger` runs exiting 1 as `blocked` on `main` heads.
+test('a rejection whose gate run is still queued waits instead of blocking', async () => {
+  const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
+  const plan = repairPlan({
+    expected: 'failure',
+    checkRuns: [{ name: 'review-gate', status: 'completed', conclusion: 'success' }],
+    runs: [{ ...greenRun(3), status: 'queued', conclusion: null, created_at: '2026-11-30T05:20:00Z' }],
+    jobsFor: () => [],
+    currentRunId: '900',
+    verdictAt: '2026-11-30T05:19:00Z',
+  })
+  assert.equal(plan.action, 'wait')
+  assert.deepEqual(plan.ids, [])
+  assert.match(plan.reason, /run 3 \(attempt 1\) is still queued/)
+})
+
+test('a rejection only waits on a run created after the verdict, or it blocks', async () => {
+  const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
+  const older = repairPlan({
+    expected: 'failure',
+    checkRuns: [{ name: 'review-gate', status: 'completed', conclusion: 'success' }],
+    runs: [{ ...greenRun(3), status: 'in_progress', conclusion: null, created_at: '2026-11-30T05:10:00Z' }],
+    jobsFor: () => [],
+    currentRunId: '900',
+    verdictAt: '2026-11-30T05:19:00Z',
+  })
+  assert.equal(older.action, 'blocked', 'a run that predates the rejection may already have painted against the old tree')
+
+  // No boundary, no wait: an unparseable verdict timestamp fails closed the way
+  // `liveRunBehindRed` does, otherwise the plan could wait on an old run forever.
+  const unbounded = repairPlan({
+    expected: 'failure',
+    checkRuns: [{ name: 'review-gate', status: 'completed', conclusion: 'success' }],
+    runs: [{ ...greenRun(3), status: 'queued', conclusion: null, created_at: '2026-11-30T05:20:00Z' }],
+    jobsFor: () => [],
+    currentRunId: '900',
+  })
+  assert.equal(unbounded.action, 'blocked')
+})
+
 test('a PASS re-runs the failed run whose own gate job failed, and never the current run', async () => {
   const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
   const state = {

@@ -1114,7 +1114,14 @@ while the merge gate kept refusing.
   the SHA, so a run that is currently green turns red. A run of any other
   workflow at the same SHA is never a target, and a red `pr-lint` does not count
   as the rejection being visible: re-running another workflow paints no
-  `review-gate` check;
+  `review-gate` check. When no repairable run is left but a run of that workflow
+  at the SHA was created at or after the rejection and is still `queued` or
+  `in_progress`, the plan answers `STATE=wait` instead of `cannot be repainted`:
+  that run evaluates the rejected tree, the API refuses a re-run of a live run with
+  a 409, and "a new commit is needed" would be false (#1413 — five
+  `Review gate retrigger` runs exited 1 as `blocked` on `main` heads for exactly
+  this shape). Without a verdict timestamp there is no boundary, so the plan fails
+  closed the way `#1143` does;
 - a run is repairable while its `run_attempt` is at most 2
   (`MAX_REPAIR_ATTEMPT`), so a run that a person already re-ran by hand is still
   reachable — the state a PASS usually arrives into. The cap is the loop bound:

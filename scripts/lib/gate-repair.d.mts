@@ -36,7 +36,7 @@ export interface GateJob {
 }
 
 export interface RepairPlan {
-  action: 'rerun' | 'none' | 'blocked'
+  action: 'rerun' | 'none' | 'blocked' | 'repaint' | 'wait'
   ids: Array<number | string>
   reason: string
 }
@@ -57,4 +57,7 @@ export declare function repairPlan(input: {
   runs: GateWorkflowRun[]
   jobsFor: (runId: number | string) => GateJob[]
   currentRunId?: string
+  // The newest verdict's timestamp: the boundary for `wait` on a run that is
+  // still executing, in both the above-cap (#341) and rejection (#1413) paths.
+  verdictAt?: string
 }): RepairPlan
