@@ -652,49 +652,62 @@ test('a rejection that is already red does nothing', async () => {
   assert.deepEqual(plan.ids, [])
 })
 
-// #1413 route: the rejection path had the PASS path's #1143 shape but not its
-// guard. A `Review gate` run created after the rejection is already executing at
-// the head and cannot be re-run (`POST /actions/runs/<id>/rerun` answers 409 while
-// it is live), so "no run can be re-run to paint a rejection" is false: that run
-// publishes its own conclusion and the next trigger decides again. Measured as
-// five `Review gate retrigger` runs exiting 1 as `blocked` on `main` heads.
-test('a rejection whose gate run is still queued waits instead of blocking', async () => {
+// #1415: the rejection path ran only when no `review-gate` red stands, so there is
+// no red to bound a wait by — the predicate it needs carries no timestamp at all.
+// A `Review gate` run that is `queued` or `in_progress` at the head is executing the
+// rejected tree: it cannot be re-run (409 while live) and "a new commit is needed"
+// would be false. Measured as five `Review gate retrigger` runs exiting 1 as
+// `blocked` on `main` heads.
+test('a rejection waits on the live gate run at the head, on the caller\'s own argument set', async () => {
   const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
+  // No `verdictAt`: this is the argument set `scripts/gate-repair.mjs` really passes,
+  // and the wait must not depend on a boundary the rejection path cannot supply.
   const plan = repairPlan({
     expected: 'failure',
     checkRuns: [{ name: 'review-gate', status: 'completed', conclusion: 'success' }],
-    runs: [{ ...greenRun(3), status: 'queued', conclusion: null, created_at: '2026-11-30T05:20:00Z' }],
+    runs: [{ ...greenRun(3), status: 'queued', conclusion: null }],
     jobsFor: () => [],
     currentRunId: '900',
-    verdictAt: '2026-11-30T05:19:00Z',
   })
   assert.equal(plan.action, 'wait')
   assert.deepEqual(plan.ids, [])
-  assert.match(plan.reason, /run 3 \(attempt 1\) is still queued/)
+  assert.match(plan.reason, /run 3 \(attempt 1\) is still queued at this SHA/)
 })
 
-test('a rejection only waits on a run created after the verdict, or it blocks', async () => {
+test('a rejection waits whatever the run timestamps say, and never on its own run', async () => {
   const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
-  const older = repairPlan({
+  // A run whose timestamps predate the rejection is still the run executing the
+  // rejected tree, so it still decides: no boundary, not even with one passed in.
+  const stale = repairPlan({
     expected: 'failure',
     checkRuns: [{ name: 'review-gate', status: 'completed', conclusion: 'success' }],
-    runs: [{ ...greenRun(3), status: 'in_progress', conclusion: null, created_at: '2026-11-30T05:10:00Z' }],
+    runs: [{ ...greenRun(3), status: 'in_progress', conclusion: null, created_at: '2026-01-01T00:00:00Z' }],
     jobsFor: () => [],
     currentRunId: '900',
     verdictAt: '2026-11-30T05:19:00Z',
   })
-  assert.equal(older.action, 'blocked', 'a run that predates the rejection may already have painted against the old tree')
+  assert.equal(stale.action, 'wait', 'a live run at the SHA decides, whatever its created_at says')
 
-  // No boundary, no wait: an unparseable verdict timestamp fails closed the way
-  // `liveRunBehindRed` does, otherwise the plan could wait on an old run forever.
-  const unbounded = repairPlan({
+  // Waiting on the caller's own run would be waiting for itself.
+  const own = repairPlan({
     expected: 'failure',
     checkRuns: [{ name: 'review-gate', status: 'completed', conclusion: 'success' }],
-    runs: [{ ...greenRun(3), status: 'queued', conclusion: null, created_at: '2026-11-30T05:20:00Z' }],
+    runs: [{ ...greenRun(900), status: 'in_progress', conclusion: null }],
     jobsFor: () => [],
     currentRunId: '900',
   })
-  assert.equal(unbounded.action, 'blocked')
+  assert.equal(own.action, 'blocked', 'the current run is not a wait target')
+
+  // Completed above the attempt cap is not live: the predicate must not turn a
+  // finished run into a wait, or the plan would wait for nothing.
+  const finished = repairPlan({
+    expected: 'failure',
+    checkRuns: [{ name: 'review-gate', status: 'completed', conclusion: 'success' }],
+    runs: [redRun(4, 3)],
+    jobsFor: () => [],
+    currentRunId: '900',
+  })
+  assert.equal(finished.action, 'blocked')
 })
 
 test('a PASS re-runs the failed run whose own gate job failed, and never the current run', async () => {
@@ -814,7 +827,7 @@ test('the second identical trigger finds nothing on its first attempt and makes 
   assert.equal(plan.action, 'none')
 })
 
-test('a run that is still executing is never a re-run target', async () => {
+test('a run that is still executing is never a re-run target, and is waited on', async () => {
   const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
   // A 409 on the re-run would exit 1 while the in-flight run may still publish
   // its own conclusion, so only a completed run may be chosen.
@@ -837,7 +850,10 @@ test('a run that is still executing is never a re-run target', async () => {
     jobsFor: () => [],
     currentRunId: '900',
   })
-  assert.equal(onlyInFlight.action, 'blocked')
+  // #1415: `blocked` here was the defect this card measures. A live run is not a
+  // re-run target (that is the 409 above), but it is the run that will decide the
+  // rejection, so the plan waits on it instead of calling the tip unrepaintable.
+  assert.equal(onlyInFlight.action, 'wait')
   assert.deepEqual(onlyInFlight.ids, [], 'no rerun may be posted for a run that has not completed')
 })
 

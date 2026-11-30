@@ -146,19 +146,20 @@ function liveRunBehindRed(runs, spec, red, currentRunId) {
   return [...live].sort(newestFirst)[0]
 }
 
-// #1413: the rejection path's version of the same boundary. A gate run created at
-// or after the rejection is executing at the head: it has painted nothing yet, but
-// it is the run that will evaluate the rejected tree, and a re-run is refused while
-// it is live (409) while "a new commit is needed" would be false. No verdict
-// timestamp means no boundary, so the plan fails closed to `blocked` here too
-// rather than waiting on a run that may predate the rejection.
-function liveRunBehindVerdict(runs, spec, verdictAt, currentRunId) {
-  const verdictMs = Date.parse(String(verdictAt ?? ''))
-  if (!Number.isFinite(verdictMs)) return undefined
-  const live = (runs ?? []).filter((run) => ownsContext(run, spec)
+// #1415: the rejection path has no standing red to bound its wait by — that is the
+// branch that runs only when `reds.length === 0` — so this predicate carries no
+// timestamp at all. A `Review gate` run at this SHA that is `queued` or
+// `in_progress` is executing the rejected tree: it has painted nothing yet, but it
+// will publish its own conclusion, and a re-run of a live run is refused with a 409
+// while "a new commit is needed" would be false. Waiting cannot loop: `wait` writes
+// nothing and the caller exits before the rerun loop, the run consumes no
+// `run_attempt`, and its own conclusion either stands as the red (next plan:
+// `none`) or is a PASS (nothing to repaint). The one way to stay here is a run
+// that never leaves `queued`, which is a GitHub-side stall, not a plan loop.
+function liveGateRun(runs, currentRunId) {
+  const live = (runs ?? []).filter((run) => ownsContext(run, REPAIRABLE_CONTEXTS[0])
     && String(run.id) !== String(currentRunId ?? '')
-    && (run?.status === 'queued' || run?.status === 'in_progress')
-    && Date.parse(String(run?.created_at ?? '')) >= verdictMs)
+    && (run?.status === 'queued' || run?.status === 'in_progress'))
   return [...live].sort(newestFirst)[0]
 }
 
@@ -226,14 +227,14 @@ export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, v
     if (reds.length > 0) return { action: 'none', ids: [], reason: 'a failed review-gate already stands at this SHA' }
     const newest = [...repairable(runs, currentRunId)].sort(newestFirst)[0]
     if (newest === undefined) {
-      // #1413: before saying the tip cannot be repainted, check whether the run
-      // that will answer it is already in flight.
-      const live = liveRunBehindVerdict(runs, REPAIRABLE_CONTEXTS[0], verdictAt, currentRunId)
+      // #1415: before saying the tip cannot be repainted, check whether the run
+      // that will answer it is already in flight at this SHA.
+      const live = liveGateRun(runs, currentRunId)
       if (live !== undefined) {
         return {
           action: 'wait',
           ids: [],
-          reason: `run ${live.id} (attempt ${String(live.run_attempt ?? 0)}) is still ${String(live.status)} and was created at or after the rejection (${String(verdictAt)}); the result of that run decides again`,
+          reason: `run ${live.id} (attempt ${String(live.run_attempt ?? 0)}) is still ${String(live.status)} at this SHA; the result of that run decides again`,
         }
       }
       return { action: 'blocked', ids: [], reason: 'no Review gate run at this SHA can be re-run to paint a rejection' }
