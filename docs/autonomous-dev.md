@@ -1114,7 +1114,18 @@ while the merge gate kept refusing.
   the SHA, so a run that is currently green turns red. A run of any other
   workflow at the same SHA is never a target, and a red `pr-lint` does not count
   as the rejection being visible: re-running another workflow paints no
-  `review-gate` check;
+  `review-gate` check. When no repairable run is left but a `Review gate` run at
+  the SHA is still `queued` or `in_progress`, the plan answers `STATE=wait` instead
+  of `cannot be repainted`: that run evaluates the rejected tree, the API refuses a
+  re-run of a live run with a 409, and "a new commit is needed" would be false
+  (#1415 — five `Review gate retrigger` runs exited 1 as `blocked` on `main` heads
+  for exactly this shape). That wait carries **no timestamp boundary**, unlike the
+  `#1143` one: the rejection path runs only when no red stands, so there is no red
+  to compare against, and a live run at the SHA is the run that will decide
+  whatever its `created_at` says. It cannot loop — `wait` writes nothing, the
+  caller exits before the rerun loop, and the run consumes no `run_attempt`; the
+  only way to stay there is a run that never leaves `queued`, a GitHub-side stall
+  the next push or trigger re-evaluates;
 - a run is repairable while its `run_attempt` is at most 2
   (`MAX_REPAIR_ATTEMPT`), so a run that a person already re-ran by hand is still
   reachable — the state a PASS usually arrives into. The cap is the loop bound:
