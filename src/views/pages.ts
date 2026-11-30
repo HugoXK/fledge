@@ -43,6 +43,7 @@ import type { PreviewResult } from '../schedules/preview.js'
 import { intervalFieldText, type FrozenSnapshotField, type ScheduleConsoleState } from '../schedules/console.js'
 import { contractOf, resolveWorkType, workTypeLabel, workTypePurpose } from '../lib/workTypes.js'
 import { parseTriageJson, triageSummaryLine } from '../lib/triage.js'
+import { resolvePolicy, type PolicyFieldValues } from '../lib/policy.js'
 import { MIN_DISCOVERY_INTERVAL_MINUTES, carryOverHeaderFromBlock, carryOverHeaderText, parseCarryOverReport } from '../jobs/continuity.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import { mergeReadiness, parsePathGuard, parseVerification } from '../lib/verification.js'
@@ -1691,7 +1692,7 @@ export interface BudgetScopeView {
   unknownCount: number
 }
 
-export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer; recentAuthAt?: string | null; repo: RepoRow; instance?: RepoInstanceRow; jobs: JobRow[]; prJobs?: JobRow[]; workItems?: WorkItemRow[]; pendingPlan?: { jobId: string; deadline: string }; workState?: string; reviewTrend?: { week: ReviewTrendWindow; month: ReviewTrendWindow }; commands?: Record<string, { revision: number; idempotencyKey: string }>; models?: Array<ProviderModelRow & { provider_label: string }>; repoModelIds?: string[]; repoDefaultModelId?: string; repoBotModels?: Array<{ role: string; provider_model_id: string }>; repoSpendCny?: number; questions?: InboxQuestion[]; chiefMessages?: ChiefMessage[]; activeJob?: boolean; jobsPage?: number; jobsTotal?: number; queued?: JobRow[]; notice?: string; error?: string; errorField?: string; releases?: ReleaseRow[]; releaseRefused?: string; releaseTagged?: string; releaseRetagged?: string; releaseChecked?: string; postmortems?: PostmortemRow[]; recurrences?: PostmortemRecurrenceRow[];  providers?: ModelProviderRow[]; workflowFailures?: WorkflowFailureRow[]; usage?: { repos: number; reposCap: number; instances: number; instancesCap: number }; scheduledNext?: ScheduledNext; securityFindings?: SecurityFindingRow[]; budgetScopes?: BudgetScopeView[]; skillSources?: SkillBundleSourceRow[]; canMaintain?: boolean; deliveryOutcomes?: DeliveryOutcomeRow[]; playbookTextHash?: string | null; clock?: ClockState }): string {
+export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer; recentAuthAt?: string | null; repo: RepoRow; instance?: RepoInstanceRow; jobs: JobRow[]; prJobs?: JobRow[]; workItems?: WorkItemRow[]; pendingPlan?: { jobId: string; deadline: string }; workState?: string; reviewTrend?: { week: ReviewTrendWindow; month: ReviewTrendWindow }; commands?: Record<string, { revision: number; idempotencyKey: string }>; models?: Array<ProviderModelRow & { provider_label: string }>; repoModelIds?: string[]; repoDefaultModelId?: string; repoBotModels?: Array<{ role: string; provider_model_id: string }>; repoSpendCny?: number; questions?: InboxQuestion[]; chiefMessages?: ChiefMessage[]; activeJob?: boolean; jobsPage?: number; jobsTotal?: number; queued?: JobRow[]; notice?: string; error?: string; errorField?: string; releases?: ReleaseRow[]; releaseRefused?: string; releaseTagged?: string; releaseRetagged?: string; releaseChecked?: string; postmortems?: PostmortemRow[]; recurrences?: PostmortemRecurrenceRow[];  providers?: ModelProviderRow[]; workflowFailures?: WorkflowFailureRow[]; usage?: { repos: number; reposCap: number; instances: number; instancesCap: number }; scheduledNext?: ScheduledNext; securityFindings?: SecurityFindingRow[]; budgetScopes?: BudgetScopeView[]; skillSources?: SkillBundleSourceRow[]; policy?: { userDefault: PolicyFieldValues; repository: PolicyFieldValues; defaults: PolicyFieldValues }; canMaintain?: boolean; deliveryOutcomes?: DeliveryOutcomeRow[]; playbookTextHash?: string | null; clock?: ClockState }): string {
   const { config, locale, viewer, repo, instance, jobs, notice, error } = input
   const ranks = input.queued === undefined ? undefined : queueRanks(input.queued)
   const workItems = input.workItems ?? []
@@ -2305,6 +2306,46 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   // invalid control that is actually reachable, never to a disabled one.
   const intervalFocus = intervalFieldError !== undefined && repo.auto_iterate === 1
   const reviewFocus = reviewFieldError !== undefined && reviewerEnabled && canReview && !intervalFocus
+  // #1393: the two documents this page may override. Inheritance is rendered as
+  // a state, not by pre-filling the inherited value: an operator who cannot tell
+  // "inherited" from "set here" duplicates the policy on every repository, which
+  // is the duplication #389 exists to remove.
+  const policyUser = input.policy?.userDefault ?? { allowPaths: null, denyPaths: null }
+  const repoPolicy = input.policy?.repository ?? { allowPaths: null, denyPaths: null }
+  const policyDefaults = input.policy?.defaults ?? { allowPaths: null, denyPaths: null }
+  const policyOff = config.policyDocuments !== 'on'
+  const policyState = (own: string | null, fallback: string | null): 'overriding' | 'inherited' | 'default' =>
+    own !== null && own.trim() !== '' ? 'overriding' : fallback !== null && fallback.trim() !== '' ? 'inherited' : 'default'
+  const policyMark = (state: 'overriding' | 'inherited' | 'default', fallback: string | null): string =>
+    state === 'overriding'
+      ? t('覆盖用户默认', 'Overrides the user default')
+      : state === 'inherited'
+        ? t(`继承用户默认（${fallback ?? ''}）`, `Inherited from the user default (${fallback ?? ''})`)
+        : t('编译默认（不限制）', 'Compiled default (no restriction)')
+  const policyResolved = resolvePolicy({
+    mode: policyOff ? 'off' : 'on',
+    repository: repoPolicy,
+    user: policyUser,
+    defaults: policyDefaults,
+  })
+  const policyField = (name: 'allowPaths' | 'denyPaths', label: string, own: string | null): string => {
+    const state = policyState(own, policyUser[name])
+    return `<label>${escapeHtml(label)} <input name="${name}" value="${escapeHtml(own ?? '')}" maxlength="2000"${policyOff ? ' disabled' : ''} /></label>
+        <p class="fine" data-policy-field="${name}" data-policy-state="${state}">${escapeHtml(policyMark(state, policyUser[name]))}</p>`
+  }
+  const policyCard = `    <div class="card" id="repo-policy"${policyOff ? ' data-policy-disabled="1"' : ''}>
+      <h2>${escapeHtml(t('策略文档', 'Policy documents'))}</h2>
+      <p class="muted">${escapeHtml(t('这里只写这个仓库自己的值；留空表示继承你的用户默认，再往下才是编译默认。', 'Only this repository\'s own values live here; empty inherits your user default, and below that the compiled default applies.'))}</p>
+      <form method="post" action="/repos/${escapeHtml(repo.id)}/policy" class="form">
+        ${csrf(viewer)}
+        ${policyField('allowPaths', t('允许修改路径（可选）', 'Allowed paths (optional)'), repoPolicy.allowPaths)}
+        ${policyField('denyPaths', t('禁止修改路径（可选）', 'Forbidden paths (optional)'), repoPolicy.denyPaths)}
+        <p class="fine">${escapeHtml(t('生效值', 'Effective values'))} <code data-policy-resolved="allowPaths">${escapeHtml(policyResolved.allowPaths ?? t('不限制', 'no restriction'))}</code> · <code data-policy-resolved="denyPaths">${escapeHtml(policyResolved.denyPaths ?? t('不限制', 'no restriction'))}</code></p>
+        ${policyOff
+          ? `<p class="fine">${escapeHtml(t('策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。', 'Policy documents are off (POLICY_DOCUMENTS=off); an administrator enables them, and this page writes no row meanwhile.'))}</p>`
+          : `<div class="row"><button class="btn" type="submit">${escapeHtml(t('保存仓库策略', 'Save repository policy'))}</button></div>`}
+      </form>
+    </div>`
   const settingsCards = `  <section class="cols">
     <div class="card" id="repo-settings">
       <h2>${escapeHtml(t('迭代目标', 'Iteration goal'))}</h2>
@@ -2414,6 +2455,7 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
       </div>
       <p class="fine">${escapeHtml(t('平台只通过 GitHub API 读取元数据、创建 fork 和分支/PR；不会 clone 到公共磁盘。', 'The platform only uses the GitHub API to read metadata, create forks and open branches/PRs; it never clones to public disk.'))}</p>
     </div>
+    ${policyCard}
   </section>`
   const releases = input.releases ?? []
   const releaseCard = `<section class="card" id="release">
@@ -2686,6 +2728,7 @@ export function settingsPage(input: {
   feedback?: FeedbackTriageRow[]
   discoveredProvider?: string
   discovered?: string[]
+  policy?: { userDefault: PolicyFieldValues }
   newToken?: string
   notice?: string
   error?: string
@@ -2699,6 +2742,33 @@ export function settingsPage(input: {
   const resolvedEmail = customEmail !== '' ? customEmail : (user.email ?? '')
   const maskedEmail = resolvedEmail === '' ? '' : maskEmail(resolvedEmail)
   const hasEmail = resolvedEmail !== ''
+  // #1393: the user half of the policy surface. The marker is the deliverable —
+  // an empty box alone cannot say whether nothing is set or a compiled default
+  // is already in force, and an operator who cannot tell duplicates the value.
+  const policyOff = config.policyDocuments !== 'on'
+  const userPolicy = input.policy?.userDefault ?? { allowPaths: null, denyPaths: null }
+  const userPolicyMark = (value: string | null): string =>
+    value !== null && value.trim() !== ''
+      ? t('已设置：没有单独设置的仓库继承这个值', 'Set: repositories without their own value inherit this')
+      : t('未设置：使用编译默认（不限制）', 'Unset: the compiled default applies (no restriction)')
+  const userPolicyField = (name: 'allowPaths' | 'denyPaths', label: string): string => {
+    const own = userPolicy[name]
+    const state = own !== null && own.trim() !== '' ? 'set' : 'unset'
+    return `<label>${escapeHtml(label)} <input name="${name}" value="${escapeHtml(own ?? '')}" maxlength="2000"${policyOff ? ' disabled' : ''} /></label>
+      <p class="fine" data-policy-field="${name}" data-policy-state="${state}">${escapeHtml(userPolicyMark(own))}</p>`
+  }
+  const userPolicySection = `  <section class="sub" id="user-policy"${policyOff ? ' data-policy-disabled="1"' : ''}>
+    <h2>${escapeHtml(t('默认策略文档', 'Default policy documents'))}</h2>
+    <p class="muted">${escapeHtml(t('这是你的默认值；仓库没有自己的值时继承它，再往下才是编译默认。', 'These are your defaults; a repository without its own value inherits them, and below that the compiled default applies.'))}</p>
+    <form method="post" action="/settings/policy" class="form">
+      ${csrf(viewer)}
+      ${userPolicyField('allowPaths', t('允许修改路径（可选）', 'Allowed paths (optional)'))}
+      ${userPolicyField('denyPaths', t('禁止修改路径（可选）', 'Forbidden paths (optional)'))}
+      ${policyOff
+        ? `<p class="fine">${escapeHtml(t('策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。', 'Policy documents are off (POLICY_DOCUMENTS=off); an administrator enables them, and this page writes no row meanwhile.'))}</p>`
+        : `<div class="row"><button class="btn" type="submit">${escapeHtml(t('保存默认策略', 'Save default policy'))}</button></div>`}
+    </form>
+  </section>`
   const tokenRows = tokens.length === 0
     ? stateCell(6, { kind: 'empty', title: t('还没有 API token。', 'No API tokens yet.'), body: t('外部控制室读取指标需要一枚 token；在同一页下面创建一个。', 'An external control room needs one token to read metrics; create one lower on this page.'), action: { href: '#tokens', label: t('创建 token', 'Create a token') } })
     : tokens
@@ -2738,6 +2808,7 @@ export function settingsPage(input: {
     <a href="#account-access" data-allow-overflow>${escapeHtml(t('账户与访问', 'Account & access'))}</a>
     <a href="#model-providers" data-allow-overflow>${escapeHtml(t('模型', 'Models'))}</a>
     <a href="#notifications" data-allow-overflow>${escapeHtml(t('通知', 'Notifications'))}</a>
+    <a href="#user-policy" data-allow-overflow>${escapeHtml(t('策略', 'Policy'))}</a>
     <a href="#feedback" data-allow-overflow>${escapeHtml(t('反馈', 'Feedback'))}</a>
   </nav>
   <section class="card" id="account-access">
@@ -2807,6 +2878,8 @@ export function settingsPage(input: {
     </form>
     <p class="fine">${escapeHtml(t(`审批和额度邮件不受这个开关影响。每日摘要默认在 ${config.digest.hour}:00（${config.digest.timeZone}）发送。`, `Approval and quota mail are not affected by these switches. The daily summary is sent at ${config.digest.hour}:00 (${config.digest.timeZone}).`))}</p>
   </section>
+
+  ${userPolicySection}
 
   </section>
 

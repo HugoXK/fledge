@@ -87,6 +87,8 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/api/repos/:id/team/answer` | superadmin + CSRF | Answer a team question |
 | POST | `/api/repos/:id/team/stop` | superadmin + CSRF | Stop the active roles (hard when possible, otherwise a stop request) |
 | POST | `/repos/:id/settings` | owner + CSRF | Goal, target branch, role, plan-first, path constraints, merge method/protection, stage mode, budgets, model selection, bot models, cadence, enabled, reviewer interval |
+| POST | `/repos/:id/policy` | maintainer + CSRF | Repository policy documents (`allow_paths`, `deny_paths`); an empty field inherits the owner's user default, and the write is refused while `POLICY_DOCUMENTS` is off |
+| POST | `/settings/policy` | approved + CSRF | The signed-in user's default policy documents; the user comes from the session, never the form, and the write is refused while `POLICY_DOCUMENTS` is off |
 | POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name; GitHub is untouched |
 | GET | `/settings` | approved | Account, model providers and models, API tokens |
 | GET | `/admin/webhooks` | superadmin | Recent GitHub webhook deliveries, filters and retry state |

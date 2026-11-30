@@ -31,6 +31,7 @@ import { triageProblems } from './feedback/lifecycle.js'
 import { notifyFeedbackReporter, notifyReleasedFeedback } from './feedback/notify.js'
 import { notifyEmail } from './email/recipient.js'
 import { authenticateApiToken } from './lib/apiToken.js'
+import { policyRouteHandlers } from './lib/policyRoutes.js'
 import { registerGateway } from './gateway/gateway.js'
 import { assertSafeModelUrl, normalizeDataPolicyUrl, normalizeProviderRegion } from './gateway/modelUrl.js'
 import { assertSafeNotificationWebhook } from './lib/webhook.js'
@@ -2523,6 +2524,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         recentAuthAt: viewer.recentAuthAt,
         repo,
         canMaintain: role === 'maintainer',
+        // #1393: the rows are the owner's, because every member resolves the same documents.
+        policy: { userDefault: store.getPolicy(repo.user_id, null) ?? { allowPaths: null, denyPaths: null }, repository: store.getPolicy(repo.user_id, repo.id) ?? { allowPaths: null, denyPaths: null }, defaults: { allowPaths: null, denyPaths: null } },
         // #1255: the same verdict admission reads, so the page with Run now and
         // the next-run line says why both are refused instead of letting the
         // redirect's `?error=` be the first mention of it.
@@ -5107,6 +5110,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     return reply.redirect(`/repos/${repo.id}?notice=${encodeURIComponent(goalChanged ? '设置已保存；团队规则已按新目标更新。' : '设置已保存。')}#repo-settings`)
   })
 
+  const policyRoutes = policyRouteHandlers({ config, store, form, ownedRepo, approvedCsrfGuard, banner: withMessageParam }) // #1393: bodies in lib; the registrations below are what the route sweep reads
+  app.post('/repos/:id/policy', { config: { rateLimit: destructiveLimit } }, policyRoutes.repo)
+  app.post('/settings/policy', { config: { rateLimit: destructiveLimit } }, policyRoutes.user)
+
   app.post('/repos/:id/models/apply', async (request, reply) => {
     const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true, true)
     // #852: a retired model is still in the selection, so applying would restart
@@ -5173,6 +5180,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         currentSessionHash: viewer.sessionHash,
         providers: store.listModelProviders(viewer.user.id).map((provider) => ({ ...provider, models: store.listProviderModels(provider.id) })),
         feedback: store.listFeedbackTriageForUser(viewer.user.id, 10),
+        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? { allowPaths: null, denyPaths: null } },
         discoveredProvider: queryText(request, 'discoveredProvider'),
         discovered: (queryText(request, 'discovered') ?? '').split(',').filter((value) => value !== ''),
         notice: request.flash?.notice?.text,
@@ -5621,6 +5629,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         sessions: store.listSessions(viewer.user.id),
         currentSessionHash: viewer.sessionHash,
         providers: store.listModelProviders(viewer.user.id).map((provider) => ({ ...provider, models: store.listProviderModels(provider.id) })),
+        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? { allowPaths: null, denyPaths: null } },
         newToken: raw,
         notice: '新 token 只显示这一次，请现在复制保存。',
       }),

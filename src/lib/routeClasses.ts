@@ -47,6 +47,10 @@ const DESTRUCTIVE_ROUTE_LIST = [
   'POST /settings/sessions/rotate',
   'POST /repos/:id/delete',
   'POST /repos/:id/settings',
+  // #1393: a policy document decides what every later job may touch, so it is a
+  // privilege-changing write and takes the destructive window.
+  'POST /repos/:id/policy',
+  'POST /settings/policy',
   'POST /repos/:id/instance/stop',
   // A rule override steers every later job on the repository, and the handler
   // already takes the destructive window; the class follows the window.

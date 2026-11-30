@@ -72,6 +72,18 @@ lands with no call-site change and no observable difference; the opt-out for a
 repository that wants *everything* allowed is `#1392`, because "empty inherits"
 removes the only way to say that today.
 
+The settings surface (`#1393`) edits those two documents and makes the level
+visible instead of pre-filling a value: the repository page marks each field as
+*overriding* (the repository row has a value), *inherited* (empty, and the user
+default supplies one) or the compiled default, and the settings page marks the
+user default as set or unset. The repository form posts to
+`/repos/:id/policy` behind the same `ownedRepo(…, true, true)` gate as the
+settings card and writes the row for the repository owner, so every member
+resolves the same documents; the user-default form posts to `/settings/policy`,
+takes the user from the session (a body naming another user is refused) and
+validates CSRF. With the switch off both controls render disabled with the
+reason, and both routes refuse the write rather than only hiding the form.
+
 The job page leads with one primary action (#865). The header picks it by what a
 reader must do first: *Acknowledge rule change* when a verification records an
 unacknowledged rule change, then *Execute this plan* for an approved plan, then

@@ -156,7 +156,7 @@ test('every card with an id is named by exactly one chip, in card order', () => 
 
 test('every nav chip resolves to exactly one section in the same rendered page', () => {
   const pages = [
-    { picker: 'settings' as const, ids: ['account-access', 'model-providers', 'notifications', 'feedback'] },
+    { picker: 'settings' as const, ids: ['account-access', 'model-providers', 'notifications', 'user-policy', 'feedback'] },
     { picker: 'admin' as const, ids: ['pending', 'users', 'jobs', 'audit', 'maintenance', 'release', 'backups', 'retention', 'operations'] },
   ]
   for (const page of pages) {

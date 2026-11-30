@@ -2390,7 +2390,7 @@ test('the settings page groups its six old cards into four sections with four ch
     const html = settingsPage({ config, locale: 'en', viewer, tokens: [], sessions: [], currentSessionHash: '', providers: [] })
     const nav = /<nav class="section-nav"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? ''
     const links = [...nav.matchAll(/href="#([A-Za-z][\w:-]*)"/g)].map((match) => match[1])
-    assert.deepEqual(links, ['account-access', 'model-providers', 'notifications', 'feedback'], 'the nav is one link per group, in the order the page draws them')
+    assert.deepEqual(links, ['account-access', 'model-providers', 'notifications', 'user-policy', 'feedback'], 'the nav is one link per group, in the order the page draws them')
     assert.match(html, /<section class="card" id="account-access">/, 'the three access cards share one group card')
     const inner = /<section class="card" id="account-access">([\s\S]*?)<\/section>/.exec(html)?.[1] ?? ''
     const ids = [...inner.matchAll(/id="(account|sessions|tokens)"/g)].map((match) => match[1])

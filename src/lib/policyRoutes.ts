@@ -1,0 +1,95 @@
+// #1393: the two policy-document writes. The handlers live here, and
+// `src/app.ts` keeps only the thin registrations — the composition root is at
+// its recorded line ceiling, and the size ratchet refuses growth rather than a
+// raised entry. The guards (`ownedRepo`, `approvedCsrfGuard`) and `form` are
+// parameters: this module never reaches into the app's closures, and the route
+// sweep still reads the literal registrations in `src/app.ts`.
+//
+// Both writes fail closed while `POLICY_DOCUMENTS` is off: hiding the form is
+// not the gate, because a crafted POST never reads the form.
+//
+// `banner` is a parameter for the same reason the guards are: a redirect notice
+// or error is built only in `src/app.ts` (`test/pages.test.ts` fails the tree
+// otherwise), so a body that answers with a redirect asks for the page address
+// through `withMessageParam` instead of assembling a query string of its own.
+
+import type { FastifyReply, FastifyRequest } from 'fastify'
+
+import type { Config } from '../config.js'
+import { translator } from '../i18n.js'
+
+const MAX_FIELD = 2000
+
+interface PolicyViewer {
+  user: { id: string }
+}
+
+interface PolicyRepo {
+  id: string
+  owner: string
+  name: string
+  user_id: string
+}
+
+export interface PolicyRouteDeps {
+  config: Pick<Config, 'policyDocuments'>
+  store: {
+    setPolicy(input: { userId: string; repoId: string | null; allowPaths: string | null; denyPaths: string | null }): void
+    audit(userId: string | null, action: string, detail: string | null): void
+  }
+  form: (request: FastifyRequest) => Record<string, string>
+  ownedRepo: (request: FastifyRequest, id: string, mutating?: boolean, maintainOnly?: boolean) => { viewer: PolicyViewer; repo: PolicyRepo }
+  approvedCsrfGuard: (request: FastifyRequest) => PolicyViewer
+  banner: (path: string, key: 'notice' | 'error', message: string) => string
+}
+
+type Handler = (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply>
+
+function field(value: string | undefined): string {
+  return (value ?? '').trim().slice(0, MAX_FIELD)
+}
+
+function switchOff(request: FastifyRequest): string {
+  return translator(request.locale ?? 'zh')(
+    '策略文档功能未启用（POLICY_DOCUMENTS=off），未保存。请让管理员开启后再试。',
+    'Policy documents are off (POLICY_DOCUMENTS=off); nothing was saved. An administrator enables them first.',
+  )
+}
+
+export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; user: Handler } {
+  const enabled = deps.config.policyDocuments === 'on'
+  return {
+    // The repository override belongs to the repository owner, not to the
+    // maintainer who typed it: every member of the repository resolves the same
+    // documents.
+    repo: async (request, reply) => {
+      const { viewer, repo } = deps.ownedRepo(request, String((request.params as Record<string, string>).id), true, true)
+      const t = translator(request.locale ?? 'zh')
+      if (!enabled) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-settings', 'error', switchOff(request)))
+      const body = deps.form(request)
+      const allowPaths = field(body.allowPaths)
+      const denyPaths = field(body.denyPaths)
+      deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths })
+      deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'}`)
+      return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-settings', 'notice', t('仓库策略已保存。', 'Repository policy saved.')))
+    },
+    // The user comes from the session, never from the form. A body that names
+    // another user is refused rather than ignored, so a probe cannot look like
+    // it worked.
+    user: async (request, reply) => {
+      const viewer = deps.approvedCsrfGuard(request)
+      const t = translator(request.locale ?? 'zh')
+      if (!enabled) return reply.redirect(deps.banner('/settings#user-policy', 'error', switchOff(request)))
+      const body = deps.form(request)
+      const named = (body.userId ?? '').trim()
+      if (named !== '' && named !== viewer.user.id) {
+        return reply.code(403).send({ error: t('只能修改自己的默认策略。', 'You can only change your own default policy.') })
+      }
+      const allowPaths = field(body.allowPaths)
+      const denyPaths = field(body.denyPaths)
+      deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths })
+      deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'}`)
+      return reply.redirect(deps.banner('/settings#user-policy', 'notice', t('默认策略已保存。', 'Default policy saved.')))
+    },
+  }
+}
