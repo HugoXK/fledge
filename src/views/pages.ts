@@ -2,6 +2,7 @@ import type { Config } from '../config.js'
 import type { CostReport } from '../metrics/cost.js'
 import type { ActionRow, AlertView, AuditRow, DeploymentRollbackRow, DeploymentRow, FeedbackTriageRow, JobEventRow, JobRow, ModelProviderRow, NotificationOutboxRow, NotificationRow, OwnedSearch, PostmortemRecurrenceRow, PostmortemRow, ProviderModelRow, ReleaseRow, RepoInstanceRow, RepoRow, ReviewTrendWindow, SecurityFindingRow, SessionRow, UserRow, ApiTokenRow, WorkflowFailureRow, WorkItemRow, TaskRelationRow } from '../db.js'
 import { isVerifiedFixed } from '../lib/securityFindings.js'
+import { isTerminalStatus } from '../lib/replay.js'
 import { assetUrl } from '../lib/assetVersion.js'
 import { redactCommand, type DriftAssessment, type EnvironmentCurrent, type ReleaseSnapshot } from '../lib/deployments.js'
 import { agreementContent } from '../users/agreements.js'
@@ -4656,9 +4657,9 @@ function readAdherence(json: string | null): AdherenceRecord | null {
         ? (adversarial.promptHash === null ? '' : ` · ${escapeHtml(t('修订未记录', 'revision not recorded'))}`)
         : ` · <span data-adversarial-tip="${escapeHtml(adversarial.tipSha)}">${escapeHtml(t('修订', 'Revision'))} <code>${escapeHtml(adversarial.tipSha.slice(0, 12))}</code></span>`}</p>`}
   </section>`}
+  ${isTerminalStatus(job.status) ? `<p class="fine"><a data-replay-link href="/repos/${escapeHtml(repo.id)}/jobs/${escapeHtml(job.id)}/replay.json">${escapeHtml(t('导出回放 (JSON)', 'Export replay (JSON)'))}</a></p>` : ''}
   <details class="job-detail" data-timeline id="timeline">
     <summary>${escapeHtml(t('展开时间线', 'Show timeline'))} <span class="muted">${escapeHtml(timelineCount)}</span></summary>
-    <p class="fine"><a data-replay-link href="/repos/${escapeHtml(repo.id)}/jobs/${escapeHtml(job.id)}/replay.json">${escapeHtml(t('导出回放 (JSON)', 'Export replay (JSON)'))}</a></p>
   <section class="card">
     <h2>${escapeHtml(t('时间线', 'Timeline'))}</h2>
     <p class="fine" data-trace-token="${escapeHtml(job.id)}">${escapeHtml(t('日志检索令牌', 'Log search token'))}: <code>${escapeHtml(job.id)}</code> — ${escapeHtml(t('这个任务的每条日志都用 trace 记着它；在日志里检索这个值，就能一次拿到整个任务的全部行。', 'every line this job writes carries it under trace; search the logs for it and the whole job comes back in one pass.'))}</p>
