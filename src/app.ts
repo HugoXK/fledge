@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Config } from './config.js'
 import { assertProductionConfig } from './config.js'
-import { openStore, type GateSessionRow, type JobRow, type ProjectMemoryVersionRow, type RepoRow, type ScheduleRow, type Store, type UserRow, type WorkflowFailureStatus } from './db.js'
+import { openStore, type GateSessionRow, type JobRow, type ProjectMemoryVersionRow, type RepoRow, type ScheduleRow, type UserRow, type WorkflowFailureStatus } from './db.js'
+import type { Store } from './db.js'
+import type { JobsStore, ModelProvidersStore, ReleasesStore, SettingsStore } from './store.js'
 import { RETENTION_IDLE_TABLES } from '../scripts/lib/retention.mjs'
 import { createAnnotatedTag, parseVersion, releasePreflight, releaseRefusals } from './releases/release.js'
 import { reconcileRelease, trackingUpdate } from './releases/tracking.js'
@@ -207,7 +209,9 @@ function scheduledNextFor(row: ScheduleRow): ScheduledNext {
 // repository has to select one. This is the account-level facts for the
 // checklist; the quota banner asks the per-repository question below, because one
 // own-model repository does not unpause another repository the platform pays for.
-function ownModelConfigured(store: Store, user: UserRow, repos: RepoRow[]): boolean {
+// Exported for the seam test (#1403): a fake that implements only
+// `ModelProvidersStore` must be able to drive it.
+export function ownModelConfigured(store: ModelProvidersStore, user: UserRow, repos: RepoRow[]): boolean {
   const legacyOwnModel =
     user.own_llm_base_url !== null &&
     user.own_llm_base_url !== '' &&
@@ -219,7 +223,7 @@ function ownModelConfigured(store: Store, user: UserRow, repos: RepoRow[]): bool
 // only notice a paused repository gets, so it asks whether any repository of this
 // account still runs on the platform model — a mixed account keeps it even though
 // `ownModelConfigured` is true for its own-model repository.
-function hasPlatformFundedRepo(store: Store, user: UserRow, repos: RepoRow[]): boolean {
+export function hasPlatformFundedRepo(store: ModelProvidersStore, user: UserRow, repos: RepoRow[]): boolean {
   return repos.some((repo) => store.platformFundedFor(user, repo.id))
 }
 
@@ -228,7 +232,7 @@ function hasPlatformFundedRepo(store: Store, user: UserRow, repos: RepoRow[]): b
 // account starts in. The per-repository answer only suppresses the notice when a
 // model of the account's own is configured; otherwise nothing has been chosen
 // yet, so a spent platform quota still has something to pause.
-function platformQuotaPausesSomething(store: Store, user: UserRow, repos: RepoRow[], ownModel: boolean): boolean {
+export function platformQuotaPausesSomething(store: ModelProvidersStore, user: UserRow, repos: RepoRow[], ownModel: boolean): boolean {
   return !ownModel || hasPlatformFundedRepo(store, user, repos)
 }
 
@@ -264,7 +268,7 @@ function readIssueCommandMarker(raw: string | undefined): { state: 'claimed' | '
 // GitHub sends is not told the comment was handled. This runs on the webhook
 // failure path, which is where the delivery row is marked failed for the same
 // reason and with the same lease.
-function releaseIssueCommandClaim(store: Store, body: Record<string, unknown>): void {
+export function releaseIssueCommandClaim(store: SettingsStore, body: Record<string, unknown>): void {
   const parsed = parseIssueCommand(body)
   if (parsed === null) return
   const key = `issue_command:${parsed.commentId}`
@@ -320,7 +324,7 @@ function jobPageLimit(value: string | undefined): number {
 // one earlier row of the same repository — no GitHub call and no bundle lookup
 // that could go missing. A job with no recorded hash renders "no strategy
 // recorded", which is what a row from before the columns means.
-function jobStrategyView(store: Store, repoId: string, job: JobRow): JobStrategyView {
+export function jobStrategyView(store: JobsStore, repoId: string, job: JobRow): JobStrategyView {
   const previousRow = job.strategy_hash === null ? undefined : store.previousStrategyJob(repoId, job.id)
   const previous = previousRow === undefined || previousRow.strategy_hash === null
     ? undefined
@@ -6256,7 +6260,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     release: ReturnType<typeof latestReleaseFromStatus>
     environments: Array<{ environment: string; latest: DeploymentRow | null; current: EnvironmentCurrent; drift: DriftAssessment }>
     deployments: DeploymentRow[]
-    rollbacks: ReturnType<Store['listDeploymentRollbacks']>
+    rollbacks: ReturnType<ReleasesStore['listDeploymentRollbacks']>
   } => {
     const release = latestReleaseFromStatus(readReleaseStatus(config.dataDir))
     const deployments = store.listDeployments(null, 200)

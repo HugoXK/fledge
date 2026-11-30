@@ -53,6 +53,9 @@ function fakeStore(queued: string[], running = 0): {
       setSetting: (key: string, value: string) => {
         settings.set(key, value)
       },
+      deleteSetting: (key: string) => {
+        settings.delete(key)
+      },
       event: (name: string) => events.push(name),
       recordJobEvent: (input) => events.push(input.kind),
     },
