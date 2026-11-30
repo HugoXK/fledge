@@ -278,6 +278,63 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` to an OTLP/HTTP collector (for example
 `http://127.0.0.1:4318`). Fledge exports JSON spans for HTTP requests, GitHub
 calls and bridge dispatches. With an empty endpoint tracing is a no-op.
 
+### GenAI span and attribute contract
+
+A job's trace carries the job, its stages, and the model, tool and bridge calls
+those stages make. The contract is decided in
+[decisions/0034-genai-span-contract.md](decisions/0034-genai-span-contract.md);
+this section names the same attribute set, and the ADR's table is the closed
+list — an attribute that is not on this page is not part of the contract.
+
+| Span kind | Span name | Required attributes |
+|---|---|---|
+| job | `job.run` | `fledge.job.id`, `fledge.repo.id` |
+| stage | `job.stage` | `fledge.job.id`, `fledge.stage` |
+| model call | `<gen_ai.operation.name> <gen_ai.request.model>` (`chat <model>`) | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` |
+| tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` (`execute_tool <tool>`) | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `fledge.job.id`, `fledge.stage` |
+| bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind` |
+
+Each attribute comes from one of two places, and its prefix says which:
+
+| Attribute | Convention |
+|---|---|
+| `gen_ai.operation.name` | OpenTelemetry GenAI semantics |
+| `gen_ai.provider.name` | OpenTelemetry GenAI semantics |
+| `gen_ai.request.model` | OpenTelemetry GenAI semantics |
+| `gen_ai.response.model` | OpenTelemetry GenAI semantics |
+| `gen_ai.usage.input_tokens` | OpenTelemetry GenAI semantics |
+| `gen_ai.usage.output_tokens` | OpenTelemetry GenAI semantics |
+| `gen_ai.tool.name` | OpenTelemetry GenAI semantics |
+| `gen_ai.tool.call.id` | OpenTelemetry GenAI semantics |
+| `fledge.job.id` | Fledge-specific |
+| `fledge.repo.id` | Fledge-specific |
+| `fledge.stage` | Fledge-specific |
+| `fledge.bridge.kind` | Fledge-specific |
+| `fledge.cost.usd` | Fledge-specific |
+| `fledge.cost.currency` | Fledge-specific |
+| `fledge.cost.known` | Fledge-specific |
+| `fledge.content.prompt.sha256` | Fledge-specific |
+| `fledge.content.prompt.length` | Fledge-specific |
+| `fledge.content.response.sha256` | Fledge-specific |
+| `fledge.content.response.length` | Fledge-specific |
+
+What an operator can rely on:
+
+- **No content is recorded.** Prompt and response appear only as the sha256 of
+  their bytes and their length; a body that cannot be hashed is omitted, never
+  recorded as text.
+- **The numbers are the ledger's.** Token counts and the three cost attributes
+  equal the `quota_ledger` row the same call wrote, so a trace and the console
+  never disagree; a call with no row carries `fledge.cost.known=false` and no
+  token counts.
+- **The trace is one trace.** The dispatch POST carries the W3C `traceparent`
+  header and the bridge echoes it on every callback, so Fledge → bridge → return
+  is a single trace.
+- **Volume is a setting.** `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`
+  control it beside the endpoint; a sampled-out job is still counted, still
+  billed and still on the job page. A broken exporter is logged and dropped, and
+  never fails a job.
+
 ## Operational alerts
 
 `Jobs.notifyOpsAlerts()` runs on the scheduler tick. Stalled jobs, stale PRs,
