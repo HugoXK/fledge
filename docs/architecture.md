@@ -784,6 +784,11 @@ and a skipped check never read the same. The writer of that field is the drill's
   the spring-forward gap is skipped rather than shifted, and a local time that
   occurs twice in the fall-back hour fires once, at the earlier instant, so a
   poll inside the repeated hour does not run it a second time.
+  The names the preview reads are a literal in `previewQuery`
+  (`src/lib/queryText.ts`, moved out of `src/app.ts` in #1326), so a parameter the
+  page does not name is never read and a caller-supplied key never becomes a
+  property name; every value goes through `queryText`, which refuses an absent,
+  empty or non-string value and bounds the rest to 500 characters.
   The preview is the planner's first consumer (#544, second slice): `/schedule`
   and `GET /api/schedule/preview` walk the next N instants, show the wall clock in
   the schedule's zone, and mark a local time the spring-forward gap removed as
