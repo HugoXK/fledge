@@ -69,6 +69,16 @@ attributes unchanged inside a collapsed `<details class="job-detail">` named
 after the card; the operating state — result, evidence, PR verification,
 timeline, priority, relations, decision, plan approval, triage — stays visible.
 
+The timeline disclosure also carries the job page's one export link,
+`/repos/<id>/jobs/<jobId>/replay.json` (#1381). The link is rendered for every
+reader who reaches the page, because the page route and the export route take the
+same `ownedRepo` gate: a viewer outside the repository gets `404 REPO_NOT_FOUND`
+for the page itself, so there is no second permission to express and no
+`canExportReplay` parameter. The document is the allowlisted `fledge.replay/v1`
+contract (#1379); it adds no gate of its own, and events older than the export's
+window may be absent — the document names each missing value in `unknown` rather
+than inventing one.
+
 Page messages are not per-page markup. `notificationStack` in
 `src/views/layout.ts` renders every `notice`/`error` a route hands the layout as
 one `section.banner-stack` with a single `aria-live="polite"` region inside it,

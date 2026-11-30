@@ -4658,6 +4658,7 @@ function readAdherence(json: string | null): AdherenceRecord | null {
   </section>`}
   <details class="job-detail" data-timeline id="timeline">
     <summary>${escapeHtml(t('展开时间线', 'Show timeline'))} <span class="muted">${escapeHtml(timelineCount)}</span></summary>
+    <p class="fine"><a data-replay-link href="/repos/${escapeHtml(repo.id)}/jobs/${escapeHtml(job.id)}/replay.json">${escapeHtml(t('导出回放 (JSON)', 'Export replay (JSON)'))}</a></p>
   <section class="card">
     <h2>${escapeHtml(t('时间线', 'Timeline'))}</h2>
     <p class="fine" data-trace-token="${escapeHtml(job.id)}">${escapeHtml(t('日志检索令牌', 'Log search token'))}: <code>${escapeHtml(job.id)}</code> — ${escapeHtml(t('这个任务的每条日志都用 trace 记着它；在日志里检索这个值，就能一次拿到整个任务的全部行。', 'every line this job writes carries it under trace; search the logs for it and the whole job comes back in one pass.'))}</p>
