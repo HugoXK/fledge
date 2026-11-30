@@ -129,7 +129,9 @@ test('with the switch off the card prints the columns the guard reads, never the
     assert.match(page.body, /data-policy-enforced="denyPaths">deploy\/\*</)
     assert.doesNotMatch(page.body, /data-policy-resolved/, 'the switch is off, so the resolver pair is not an effective value')
     assert.doesNotMatch(page.body, /生效值/, 'the old "effective values" claim is the defect this test pins')
-    assert.match(page.body, /#1392/, 'the card must say when the documents are read')
+    // #1392 moved the guard onto the resolver, so the card no longer promises a
+    // future slice: switched off it states that the documents are off.
+    assert.match(page.body, /策略文档功能未启用/, 'the card must say why the documents are not read')
 
     // The settings card holds the same two fields; it has to say it is the one in
     // force, or the page carries two equally authoritative editors of one value.
@@ -227,11 +229,13 @@ test('saving a user default then a repository override yields exactly the pair t
     assert.match(page.body, /data-policy-resolved="denyPaths"/)
     assert.match(page.body, /user\/\*/)
     assert.match(page.body, /repo-secret\/\*/)
-    // Even switched on, the pair is a preview: no guard call site reads the rows
-    // until `#1392`, so the line carries the label and the enforced line keeps
-    // printing the repository columns.
-    assert.match(page.body, /data-policy-preview="1"/)
-    assert.match(page.body, /任务守卫尚未读取/)
-    assert.match(page.body, /data-policy-enforced="allowPaths">不限制</, 'the guard reads the repository column, which this repository leaves empty')
+    // #1392 moved the guard onto the resolver, so switched on this pair is no
+    // longer a preview: the resolved line is the enforced line, and the repository
+    // column the old line printed (empty here) is no longer what is in force.
+    assert.match(page.body, /data-policy-resolved-line="1"/)
+    assert.match(page.body, /任务守卫按此执行/)
+    assert.doesNotMatch(page.body, /data-policy-preview/, 'the pair stopped being a preview when the guard started reading it')
+    assert.match(page.body, /data-policy-enforced="allowPaths">user\/\*</, 'the enforced line prints the inherited default now')
+    assert.match(page.body, /data-policy-enforced="denyPaths">repo-secret\/\*/)
   })
 })

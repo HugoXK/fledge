@@ -23,6 +23,10 @@ export interface Evidence {
   // re-deriving it from the prose.
   redTest?: RedTestEvidence
   redTestDecision?: RedTestDecision
+  // #1392: the sha256 of the effective policy the job ran under, when the
+  // policy documents switch was on. Written by the server on a guard refusal, so
+  // "why was this path refused" is answered from the row.
+  policyHash?: string
 }
 
 const RISK = new Set(['low', 'medium', 'high', 'unknown'])
@@ -124,7 +128,29 @@ export function parseEvidence(value: unknown): Evidence | null {
   if (parsedFindings.refusedDismissals > 0) out.findingsDismissedRefused = parsedFindings.refusedDismissals
   if (redTest !== null) out.redTest = redTest
   if (redTestDecision !== null) out.redTestDecision = redTestDecision
+  if (typeof raw.policyHash === 'string' && /^[0-9a-f]{64}$/.test(raw.policyHash)) out.policyHash = raw.policyHash
   return Object.keys(out).length === 0 ? null : out
+}
+
+/**
+ * The refusal record (#1392). With the switch off the job has no digest and the
+ * record is returned exactly as it was — a refusal that claims a policy it never
+ * resolved would be worse than no record at all. With a digest the rest of the
+ * record is kept as stored: the keys the parser does not know are not this
+ * function's to drop.
+ */
+export function withPolicyHash(evidenceJson: string | null, policyHash: string | null): string | null {
+  if (policyHash === null || !/^[0-9a-f]{64}$/.test(policyHash)) return evidenceJson
+  let existing: Record<string, unknown> = {}
+  if (evidenceJson !== null && evidenceJson !== '') {
+    try {
+      const parsed: unknown = JSON.parse(evidenceJson)
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed as Record<string, unknown>
+    } catch {
+      existing = {}
+    }
+  }
+  return JSON.stringify({ ...existing, policyHash })
 }
 
 export function parseEvidenceJson(value: string | null): Evidence | null {

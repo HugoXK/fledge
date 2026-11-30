@@ -2328,14 +2328,14 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
     user: policyUser,
     defaults: policyDefaults,
   })
-  // #1393 review: the line that says what is in force has to print what the job
-  // guard reads. `src/jobs/service.ts` still takes the repository row's own
-  // `allow_paths`/`deny_paths`; `#1392` is the slice that moves that call site
-  // onto `resolvePolicy`, and until it merges the `policies` rows above are read
-  // by nothing — not even with `POLICY_DOCUMENTS=on`. A card that printed the
-  // resolver's pair as "effective" told every member of a repository restricted
-  // to `src/*` that no restriction applied.
+  // #1393 review / #1392: the line that says what is in force has to print what
+  // the job guard reads. Since #1392 the guard resolves through
+  // `resolvePolicy`, so with the switch on the line prints the resolved pair —
+  // the same values `src/jobs/service.ts` hands `checkPathGuard`, less any
+  // per-plan narrowing the card cannot know. With the switch off the resolver
+  // returns the repository columns and the line keeps printing them.
   const enforced = (value: string): string => (value.trim() === '' ? t('不限制', 'no restriction') : value)
+  const enforcedPair = policyOff ? { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths } : policyResolved
   const policyField = (name: 'allowPaths' | 'denyPaths', label: string, own: string | null): string => {
     const state = policyState(own, policyUser[name])
     return `<label>${escapeHtml(label)} <input name="${name}" value="${escapeHtml(own ?? '')}" maxlength="2000"${policyOff ? ' disabled' : ''} /></label>
@@ -2343,15 +2343,17 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   }
   const policyCard = `    <div class="card" id="repo-policy"${policyOff ? ' data-policy-disabled="1"' : ''}>
       <h2>${escapeHtml(t('策略文档', 'Policy documents'))}</h2>
-      <p class="muted">${escapeHtml(t('这里只写这个仓库自己的值；留空表示继承你的用户默认，再往下才是编译默认。开启后由解析器合并这些值，但任务守卫要等 #1392 合并后才会读取它们。', 'Only this repository\'s own values live here; empty inherits your user default, and below that the compiled default applies. Once enabled the resolver merges these values, but the job guard reads them only after #1392 merges.'))}</p>
+      <p class="muted">${escapeHtml(t('这里只写这个仓库自己的值；留空表示继承你的用户默认，再往下才是编译默认。开启后由解析器合并这些值，任务守卫按合并后的结果执行。', 'Only this repository\'s own values live here; empty inherits your user default, and below that the compiled default applies. Once enabled the resolver merges these values, and the job guard enforces the merged pair.'))}</p>
       <form method="post" action="/repos/${escapeHtml(repo.id)}/policy" class="form">
         ${csrf(viewer)}
         ${policyField('allowPaths', t('允许修改路径（可选）', 'Allowed paths (optional)'), repoPolicy.allowPaths)}
         ${policyField('denyPaths', t('禁止修改路径（可选）', 'Forbidden paths (optional)'), repoPolicy.denyPaths)}
-        <p class="fine" data-policy-enforced-line="repo">${escapeHtml(t('任务守卫此刻生效', 'In force for the job guard right now'))} <code data-policy-enforced="allowPaths">${escapeHtml(enforced(repo.allow_paths))}</code> · <code data-policy-enforced="denyPaths">${escapeHtml(enforced(repo.deny_paths))}</code>${escapeHtml(t('（取自下面“高级：运维设置”的两个路径字段；策略文档在 #1392 合并前不参与）', ' (from the two path fields under “Advanced: operator settings” below; the policy documents take no part before #1392 merges)'))}</p>
+        <p class="fine" data-policy-enforced-line="repo">${escapeHtml(t('任务守卫此刻生效', 'In force for the job guard right now'))} <code data-policy-enforced="allowPaths">${escapeHtml(enforced(enforcedPair.allowPaths ?? ''))}</code> · <code data-policy-enforced="denyPaths">${escapeHtml(enforced(enforcedPair.denyPaths ?? ''))}</code>${escapeHtml(policyOff
+          ? t('（取自下面“高级：运维设置”的两个路径字段；策略文档未启用）', ' (from the two path fields under “Advanced: operator settings” below; the policy documents are off)')
+          : t('（此仓库解析后的策略；任务自己的计划还能再收窄）', ' (the pair resolved for this repository; a job\'s own plan can narrow it further)'))}</p>
         ${policyOff
           ? `<p class="fine">${escapeHtml(t('策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。', 'Policy documents are off (POLICY_DOCUMENTS=off); an administrator enables them, and this page writes no row meanwhile.'))}</p>`
-          : `<p class="fine" data-policy-preview="1">${escapeHtml(t('策略文档解析值（预览，任务守卫尚未读取）', 'Policy documents resolve to (preview; the job guard does not read them yet)'))} <code data-policy-resolved="allowPaths">${escapeHtml(policyResolved.allowPaths ?? t('不限制', 'no restriction'))}</code> · <code data-policy-resolved="denyPaths">${escapeHtml(policyResolved.denyPaths ?? t('不限制', 'no restriction'))}</code></p>
+          : `<p class="fine" data-policy-resolved-line="1">${escapeHtml(t('策略文档解析值（任务守卫按此执行）', 'Policy documents resolve to (the job guard enforces this)'))} <code data-policy-resolved="allowPaths">${escapeHtml(policyResolved.allowPaths ?? t('不限制', 'no restriction'))}</code> · <code data-policy-resolved="denyPaths">${escapeHtml(policyResolved.denyPaths ?? t('不限制', 'no restriction'))}</code></p>
           <div class="row"><button class="btn" type="submit">${escapeHtml(t('保存仓库策略', 'Save repository policy'))}</button></div>`}
       </form>
     </div>`
@@ -2385,7 +2387,9 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
           <label class="grow">${escapeHtml(t('允许修改路径（当前生效，任务守卫读取）', 'Allowed paths (in force today; the job guard reads these)'))}${infoTip(t('逗号或换行分隔，批准计划时填入执行 prompt，不是硬性沙箱。', 'Comma or newline separated, filled into the execution prompt at plan approval, and not a hard sandbox.'))} <input name="allowPaths" value="${escapeHtml(repo.allow_paths)}" placeholder="src/, docs/" /></label>
           <label class="grow">${escapeHtml(t('禁止修改路径（当前生效，任务守卫读取）', 'Forbidden paths (in force today; the job guard reads these)'))} <input name="denyPaths" value="${escapeHtml(repo.deny_paths)}" placeholder=".github/, deploy/" /></label>
         </div>
-        <p class="fine" data-policy-enforced-line="settings">${escapeHtml(t('任务守卫读的是这两个字段；上面“策略文档”卡片保存的行在 #1392 合并前不参与判断。', 'These two fields are what the job guard reads; the rows the policy-document card saves take no part before #1392 merges.'))}</p>
+        <p class="fine" data-policy-enforced-line="settings">${escapeHtml(config.policyDocuments !== 'on'
+          ? t('任务守卫读的是这两个字段；上面“策略文档”卡片保存的行在策略文档未启用时不参与判断。', 'These two fields are what the job guard reads; with the policy documents off, the rows the card above saves take no part.')
+          : t('策略文档已启用：上面卡片留空的字段在这里取值，守卫读的是合并后的结果；这里的值仍然优先。', 'The policy documents are on: a field left empty in the card above takes its value here, and the guard reads the merged pair; a value here still wins.'))}</p>
         <div class="row">
           <label>${escapeHtml(t('合并方式', 'Merge method'))} <select name="mergeMethod">${['squash', 'merge', 'rebase'].map((method) => `<option value="${method}"${(repo.merge_method || 'squash') === method ? ' selected' : ''}>${method}</option>`).join('')}</select></label>
           <label>${escapeHtml(t('团队阶段门禁', 'Team stage gate'))} <select name="stageMode">${STAGE_MODES.map((mode) => `<option value="${mode}"${(repo.stage_mode || 'off') === mode ? ' selected' : ''}>${escapeHtml(mode === 'enforced' ? t('强制', 'Enforced') : mode === 'shadow' ? t('观察', 'Shadow') : t('关闭', 'Off'))}</option>`).join('')}</select></label>

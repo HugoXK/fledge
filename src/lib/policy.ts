@@ -7,6 +7,8 @@
 // the repository values the guard reads today, so the feature can land without a
 // call-site change and without an observable difference.
 
+import { sha256Hex } from './secrets.js'
+
 export type PolicyDocumentsMode = 'off' | 'on'
 
 /** The switch. An unknown value is `off`: a typo must not start enforcing. */
@@ -46,4 +48,42 @@ export function resolvePolicy(input: ResolvePolicyInput): PolicyFieldValues {
     allowPaths: present(input.repository.allowPaths) ?? present(input.user.allowPaths) ?? input.defaults.allowPaths,
     denyPaths: present(input.repository.denyPaths) ?? present(input.user.denyPaths) ?? input.defaults.denyPaths,
   }
+}
+
+/** The per-plan narrowing a job carries beside the resolved pair. */
+export interface GuardPolicyInput extends ResolvePolicyInput {
+  plan: PolicyFieldValues
+}
+
+/**
+ * The pair the job guard reads (#1392). The resolver decides what the repository
+ * enforces; a plan that names its own value still wins, exactly as it did when
+ * the guard read the row directly. With the switch off this is
+ * `plan ?? repository`, the two expressions the call site used before, so the
+ * off path is not merely equivalent — it is the same values.
+ */
+export function guardPolicy(input: GuardPolicyInput): PolicyFieldValues {
+  const resolved = resolvePolicy(input)
+  return {
+    allowPaths: input.plan.allowPaths ?? resolved.allowPaths,
+    denyPaths: input.plan.denyPaths ?? resolved.denyPaths,
+  }
+}
+
+/**
+ * The prefix of the canonical document the digest covers. It is part of the
+ * hashed bytes so a future canonical form cannot produce the same digest as
+ * this one.
+ */
+export const POLICY_HASH_PREFIX = 'policy-v1:'
+
+/**
+ * The effective policy's identity: `sha256('policy-v1:' + JSON.stringify({allow,
+ * deny}))`, lowercase hex, 64 characters. The arrays are the patterns in the
+ * order the resolver returned them — stored order, never sorted. Two operators
+ * who wrote the same patterns in a different order wrote two documents, and the
+ * digest has to say which one a job ran under.
+ */
+export function effectivePolicyHash(pair: { allow: string[]; deny: string[] }): string {
+  return sha256Hex(`${POLICY_HASH_PREFIX}${JSON.stringify({ allow: pair.allow, deny: pair.deny })}`)
 }
