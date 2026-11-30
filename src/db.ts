@@ -2900,12 +2900,12 @@ export class Store {
   }
 
   // #1026: `CREATE TABLE IF NOT EXISTS` is a no-op on a database that already has
-  // `test_runs`, and `PRAGMA user_version` reads 48 on both shapes, so nothing
-  // noticed a ledger created before the head sha joined the key — the first write
-  // after the upgrade threw `table test_runs has no column named head_sha`. The
-  // ledger is derived data: nothing references it and a run can be recorded
-  // again, so an old-shape table is replaced from the same statement instead of
-  // being copied row by row.
+  // `test_runs`, and `PRAGMA user_version` reports the same `SCHEMA_VERSION` on
+  // both shapes, so nothing noticed a ledger created before the head sha joined
+  // the key — the first write after the upgrade threw `table test_runs has no
+  // column named head_sha`. The ledger is derived data: nothing references it and
+  // a run can be recorded again, so an old-shape table is replaced from the same
+  // statement instead of being copied row by row.
   private migrateTestRunsShape(): void {
     const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(test_runs)').map((row) => row.name))
     if (columns.size === 0 || columns.has('head_sha')) return
