@@ -1,0 +1,1 @@
+The FlyBot bridge dispatch now carries the W3C `traceparent` of the job's `bridge.dispatch` span, and the bridge answers with a child of it — same trace, new span — while logging the trace id, so a bridge-side failure can be joined to the job that caused it. A bridge that ignores the header, or answers none, still works: the dispatch stays a success.

@@ -77,6 +77,36 @@ export function startSpan(name: string, attributes: Record<string, AttributeValu
   }
 }
 
+// #1408: the only correlation a bridge on another host can carry is the W3C
+// trace context, so it is built from the span that dispatched the job and parsed
+// from whatever answers. A context we did not write is dropped rather than
+// thrown on: the bridge is outside Fledge's trust boundary, and an unparseable
+// header from it may not take a job down.
+export interface TraceContext {
+  traceId: string
+  spanId: string
+  sampled: boolean
+}
+
+const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/
+const ZERO = /^0+$/
+
+/** The `traceparent` header for this span, or for a span the caller names. */
+export function traceparentOf(span: SpanHandle, spanId: string = span.spanId): string {
+  return `00-${span.traceId}-${spanId}-${span.sampled ? '01' : '00'}`
+}
+
+/** A parsed `traceparent`, or null when the value is not one we can trust. */
+export function parseTraceparent(value: string | null | undefined): TraceContext | null {
+  if (typeof value !== 'string') return null
+  const match = TRACEPARENT.exec(value.trim().toLowerCase())
+  if (match === null) return null
+  const [, version, traceId, spanId, flags] = match
+  if (version === 'ff' || traceId === undefined || spanId === undefined || flags === undefined) return null
+  if (ZERO.test(traceId) || ZERO.test(spanId)) return null
+  return { traceId, spanId, sampled: (Number.parseInt(flags, 16) & 1) === 1 }
+}
+
 export function endSpan(span: SpanHandle, status: 'OK' | 'ERROR' = 'OK', error?: string, attributes: Record<string, AttributeValue> = {}): void {
   if (!span.sampled) return
   const merged = { ...span.attributes, ...attributes }

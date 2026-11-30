@@ -29,6 +29,7 @@
 
 import http from 'node:http'
 import https from 'node:https'
+import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 const PORT = Number(process.env.BRIDGE_PORT ?? 8787)
@@ -80,6 +81,29 @@ function redact(text) {
 function logEvent(event, fields = {}) {
   const line = { ts: new Date().toISOString(), event, ...fields }
   console.log(JSON.stringify(line))
+}
+
+// #1408: the job's trace context arrives as the W3C `traceparent` header. The
+// bridge joins that trace by logging its trace id and answering with a child
+// span of its own. Nothing here may refuse a dispatch over the header: an old
+// Fledge that sends none, and a value that does not parse, both mean "no trace"
+// and the job is forwarded exactly as before.
+const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/
+
+function parseTraceparent(value) {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  const match = TRACEPARENT.exec(text)
+  if (match === null) return null
+  const [, version, traceId, spanId, flags] = match
+  if (version === 'ff' || /^0+$/.test(traceId) || /^0+$/.test(spanId)) return null
+  return { traceId, spanId, flags }
+}
+
+// A child of the received span: same trace, one new span id, the same flags. The
+// value is built here from parsed hex only, so nothing a caller sent can inject
+// a field the format does not have.
+function childTraceparent(context) {
+  return `00-${context.traceId}-${randomBytes(8).toString('hex')}-${context.flags}`
 }
 
 function lastDshToken() {
@@ -286,9 +310,9 @@ function buildText(job) {
   return block
 }
 
-function json(response, status, body) {
+function json(response, status, body, headers = {}) {
   const text = JSON.stringify(body)
-  response.writeHead(status, { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) })
+  response.writeHead(status, { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)), ...headers })
   response.end(text)
 }
 
@@ -387,6 +411,7 @@ const server = http.createServer(async (request, response) => {
   if (typeof job.jobId !== 'string' || typeof job.credentialUrl !== 'string' || typeof job.callbackUrl !== 'string') {
     return json(response, 400, { error: 'jobId, credentialUrl and callbackUrl are required' })
   }
+  const inboundTrace = parseTraceparent(request.headers.traceparent)
   try {
     if (typeof job.platform?.token === 'string' && job.platform.token !== '') {
       activeJobToken = job.platform.token
@@ -398,8 +423,8 @@ const server = http.createServer(async (request, response) => {
       ? job.sessionId
       : job.kind === 'review' ? REVIEW_SESSION_ID : SESSION_ID
     await sendToBot(buildText(job), sessionId)
-    logEvent('job-forwarded', { jobId: job.jobId, kind: job.kind ?? 'iterate', repo: `${job.upstream?.owner || job.repo?.owner}/${job.upstream?.name || job.repo?.name}`, session: sessionId.slice(0, 12) })
-    return json(response, 202, { ok: true, accepted: true })
+    logEvent('job-forwarded', { jobId: job.jobId, kind: job.kind ?? 'iterate', repo: `${job.upstream?.owner || job.repo?.owner}/${job.upstream?.name || job.repo?.name}`, session: sessionId.slice(0, 12), ...(inboundTrace === null ? {} : { trace: inboundTrace.traceId }) })
+    return json(response, 202, { ok: true, accepted: true }, inboundTrace === null ? {} : { traceparent: childTraceparent(inboundTrace) })
   } catch (error) {
     const detail = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
     logEvent('job-failed', { jobId: job.jobId, error: detail })

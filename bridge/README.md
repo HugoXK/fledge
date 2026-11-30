@@ -166,6 +166,21 @@ The payload also carries `repoRole` (`maintainer` or `developer`) and
 `autoMerge` for reporting. `autoMerge` is true only when the user selected the
 maintainer role and enabled the repository switch; the agent never merges.
 
+## Trace context
+
+`POST /run` may carry the W3C `traceparent` header. `tracestate` is passed
+through untouched and not interpreted. When the value parses, the bridge:
+
+- writes the trace id on its own JSON log lines (`"trace": "<32 hex>"`), so a
+  bridge-side failure can be joined to the job that dispatched it;
+- answers `202` with a `traceparent` of its own: the same trace id, a new span
+  id, the same flags.
+
+The header is optional in both directions. A dispatch without it, or with a
+value that is not `00-<32 hex>-<16 hex>-<2 hex>` (an all-zero trace or span id,
+or version `ff`, is refused), is forwarded exactly as before and answers no
+`traceparent`: nothing about the header can refuse a job.
+
 ## Security
 
 - The bridge never sees the user's GitHub token.
