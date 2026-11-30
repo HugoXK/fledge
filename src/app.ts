@@ -49,7 +49,7 @@ import { openApiDocument } from './api/openapi.js'
 import { parseVerification } from './lib/verification.js'
 import { cachedRouterProbe } from './lib/routerHealth.js'
 import { registerIncidentRoute } from './lib/incidentRoute.js'
-import { queryText } from './lib/queryText.js'
+import { previewQuery, queryText } from './lib/queryText.js'
 import { changeStoryAttribution, readChangeStory, type ChangeStory } from './lib/changeStory.js'
 import { DEFAULT_TRIAGE_GOAL, Jobs } from './jobs/service.js'
 import { parseIssueUrl, parsePrUrl } from './jobs/prUrl.js'
@@ -346,15 +346,6 @@ export function jobStrategyView(store: JobsStore, repoId: string, job: JobRow): 
 // The item contract, in one place: these ten fields and nothing else. The row
 // carries a callback hash, a platform token hash and a callback secret, so this
 // mapper is the boundary that keeps them out of the response.
-// The preview's query is a closed set of names, so it is read into a literal:
-// a user-supplied key never becomes a property name. A loop over
-// `Object.entries(query)` did, which is remote property injection (CodeQL
-// `js/remote-property-injection` at this helper), and the allowlist is the same
-// shape `form()` already uses below.
-function queryTextOf(value: unknown): string | undefined {
-  return typeof value === 'string' && value !== '' ? value.slice(0, 500) : undefined
-}
-
 // #845: `error_reports.path` reaches the report mail, the `error.reported` audit
 // row and `GET /api/feedback/:ref`, so it must never carry a live capability.
 // `/approve/:token` puts one in the path, and the matched pattern is the only
@@ -363,31 +354,6 @@ function queryTextOf(value: unknown): string | undefined {
 // before.
 function routePattern(request: FastifyRequest): string {
   return (request.routeOptions?.url ?? request.url.split('?')[0] ?? '/').slice(0, 500)
-}
-
-function previewQuery(request: FastifyRequest): Record<string, string | undefined> {
-  const query = (request.query as Record<string, unknown> | undefined) ?? {}
-  return {
-    mode: queryTextOf(query.mode),
-    cron: queryTextOf(query.cron),
-    every: queryTextOf(query.every),
-    every_amount: queryTextOf(query.every_amount),
-    every_unit: queryTextOf(query.every_unit),
-    // #677: the page posts one clock per panel under `<mode>_time`, so no two
-    // panels can collide in one request; `time` stays for the documented API.
-    time: queryTextOf(query.time),
-    daily_time: queryTextOf(query.daily_time),
-    weekdays_time: queryTextOf(query.weekdays_time),
-    weekly_time: queryTextOf(query.weekly_time),
-    monthly_time: queryTextOf(query.monthly_time),
-    weekday: queryTextOf(query.weekday),
-    month_day: queryTextOf(query.month_day),
-    timezone: queryTextOf(query.timezone),
-    from: queryTextOf(query.from),
-    start_at: queryTextOf(query.start_at),
-    end_at: queryTextOf(query.end_at),
-    count: queryTextOf(query.count),
-  }
 }
 
 const FORM_KEY = /^[A-Za-z0-9_-]{1,80}$/
