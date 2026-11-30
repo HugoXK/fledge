@@ -209,6 +209,8 @@ function scheduledNextFor(row: ScheduleRow): ScheduledNext {
 // repository has to select one. This is the account-level facts for the
 // checklist; the quota banner asks the per-repository question below, because one
 // own-model repository does not unpause another repository the platform pays for.
+// Exported for the seam test (#1403): a fake that implements only
+// `ModelProvidersStore` must be able to drive it.
 export function ownModelConfigured(store: ModelProvidersStore, user: UserRow, repos: RepoRow[]): boolean {
   const legacyOwnModel =
     user.own_llm_base_url !== null &&

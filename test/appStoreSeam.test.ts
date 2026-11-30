@@ -42,5 +42,12 @@ test('the strategy block reads one previous job, and only the jobs unit', () => 
   const previous = { id: 'job_1', repo_id: 'repo_1', strategy_hash: 'h1', strategy_version: 1, strategy_json: null } as JobRow
   const job = { id: 'job_2', repo_id: 'repo_1', strategy_hash: 'h2', strategy_version: 2, strategy_json: null } as JobRow
   const store = seam<JobsStore>({ previousStrategyJob: () => previous })
-  assert.equal(jobStrategyView(store, 'repo_1', job).previous?.hash, 'h1')
+  const view = jobStrategyView(store, 'repo_1', job)
+  // The whole block, not one field: a helper that calls the unit and drops its
+  // answer returns the current job's pointers and no `previous`, and the shape
+  // assertion is what catches that.
+  assert.deepEqual(Object.keys(view).sort(), ['hash', 'previous', 'sections', 'version'])
+  assert.equal(view.hash, 'h2', 'the current job keeps the job it was handed')
+  assert.equal(view.version, 2)
+  assert.deepEqual(view.previous, { jobId: 'job_1', hash: 'h1', version: 1, sections: null })
 })

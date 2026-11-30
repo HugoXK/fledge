@@ -18,7 +18,7 @@ import type {
   JobContextRow, JobEventRow, JobRow, MemoryWriteInput, MemoryWriteResult, ModelProviderRow, NotificationOutboxRow, NotificationOutboxState,
   NotificationRow, OAuthStateRow, OwnedSearch, OwnedSearchFilters, PostmortemRecurrenceRow, PostmortemRow, ProjectMemoryRow, ProjectMemoryVersionRow,
   ProviderModelRow, PurgeEvent, PurgeUserRowsResult, ReleaseRow, ReleaseTrackingPatch, RepoBotModelRow, RepoInstanceRow, RepoProviderModelRow, RepoRow,
-  RepoRuleOverrideRow, ReviewTrendWindow, ScheduleOccurrenceRow, ScheduleRow, SecurityFindingRow, SessionRow, StrategyBundleRow, StrategyPointers,
+  RepoRuleOverrideRow, ReviewTrendWindow, ScheduleOccurrenceRow, ScheduleRow, SecurityFindingRow, SessionRow, Store, StrategyBundleRow, StrategyPointers,
   TaskRelationRow, TrialCandidate, UserRole, UserRow, UserStatus, WorkItemRow, WorkflowFailureRow, WorkflowFailureStatus
 } from './db.js'
 import type {
@@ -356,3 +356,11 @@ export interface AppStore
   extends SettingsStore, EventsStore, JobsStore, ReposStore, UsersStore, ApiTokensStore, SessionsStore, AuditStore,
     AlertsStore, GateSessionsStore, MetricsStore, ModelProvidersStore, WorkItemsStore, ActionsStore, SchedulesStore,
     FeedbackStore, SecurityFindingsStore, ReleasesStore, MemoriesStore, StrategiesStore, SystemStore {}
+
+// The composition is checked, not promised: `Store` must satisfy every group it
+// feeds, so a method that is renamed, moved or narrowed fails the build instead
+// of leaving a group that only looks right. Type-level on purpose — this module
+// carries no runtime statement.
+type _RequireTrue<T extends true> = T
+export type StoreSatisfiesAppStore = Store extends AppStore ? true : false
+type _StoreSatisfiesAppStore = _RequireTrue<StoreSatisfiesAppStore>

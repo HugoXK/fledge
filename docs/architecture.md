@@ -89,9 +89,18 @@ timeline, priority, relations, decision, plan approval, triage — stays visible
 Storage is referenced through a **per-unit seam**, not through the concrete
 `Store` class ([0032](decisions/0032-storage-seam-and-adapter-boundary.md)): a unit
 declares the interfaces it reads (`src/store.ts`), `Store` satisfies them
-structurally, and the first unit to take one is the queue dispatcher. The boundary
-is deliberately partial — `src/app.ts` and `src/views/` still type against
-`Store` — and that remainder is slice b, named in the ADR rather than implied. The
+structurally, and the first unit to take one is the queue dispatcher. `src/app.ts`
+declares the twenty groups its helpers read — 233 methods, signatures lifted from
+`Store`'s emitted declaration — composes them as `AppStore`, and each of the five
+helpers that used to name `Store` takes the one group it reads, so a fake that
+implements a single group drives it; `src/views/` still types against `Store`. The
+boundary stays partial where the services hold the concrete class: `buildApp`'s
+`BuildOptions` and `BuiltApp` remain on `Store`, because `Store` is nominal
+(`src/db.ts:2790-2791`) and five constructors take the concrete class
+(`src/auth/session.ts:27`, `src/users/approval.ts:19`, `src/flybot/instances.ts:144`,
+`src/jobs/service.ts:384`, `src/management/service.ts:88`), so retyping those two
+sites fails to compile at 120 places; the cutover waits until the services take
+interfaces instead of being forced with a cast. The
 seam moves types only: SQLite stays the single writer, no second implementation
 exists, and the cluster-wide job limit is not implemented by a startup migration.
 
