@@ -108,6 +108,41 @@ test('with the switch off the controls render disabled and say who can enable th
   })
 })
 
+test('with the switch off the card prints the columns the guard reads, never the empty policy rows', async () => {
+  await withApp(testConfig({ policyDocuments: 'off' }), async (built, store) => {
+    // The review's counterexample: a repository restricted to `src/*` with no
+    // `policies` row. The guard (`src/jobs/service.ts`: `paths: { allow: … }`)
+    // reads the repository columns, so the card's "in force" line must show them
+    // — printing the resolver's empty pair as an effective value told every
+    // member no restriction applied.
+    const user = makeUser(store, { login: 'policy-enforced-off', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_policy_enforced', userId: user.id, owner: 'acme', name: 'restricted', defaultBranch: 'main',
+      tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440,
+      allowPaths: 'src/*', denyPaths: 'deploy/*',
+    })
+    const { cookie } = sessionFor(built, user)
+
+    const page = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}`, headers: { cookie } })
+    assert.equal(page.statusCode, 200)
+    assert.match(page.body, /data-policy-enforced="allowPaths">src\/\*</, 'the enforced line must name what the guard reads')
+    assert.match(page.body, /data-policy-enforced="denyPaths">deploy\/\*</)
+    assert.doesNotMatch(page.body, /data-policy-resolved/, 'the switch is off, so the resolver pair is not an effective value')
+    assert.doesNotMatch(page.body, /生效值/, 'the old "effective values" claim is the defect this test pins')
+    assert.match(page.body, /#1392/, 'the card must say when the documents are read')
+
+    // The settings card holds the same two fields; it has to say it is the one in
+    // force, or the page carries two equally authoritative editors of one value.
+    assert.match(page.body, /允许修改路径（当前生效，任务守卫读取）/)
+    assert.match(page.body, /禁止修改路径（当前生效，任务守卫读取）/)
+    assert.match(page.body, /data-policy-enforced-line="settings"/)
+
+    const en = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}`, headers: { cookie, 'accept-language': 'en' } })
+    assert.match(en.body, /In force for the job guard right now/)
+    assert.match(en.body, /Allowed paths \(in force today; the job guard reads these\)/)
+  })
+})
+
 test('with the switch off both POSTs refuse and write no row', async () => {
   await withApp(testConfig({ policyDocuments: 'off' }), async (built, store) => {
     const { user, repo } = owner(store, 'policy-off-post')
@@ -192,5 +227,11 @@ test('saving a user default then a repository override yields exactly the pair t
     assert.match(page.body, /data-policy-resolved="denyPaths"/)
     assert.match(page.body, /user\/\*/)
     assert.match(page.body, /repo-secret\/\*/)
+    // Even switched on, the pair is a preview: no guard call site reads the rows
+    // until `#1392`, so the line carries the label and the enforced line keeps
+    // printing the repository columns.
+    assert.match(page.body, /data-policy-preview="1"/)
+    assert.match(page.body, /任务守卫尚未读取/)
+    assert.match(page.body, /data-policy-enforced="allowPaths">不限制</, 'the guard reads the repository column, which this repository leaves empty')
   })
 })

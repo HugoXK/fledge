@@ -2381,7 +2381,10 @@ test('every in-page anchor on the settings page has a matching target', () => {
 // #860: six chips for four jobs. The nav and the page's cards must stay one list
 // in the same order, so grouping the chips means the page grows four group cards
 // and the old six become sub-blocks inside them.
-test('the settings page groups its six old cards into four sections with four chips', () => {
+// #1393 added a fifth chip (`user-policy`), so the count in this title and in the
+// assertion below is five; the "six old cards" half is still what the grouping
+// moved, and the title says both.
+test('the settings page groups its six old cards into four sections plus the policy chip', () => {
   const config = testConfig()
   const store = new Store(':memory:')
   try {

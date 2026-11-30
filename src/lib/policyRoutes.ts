@@ -65,13 +65,13 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
     repo: async (request, reply) => {
       const { viewer, repo } = deps.ownedRepo(request, String((request.params as Record<string, string>).id), true, true)
       const t = translator(request.locale ?? 'zh')
-      if (!enabled) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-settings', 'error', switchOff(request)))
+      if (!enabled) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', switchOff(request)))
       const body = deps.form(request)
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
       deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths })
       deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'}`)
-      return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-settings', 'notice', t('仓库策略已保存。', 'Repository policy saved.')))
+      return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'notice', t('仓库策略已保存。', 'Repository policy saved.')))
     },
     // The user comes from the session, never from the form. A body that names
     // another user is refused rather than ignored, so a probe cannot look like
