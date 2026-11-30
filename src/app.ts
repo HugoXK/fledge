@@ -40,7 +40,7 @@ import { decisionWithAnswer, jobIdFromQuestionId, jobQuestionId, storedDecision 
 import { failureBreakdown } from './lib/failure.js'
 import { httpError } from './lib/httpError.js'
 import { jobSummary } from './lib/jobSummary.js'
-import { isTerminalStatus, replayDocument } from './lib/replay.js'
+import { REPLAY_EVENT_READ, isTerminalStatus, replayDocument } from './lib/replay.js'
 import { fetchFailureLog, logFailureReason } from './actions/workflowLog.js'
 import { openApiDocument } from './api/openapi.js'
 import { parseVerification } from './lib/verification.js'
@@ -4065,7 +4065,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== owned.repo.id) return reply.code(404).send({ error: 'JOB_NOT_FOUND' })
     if (!isTerminalStatus(job.status)) return reply.code(409).send({ error: 'JOB_NOT_FINISHED' })
-    return reply.type('application/json').send(replayDocument(job))
+    return reply.type('application/json').send(replayDocument(job, store.listJobEvents(job.id, REPLAY_EVENT_READ)))
   })
 
   // #540 slice 2: pausing goes through the same contract as cancelling. The

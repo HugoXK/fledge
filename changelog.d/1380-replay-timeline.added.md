@@ -1,0 +1,1 @@
+The replay document now carries the job's event timeline: the newest 200 events in ascending order, with a `truncated` token in `unknown` when older ones exist, credential-named `meta` keys published as `[redacted-key]`, and a `meta` blob that does not parse named `unparsable` instead of being served raw.

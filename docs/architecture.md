@@ -51,9 +51,15 @@ A finished job also has one read-only machine form, `GET
 the row, whose credential and lease columns do not leave the process — and
 `unknown` names every field that was absent (`null`), unreadable (`unparsable`)
 or dropped for naming a credential (`redacted-key`). Every string leaf is
-redacted and any address in it is masked. A job that has not reached its
-terminal decision answers `409 JOB_NOT_FINISHED`; the route is behind the same
-`ownedRepo` gate as the page, and it writes nothing.
+redacted and any address in it is masked. The newest 200 `job_events` rows travel
+as `events` in ascending id order; the read asks the store for 201 rows, so a
+201st row is the proof that older events exist, and that proof is the closed
+token `{field:"events",reason:"truncated"}` — older events are not included. A
+`meta` key that names a credential keeps its name and publishes
+`[redacted-key]` as its value, and a `meta` blob that does not parse is named
+`unparsable` rather than published raw. A job that has not reached its terminal
+decision answers `409 JOB_NOT_FINISHED`; the route is behind the same `ownedRepo`
+gate as the page, and it writes nothing.
 
 The job page leads with one primary action (#865). The header picks it by what a
 reader must do first: *Acknowledge rule change* when a verification records an
