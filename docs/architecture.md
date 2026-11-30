@@ -1773,10 +1773,11 @@ its mind. Every completed test-named check run is written to the `test_runs`
 ledger (one row per job, head sha and name — re-checking a job at the same tip
 adds nothing, while the push that re-verifies it at a new tip adds a run — with
 the newest twelve runs kept per repository and name). A ledger written before the
-head sha joined that key is not recognised by `PRAGMA user_version`, which reads
-48 on both shapes: on open, a `test_runs` table without a `head_sha` column is
-dropped and recreated from the statement that also creates it on a fresh database,
-because the ledger is derived data that the next run repopulates. `quarantineTests`
+head sha joined that key is not recognised by `PRAGMA user_version`, which reports
+the same `SCHEMA_VERSION` (`src/db.ts`) on both shapes: on open, a `test_runs` table
+without a `head_sha` column is dropped and recreated from the statement that also
+creates it on a fresh database, because the ledger is derived data that the next
+run repopulates. `quarantineTests`
 in `src/lib/verification.ts` counts the flips:
 a test that alternated at least twice inside at least three recorded runs is
 quarantined. A single failure, or a first failure that has not alternated, is not
