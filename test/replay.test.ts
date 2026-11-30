@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { buildApp } from '../src/app.js'
+import { REPLAY_TOP_LEVEL_KEYS } from '../src/lib/replay.js'
 import { Store } from '../src/db.js'
 import type { JobRow, RepoRow, UserRow } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
@@ -71,13 +72,13 @@ function get(f: Fixture, jobId = f.job.id) {
   return f.built.app.inject({ method: 'GET', url: `/repos/${f.repo.id}/jobs/${jobId}/replay.json`, headers: { cookie: f.cookie } })
 }
 
-test('the replay document is exactly three keys and the job keys are the allowlist', async () => {
+test('the replay document is exactly its declared top-level keys, and the job keys are the allowlist', async () => {
   const f = await fixture()
   const response = await get(f)
   assert.equal(response.statusCode, 200, response.body)
   assert.match(String(response.headers['content-type']), /application\/json/)
   const body = response.json() as { schema: string; job: Record<string, unknown>; unknown: unknown[] }
-  assert.deepEqual(Object.keys(body).sort(), ['job', 'schema', 'unknown'])
+  assert.deepEqual(Object.keys(body).sort(), [...REPLAY_TOP_LEVEL_KEYS].sort(), 'the envelope is the declared key list, not a second list that can drift')
   assert.equal(body.schema, 'fledge.replay/v1')
   const keys = Object.keys(body.job)
   for (const key of keys) assert.ok(ALLOWED.includes(key), `job.${key} is not on the allowlist`)
@@ -147,6 +148,91 @@ test('every unknown reason belongs to the closed set', async () => {
   const body = response.json() as { unknown: Array<{ field: string; reason: string }> }
   assert.ok(body.unknown.length > 0)
   for (const entry of body.unknown) assert.ok(REASONS.has(entry.reason), `${entry.reason} is not in the closed set`)
+})
+
+
+function seedEvents(store: Store, jobId: string, count: number, meta?: (index: number) => string | null): void {
+  for (let index = 1; index <= count; index += 1) {
+    store.recordJobEvent({
+      jobId,
+      kind: `event-${String(index)}`,
+      at: `2026-11-29T00:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}.000Z`,
+      meta: meta === undefined ? null : meta(index),
+    })
+  }
+}
+
+test('250 events return the newest 200 in ascending order and name the truncation with the closed token', async () => {
+  const f = await fixture()
+  seedEvents(f.store, f.job.id, 250)
+  const response = await get(f)
+  const body = response.json() as { events: Array<{ id: number; kind: string }>; unknown: Array<{ field: string; reason: string }> }
+  assert.equal(body.events.length, 200, 'at most the newest 200, never 201')
+  assert.equal(body.events.at(-1)?.kind, 'event-250', 'the newest row is the last one after the reverse')
+  for (let index = 1; index < body.events.length; index += 1) {
+    assert.ok((body.events[index]?.id ?? 0) > (body.events[index - 1]?.id ?? 0), 'ids ascend')
+  }
+  assert.deepEqual(body.unknown.find((entry) => entry.field === 'events'), { field: 'events', reason: 'truncated' })
+})
+
+test('150 events return 150 and no truncation token, which is what proves the 201-read', async () => {
+  const f = await fixture()
+  seedEvents(f.store, f.job.id, 150)
+  const response = await get(f)
+  const body = response.json() as { events: unknown[]; unknown: Array<{ field: string; reason: string }> }
+  assert.equal(body.events.length, 150)
+  assert.equal(body.unknown.some((entry) => entry.field === 'events'), false, 'a job under the bound is not called truncated')
+})
+
+
+test('exactly 200 events publish the whole timeline and no truncation token', async () => {
+  const f = await fixture()
+  seedEvents(f.store, f.job.id, 200)
+  const response = await get(f)
+  const body = response.json() as { events: Array<{ id: number; kind: string }>; unknown: Array<{ field: string; reason: string }> }
+  assert.equal(body.events.length, 200, 'the bound is inclusive')
+  assert.equal(body.events[199]?.kind, 'event-200', 'the newest row is published, not dropped')
+  assert.equal(body.unknown.some((entry) => entry.field === 'events'), false, '200 rows are not a truncation')
+})
+
+test('exactly 201 events publish 200 and name the truncation', async () => {
+  const f = await fixture()
+  seedEvents(f.store, f.job.id, 201)
+  const response = await get(f)
+  const body = response.json() as { events: Array<{ id: number }>; unknown: Array<{ field: string; reason: string }> }
+  assert.equal(body.events.length, 200, 'the 201st row is the presence proof, not a published row')
+  assert.deepEqual(body.unknown.find((entry) => entry.field === 'events'), { field: 'events', reason: 'truncated' })
+})
+
+test('a credential-named meta key is redacted by key, and a secret in a value is gone', async () => {
+  const f = await fixture()
+  const token = `ghp_${'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4'}`
+  seedEvents(f.store, f.job.id, 1, () => JSON.stringify({
+    comment: 'looked at it',
+    client_secret: 'shhh',
+    authorization: 'Bearer abcdefghijklmnop',
+    note: token,
+    email: EMAIL,
+  }))
+  const response = await get(f)
+  const body = response.json() as { events: Array<{ meta: Record<string, unknown> }> }
+  const meta = body.events[0]?.meta ?? {}
+  assert.equal(meta.client_secret, '[redacted-key]', 'the key is preserved and the value replaced')
+  assert.equal(meta.authorization, '[redacted-key]')
+  assert.equal(response.body.includes('shhh'), false)
+  assert.equal(response.body.includes(token), false)
+  assert.equal(response.body.includes(EMAIL), false)
+  assert.equal(meta.email, 'a***@example.com')
+})
+
+test('a meta that does not parse is named in unknown and not published raw', async () => {
+  const f = await fixture()
+  seedEvents(f.store, f.job.id, 1, () => '{not json')
+  const response = await get(f)
+  const body = response.json() as { events: Array<{ id: number; meta?: unknown }>; unknown: Array<{ field: string; reason: string }> }
+  const id = body.events[0]?.id ?? 0
+  assert.equal('meta' in (body.events[0] ?? {}), false, 'no raw blob is published')
+  assert.deepEqual(body.unknown.find((entry) => entry.field === `events.${String(id)}.meta`), { field: `events.${String(id)}.meta`, reason: 'unparsable' })
 })
 
 test('a job that has not finished answers 409 and writes nothing', async () => {

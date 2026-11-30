@@ -1,4 +1,4 @@
-import type { JobRow, JobStatus } from '../db.js'
+import type { JobEventRow, JobRow, JobStatus } from '../db.js'
 import { maskEmail, redact } from './redact.js'
 
 // #1379: one read-only replay document per finished job. The response is an
@@ -9,6 +9,9 @@ import { maskEmail, redact } from './redact.js'
 // never silently dropped and never passed through raw.
 
 export const REPLAY_SCHEMA = 'fledge.replay/v1'
+
+/** The document's top-level keys, in the order a reader should expect them. */
+export const REPLAY_TOP_LEVEL_KEYS = ['schema', 'job', 'unknown', 'events'] as const
 
 /** The statuses that mean a job has reached its terminal decision. */
 export const TERMINAL_STATUSES: readonly JobStatus[] = ['succeeded', 'failed', 'cancelled', 'superseded', 'quota_exhausted']
@@ -25,10 +28,18 @@ export interface ReplayUnknown {
   reason: ReplayUnknownReason
 }
 
+export interface ReplayEvent {
+  id: number
+  kind: string
+  at: string
+  meta?: unknown
+}
+
 export interface ReplayDocument {
   schema: typeof REPLAY_SCHEMA
   job: Record<string, unknown>
   unknown: ReplayUnknown[]
+  events: ReplayEvent[]
 }
 
 /** The 16-name allowlist the card spells out, split by how each value is read. */
@@ -37,6 +48,18 @@ const SCALAR_FIELDS = [
   'id', 'status', 'summary', 'error', 'error_code', 'base_sha',
   'provider_label', 'provider_model', 'retry_attempt', 'retry_of',
 ] as const
+
+// #1380: how many of the newest events a document carries, and why the read asks
+// for one more than that: `listJobEvents` is `ORDER BY id DESC LIMIT ?` and cannot
+// report whether it stopped at the limit, so the extra row is the presence proof.
+export const REPLAY_EVENT_LIMIT = 200
+export const REPLAY_EVENT_READ = REPLAY_EVENT_LIMIT + 1
+
+// A `meta` key that names a credential keeps its name and loses its value: a
+// reader can tell the field existed and held a secret, which a silently dropped
+// key cannot say. This is wider than `SECRET_KEY` on purpose — `meta` is where a
+// pasted token, cookie or authorization header is most likely to land.
+const META_CREDENTIAL_KEY = /token|secret|key|password|cookie|authorization/i
 
 // A key inside a published JSON blob that names a credential or a lease is not a
 // string leaf to redact — it is a field that should not be in the document at
@@ -80,11 +103,39 @@ function scrub(value: unknown, path: string, unknown: ReplayUnknown[]): unknown 
   return value
 }
 
+function scrubMeta(value: unknown): unknown {
+  if (typeof value === 'string') return maskAddresses(redact(value))
+  if (Array.isArray(value)) return value.map((item) => scrubMeta(item))
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = META_CREDENTIAL_KEY.test(key) ? '[redacted-key]' : scrubMeta(inner)
+    }
+    return out
+  }
+  return value
+}
+
+/** One event row as it is published; a `meta` blob that does not parse is named. */
+function replayEvent(event: JobEventRow, unknown: ReplayUnknown[]): ReplayEvent {
+  const entry: ReplayEvent = { id: event.id, kind: event.kind, at: event.at }
+  if (event.meta === null) {
+    entry.meta = null
+    return entry
+  }
+  try {
+    entry.meta = scrubMeta(JSON.parse(event.meta))
+  } catch {
+    unknown.push({ field: `events.${String(event.id)}.meta`, reason: 'unparsable' })
+  }
+  return entry
+}
+
 /**
  * Build the replay document for one finished job. The caller decides whether the
  * job is finished; this function only assembles what may be published.
  */
-export function replayDocument(job: JobRow): ReplayDocument {
+export function replayDocument(job: JobRow, events: JobEventRow[] = []): ReplayDocument {
   const unknown: ReplayUnknown[] = []
   const out: Record<string, unknown> = {}
   const row = job as unknown as Record<string, unknown>
@@ -116,5 +167,11 @@ export function replayDocument(job: JobRow): ReplayDocument {
     }
     out[field] = scrub(parsed, `job.${field}`, unknown)
   }
-  return { schema: REPLAY_SCHEMA, job: out, unknown }
+  // `events` arrives newest-first from the store. The extra read proves whether a
+  // 201st row exists; the published slice is the newest `REPLAY_EVENT_LIMIT` in
+  // ascending id order, and the truncation is a closed token rather than prose.
+  const published = events.slice(0, REPLAY_EVENT_LIMIT).reverse()
+  const timeline = published.map((event) => replayEvent(event, unknown))
+  if (events.length > REPLAY_EVENT_LIMIT) unknown.push({ field: 'events', reason: 'truncated' })
+  return { schema: REPLAY_SCHEMA, job: out, unknown, events: timeline }
 }
