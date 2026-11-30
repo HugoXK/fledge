@@ -219,7 +219,12 @@ function redOfContext(completed, context) {
 // makes this loop terminate. A red in a context with no repairable run behind it is
 // reported, never passed silently: the tip is still blocked, and the caller must
 // know that.
-export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, verdictAt }) {
+// #1425: `verdictRequired` is what separates the two sources of a missing
+// `verdictAt`: `false` means this tier has no verdict at all (T0/T1 need no
+// PASS), so there is nothing to compare a red against and no timestamp the
+// caller could have supplied. It defaults to `true`, so every existing caller —
+// and every test that passes only `verdictAt` — keeps the fail-closed answer.
+export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, verdictAt, verdictRequired = true }) {
   const completed = standingChecks(checkRuns).filter((check) => check.status === 'completed')
   const reds = redOfContext(completed, REQUIRED_CONTEXT)
 
@@ -298,6 +303,13 @@ export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, v
   const red = newestCompletedAt(redOfSuite(reds, blocking?.check_suite_id).length > 0 ? redOfSuite(reds, blocking?.check_suite_id) : reds)
   const redMs = Date.parse(String(red?.completed_at ?? ''))
   if (!Number.isFinite(verdictMs) || !Number.isFinite(redMs)) {
+    // #1425: a tier that needs no PASS has no standing verdict, so a missing
+    // timestamp here is not a caller mistake — it is the state of the tip. The
+    // red still cannot be repainted (there is nothing to order it against), but
+    // the reason has to name that, not ask for a timestamp nobody can supply.
+    if (verdictRequired === false && Number.isFinite(redMs)) {
+      return { action: 'blocked', ids: [], reason: `run ${blocking.id} at attempt ${blocking.run_attempt} is above attempt ${MAX_REPAIR_ATTEMPT} and this tier needs no verdict, so there is no standing decision to compare its red (${String(red.completed_at)}) against; a new commit is needed` }
+    }
     // Fail closed: comparing against `undefined` would repaint on a belief.
     const missing = Number.isFinite(verdictMs) ? 'the standing red has no completed_at' : 'no verdict timestamp was supplied'
     return { action: 'blocked', ids: [], reason: `cannot compare the standing red to the newest verdict (${missing}); not repainting run ${blocking.id}` }
