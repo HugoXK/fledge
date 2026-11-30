@@ -168,6 +168,30 @@ test('a declaration member is not measured, while a value and executable keyword
   assert.equal(isMeasuredLine('  import { readFileSync } from "node:fs"'), false, 'a static import still does not measure')
 })
 
+// #1420: a call signature is a declaration too, and the `name: Type` member rule
+// above cannot see it — the name is followed by `(`, not `:`. Every method
+// declared inside an interface therefore joined the changed-lines denominator,
+// and `#1418` read 6/256 for a diff whose added lines are almost all
+// declarations. Exempt by member shape, never by "the line sits in a block", and
+// keep a line that carries a body measured: a method head with `{` on it runs
+// when the method is called.
+test('an interface method signature is a declaration, not an executable line', () => {
+  assert.equal(isMeasuredLine('  findModelProvider(id: string): Promise<Row>'), false, 'a call signature declares')
+  assert.equal(isMeasuredLine('  update(id: string): void'), false, 'a void call signature declares')
+  assert.equal(isMeasuredLine('  save(): void;'), false, 'a parameter list may be empty')
+  assert.equal(isMeasuredLine('  read?(): Promise<Row>'), false, 'an optional call signature declares')
+  assert.equal(isMeasuredLine('  map<T>(value: T): T'), false, 'generic parameters are part of the signature')
+  assert.equal(
+    isMeasuredLine('  on(cb: (row: Row) => void): void'),
+    false,
+    'a function-typed parameter does not make the line executable',
+  )
+  assert.equal(isMeasuredLine('  update(id: string): void {'), true, 'a body on the line is executable')
+  assert.equal(isMeasuredLine('  update(id: string): void {}'), true, 'an empty body is still a body')
+  assert.equal(isMeasuredLine('  m(a: string): number = 0'), true, 'a value after the return type is code')
+  assert.equal(isMeasuredLine('  handler: (x: number) => void'), false, 'a function-typed value member is unchanged')
+})
+
 // The false negative end to end: a diff of code the report lists as uncovered
 // must never become the `skip` path, because `skip` exits 0 on a red report.
 test('a diff of a one-line namespace body and a dynamic import is measured, not skipped', () => {
@@ -269,6 +293,40 @@ diff --git a/src/lib/generated/api.ts b/src/lib/generated/api.ts
   const verdict = evaluateChangedLines({ diff, report: REPORT, floor: 80 })
   assert.equal(verdict.ok, true)
   assert.equal(verdict.code, 'NO_SOURCE_LINES')
+})
+
+// The end-to-end half of #1420, in the shape `#1418` actually hit: a diff that
+// adds only interface method signatures, and a report that lists every one of
+// them as uncovered. No test can execute a declaration, so the diff must reach
+// the skip path; before the fix it measured 0/3 and failed the floor, which is
+// the 2.3% figure that made a declaration-only change unmergeable.
+test('a diff of interface method signatures is skipped, not measured', () => {
+  const diff = `diff --git a/src/lib/provider.ts b/src/lib/provider.ts
+--- a/src/lib/provider.ts
++++ b/src/lib/provider.ts
+@@ -1,0 +2,4 @@
++  findModelProvider(id: string): Promise<Row>
++  update(id: string): void
++  save(): void;
++  on(cb: (row: Row) => void): void
+`
+  const report = `# start of coverage report
+# ------------------------------------------------------
+# file               | line % | branch % | funcs % | uncovered lines
+# ------------------------------------------------------
+# src                |        |          |         |
+#  lib               |        |          |         |
+#   provider.ts      |   0.00 |     0.00 |    0.00 | 2-5
+# ------------------------------------------------------
+# all files          |  90.59 |    77.11 |   91.63 |
+# ------------------------------------------------------
+# end of coverage report
+`
+  const verdict = evaluateChangedLines({ diff, report, floor: 80 })
+  assert.equal(verdict.code, 'NO_SOURCE_LINES', 'a declaration-only diff must reach the skip, not the floor')
+  assert.equal(verdict.measured, 0)
+  assert.deepEqual(verdict.violations, [])
+  assert.deepEqual(verdict.missing, [])
 })
 
 test('the waiver is an explicit line in the pull request body, not any mention of it', () => {

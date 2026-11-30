@@ -42,6 +42,16 @@ enclosing block are not read.
    call, any other operator, or a lowercase identifier stays measured: those are
    values far more often than types, and the pair (`instancesUsed: boolean`
    unmeasured, `key: 'instance',` measured) is the boundary the review checks.
+   A **call signature** member is a declaration by the same line-level test:
+   `name(args): Type`, with optional `readonly`, optional `<T>` and optional `?`
+   on the name, and no body on the line, is exempt
+   ([`#1420`](https://github.com/HugoXK/fledge/issues/1420)). The head is
+   matched by shape, not by the block it sits in, so it holds inside an
+   `interface`, an object type literal or a class declaration alike. A head that
+   carries a body (`update(id: string): void {`) or continues on the next line
+   (`claimNextQueued(`) stays measured: those run when the method is called, and
+   the multi-line head is [`#1411`](https://github.com/HugoXK/fledge/issues/1411)'s
+   case, not this rule's.
 2. **A one-line `namespace` body is measured when the line retains statements
    after `{`.** A namespace header alone and an empty body declare only.
 3. **Static imports stay unmeasured; `import(` and `import.meta` are measured.**
@@ -76,7 +86,10 @@ enclosing block are not read.
   Security's probe on this tip returns `NO_SOURCE_LINES, ok:true` for exactly that
   line. This union case is the same family as `node: SomeComponent`: rarer than
   the two errors this closes, and the block-resolving alternative above would
-  remove it.
+  remove it. Two declaration shapes stay measured for the same reason — the rule
+  sees the line, not the block: a construct signature (`new (x: string): Foo`)
+  and a `get`/`set` accessor member (`get value(): string`). `#1420`'s card names
+  the named call signature, so those are named here and not widened silently.
 - The skip itself is unchanged: `measured === 0` still exits 0 at
   `scripts/lib/coverage-diff.mjs:329-330`. This record narrows which shapes can
   reach that skip; it does not remove the skip, and the separate card for a
