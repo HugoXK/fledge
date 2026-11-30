@@ -3415,3 +3415,93 @@ test('the daily sparkline ends on the day the store returns first', () => {
     store.close()
   }
 })
+
+// #1381: the job page links to the replay export that #1379 serves. The link is
+// an anchor with no boolean behind it: the page route and the export route take
+// the same `ownedRepo` gate, so a stranger gets the page's own 404 rather than a
+// page with a missing link.
+test('the job page links to the replay export at its relative route', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const owner = makeUser(store, { status: 'approved', login: 'replay-link-owner' })
+    const repo = store.createRepo({
+      id: 'repo_replay_link',
+      userId: owner.id,
+      owner: 'acme',
+      name: 'replay-link',
+      defaultBranch: 'main',
+      tokenEnc: 'x',
+      permission: 'admin',
+      repoRole: 'maintainer',
+      goal: '',
+      autoIterate: false,
+      intervalMinutes: 60,
+    })
+    const job = makeTerminalJob(store, {
+      id: 'job_replay_link',
+      repoId: repo.id,
+      userId: owner.id,
+      trigger: 'manual',
+      goal: 'export me',
+      callbackHash: 'h',
+      platformTokenHash: 'p',
+      createdAt: '2026-11-29T01:00:00.000Z',
+    })
+    const session = sessionFor(built, owner)
+
+    const page = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}/jobs/${job.id}`, headers: { cookie: session.cookie } })
+    assert.equal(page.statusCode, 200)
+    const expected = `/repos/${repo.id}/jobs/${job.id}/replay.json`
+    assert.ok(page.body.includes(`href="${expected}"`), 'the page must link the export at its relative route')
+    assert.equal(page.body.includes(`href="http://`), false, 'the link is relative: no origin in a template')
+
+    // The href is not decorative: the route it names answers at this job.
+    const exported = await built.app.inject({ method: 'GET', url: expected, headers: { cookie: session.cookie } })
+    assert.equal(exported.statusCode, 200)
+    assert.match(String(exported.headers['content-type']), /application\/json/)
+  } finally {
+    await built.close()
+  }
+})
+
+test('a viewer outside the repository gets the page 404, never a page without the link', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const owner = makeUser(store, { status: 'approved', login: 'replay-link-a' })
+    const stranger = makeUser(store, { status: 'approved', login: 'replay-link-b' })
+    const repo = store.createRepo({
+      id: 'repo_replay_private',
+      userId: owner.id,
+      owner: 'acme',
+      name: 'replay-private',
+      defaultBranch: 'main',
+      tokenEnc: 'x',
+      permission: 'admin',
+      repoRole: 'maintainer',
+      goal: '',
+      autoIterate: false,
+      intervalMinutes: 60,
+    })
+    const job = makeTerminalJob(store, {
+      id: 'job_replay_private',
+      repoId: repo.id,
+      userId: owner.id,
+      trigger: 'manual',
+      goal: 'private',
+      callbackHash: 'h',
+      platformTokenHash: 'p',
+      createdAt: '2026-11-29T01:00:00.000Z',
+    })
+    const session = sessionFor(built, stranger)
+
+    const page = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}/jobs/${job.id}`, headers: { cookie: session.cookie } })
+    assert.equal(page.statusCode, 404)
+    assert.equal(page.body.includes('replay.json'), false, 'a refused page must not leak the export path')
+  } finally {
+    await built.close()
+  }
+})
