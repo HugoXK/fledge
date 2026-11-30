@@ -8,10 +8,14 @@ import type { QueueStore } from '../store.js'
  * queue is empty. The caller still dispatches one job at a time, so the cap is
  * measured against what is actually running rather than against a batch.
  */
-export function claimNextQueued(
-  store: QueueStore,
-  options: { worker: string; leaseMs: number; maxActive: number },
-): JobRow | undefined {
-  if (store.countRunningJobs() >= options.maxActive) return undefined
-  return store.claimQueuedJob(options.worker, options.leaseMs)
+const seam = {
+  claimNextQueued(
+    store: QueueStore,
+    options: { worker: string; leaseMs: number; maxActive: number },
+  ): JobRow | undefined {
+    if (store.countRunningJobs() >= options.maxActive) return undefined
+    return store.claimQueuedJob(options.worker, options.leaseMs)
+  },
 }
+
+export const { claimNextQueued } = seam
