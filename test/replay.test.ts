@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { buildApp } from '../src/app.js'
+import { REPLAY_TOP_LEVEL_KEYS } from '../src/lib/replay.js'
 import { Store } from '../src/db.js'
 import type { JobRow, RepoRow, UserRow } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
@@ -71,13 +72,13 @@ function get(f: Fixture, jobId = f.job.id) {
   return f.built.app.inject({ method: 'GET', url: `/repos/${f.repo.id}/jobs/${jobId}/replay.json`, headers: { cookie: f.cookie } })
 }
 
-test('the replay document is exactly three keys and the job keys are the allowlist', async () => {
+test('the replay document is exactly its declared top-level keys, and the job keys are the allowlist', async () => {
   const f = await fixture()
   const response = await get(f)
   assert.equal(response.statusCode, 200, response.body)
   assert.match(String(response.headers['content-type']), /application\/json/)
   const body = response.json() as { schema: string; job: Record<string, unknown>; unknown: unknown[] }
-  assert.deepEqual(Object.keys(body).sort(), ['events', 'job', 'schema', 'unknown'])
+  assert.deepEqual(Object.keys(body).sort(), [...REPLAY_TOP_LEVEL_KEYS].sort(), 'the envelope is the declared key list, not a second list that can drift')
   assert.equal(body.schema, 'fledge.replay/v1')
   const keys = Object.keys(body.job)
   for (const key of keys) assert.ok(ALLOWED.includes(key), `job.${key} is not on the allowlist`)
@@ -181,6 +182,26 @@ test('150 events return 150 and no truncation token, which is what proves the 20
   const body = response.json() as { events: unknown[]; unknown: Array<{ field: string; reason: string }> }
   assert.equal(body.events.length, 150)
   assert.equal(body.unknown.some((entry) => entry.field === 'events'), false, 'a job under the bound is not called truncated')
+})
+
+
+test('exactly 200 events publish the whole timeline and no truncation token', async () => {
+  const f = await fixture()
+  seedEvents(f.store, f.job.id, 200)
+  const response = await get(f)
+  const body = response.json() as { events: Array<{ id: number; kind: string }>; unknown: Array<{ field: string; reason: string }> }
+  assert.equal(body.events.length, 200, 'the bound is inclusive')
+  assert.equal(body.events[199]?.kind, 'event-200', 'the newest row is published, not dropped')
+  assert.equal(body.unknown.some((entry) => entry.field === 'events'), false, '200 rows are not a truncation')
+})
+
+test('exactly 201 events publish 200 and name the truncation', async () => {
+  const f = await fixture()
+  seedEvents(f.store, f.job.id, 201)
+  const response = await get(f)
+  const body = response.json() as { events: Array<{ id: number }>; unknown: Array<{ field: string; reason: string }> }
+  assert.equal(body.events.length, 200, 'the 201st row is the presence proof, not a published row')
+  assert.deepEqual(body.unknown.find((entry) => entry.field === 'events'), { field: 'events', reason: 'truncated' })
 })
 
 test('a credential-named meta key is redacted by key, and a secret in a value is gone', async () => {

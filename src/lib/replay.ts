@@ -10,6 +10,9 @@ import { maskEmail, redact } from './redact.js'
 
 export const REPLAY_SCHEMA = 'fledge.replay/v1'
 
+/** The document's top-level keys, in the order a reader should expect them. */
+export const REPLAY_TOP_LEVEL_KEYS = ['schema', 'job', 'unknown', 'events'] as const
+
 /** The statuses that mean a job has reached its terminal decision. */
 export const TERMINAL_STATUSES: readonly JobStatus[] = ['succeeded', 'failed', 'cancelled', 'superseded', 'quota_exhausted']
 
