@@ -32,7 +32,7 @@ import { readBackupReadings } from '../lib/backupMetrics.js'
 import { checkStage, parseStageMode } from '../lib/stages.js'
 import { checkPathGuard, splitPathPatterns, type PathGuardResult } from '../lib/pathGuard.js'
 // #1392: the guard resolves the policy document instead of reading the row.
-import { effectivePolicyHash, guardPolicy, resolvePolicy, type PolicyFieldValues } from '../lib/policy.js'
+import { effectivePolicyHash, guardPolicy, repositoryPolicy, resolvePolicy, type PolicyFieldValues } from '../lib/policy.js'
 import { levelFromRank, priorityRank, validatePriorityClaim, type PriorityLevel } from '../lib/priority.js'
 import { validateRelationClaim, type RelationKind } from '../lib/relations.js'
 import { DEFAULT_DECISION, isDecisionKind, repairDecision, validateDecision, type DecisionKind } from '../lib/taskDecision.js'
@@ -2188,14 +2188,27 @@ export class Jobs {
     return repo.target_branch !== '' ? repo.target_branch : (repo.upstream_default_branch || repo.default_branch)
   }
 
-  // #1392: the pair the guard reads for this repository. With the switch off the
-  // resolver returns the repository columns unchanged, so this is the same pair
-  // the row gave the guard before; with it on, an empty column inherits the user
-  // default instead of silently meaning "no restriction".
+  // #1392: the repository half of the resolver, decided by the one function the
+  // repository page also calls, so the pair the guard enforces and the pair the
+  // page prints cannot disagree (#1428, Security). The document the settings
+  // card saves is authoritative when it exists; a repository that never saved
+  // one falls back to the operator columns, which are what the guard has always
+  // read. With the switch off the columns come back unchanged.
+  private policyRepository(repo: RepoRow): PolicyFieldValues {
+    return repositoryPolicy(this.config.policyDocuments, this.store.getPolicy(repo.user_id, repo.id), {
+      allowPaths: repo.allow_paths,
+      denyPaths: repo.deny_paths,
+    })
+  }
+
+  // #1392: the pair the guard reads. With the switch off this is the same pair
+  // the row gave the guard before; with it on, a field the repository document
+  // leaves empty inherits the user document instead of silently meaning "no
+  // restriction".
   private resolvedPolicy(repo: RepoRow): PolicyFieldValues {
     return resolvePolicy({
       mode: this.config.policyDocuments,
-      repository: { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths },
+      repository: this.policyRepository(repo),
       user: this.store.getPolicy(repo.user_id, null) ?? { allowPaths: null, denyPaths: null },
       defaults: { allowPaths: null, denyPaths: null },
     })
@@ -2218,33 +2231,43 @@ export class Jobs {
     job: JobRow,
     repo: RepoRow,
     reportedFiles: number,
-  ): Promise<PathGuardResult> {
+  ): Promise<{ guard: PathGuardResult; policyHash: string | null }> {
     const policy = guardPolicy({
       mode: this.config.policyDocuments,
       plan: { allowPaths: job.plan_allow_paths, denyPaths: job.plan_deny_paths },
-      repository: { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths },
+      repository: this.policyRepository(repo),
       user: this.store.getPolicy(repo.user_id, null) ?? { allowPaths: null, denyPaths: null },
       defaults: { allowPaths: null, denyPaths: null },
     })
     const allow = policy.allowPaths
     const deny = policy.denyPaths
+    // #1392: the digest of the pair actually enforced, computed here beside the
+    // pair and not at enqueue: an approved plan can narrow either field, so the
+    // enqueue digest can name a different document than the guard ran under.
+    // The job row keeps the enqueue value; a refusal's evidence carries this one.
+    const policyHash = this.config.policyDocuments === 'on'
+      ? effectivePolicyHash({ allow: splitPathPatterns(allow), deny: splitPathPatterns(deny) })
+      : null
     if (splitPathPatterns(allow).length === 0 && splitPathPatterns(deny).length === 0) {
-      return { ok: true, checkedAt: nowIso(), allow: [], deny: [], files: [], violations: [], checkedFiles: 0, reportedFiles, truncated: false }
+      return { guard: { ok: true, checkedAt: nowIso(), allow: [], deny: [], files: [], violations: [], checkedFiles: 0, reportedFiles, truncated: false }, policyHash }
     }
     const listed = await client.listPullRequestFiles(owner, name, number, reportedFiles)
     // `listed.complete` is the client's own answer about the walk: with no
     // reported count its `files.length` equals what it fetched, so passing only
     // the count would turn an unfinished list into a clean one.
-    return checkPathGuard(listed.files.map((file) => file.filename), allow, deny, undefined, reportedFiles > 0 ? reportedFiles : listed.files.length, listed.complete)
+    const guard = checkPathGuard(listed.files.map((file) => file.filename), allow, deny, undefined, reportedFiles > 0 ? reportedFiles : listed.files.length, listed.complete)
+    return { guard, policyHash }
   }
 
   // #1392: a refusal names the policy it was decided under. The digest is already
   // on the job row; the record is the same value copied into `evidence_json`, so
   // "why was this path refused" is answered from one row. With the switch off the
-  // job has no digest, and the record is left exactly as it was.
-  private recordPolicyRefusal(job: JobRow): void {
-    if (job.policy_hash === null) return
-    const next = withPolicyHash(job.evidence_json, job.policy_hash)
+  // job ran with no digest, and the record is left exactly as it was. The digest
+  // passed in is the guard-time one, not the row's enqueue value: a plan that
+  // narrowed a field makes the two different documents (#1392, #1428).
+  private recordPolicyRefusal(job: JobRow, policyHash: string | null): void {
+    if (policyHash === null) return
+    const next = withPolicyHash(job.evidence_json, policyHash)
     if (next === null || next === job.evidence_json) return
     this.store.updateJob(job.id, { evidence_json: next })
   }
@@ -2454,7 +2477,7 @@ export class Jobs {
         testEvidence,
         reasons,
       }
-      const guard = await this.pathGuardFor(client, owner, name, number, job, repo, pr.changedFiles)
+      const { guard, policyHash } = await this.pathGuardFor(client, owner, name, number, job, repo, pr.changedFiles)
       // #378: the snapshot keeps the bounded selection, not the changed-file list
       // `path_guard_json` already stores; repeating it doubled the size of
       // `verification_json` for a list the page never reads.
@@ -2485,7 +2508,7 @@ export class Jobs {
       }
       this.store.updateJob(job.id, { verification_json: JSON.stringify(verification), path_guard_json: JSON.stringify(guard) })
       if (!guard.ok) {
-        this.recordPolicyRefusal(job)
+        this.recordPolicyRefusal(job, policyHash)
         incCounter('fledge_path_guard_blocked_total', {}, 1, 'Pull requests blocked by path guard')
         const detail = Jobs.pathGuardDetail(guard)
         this.store.audit(job.user_id, 'job.path_guard_violation', `${job.id}: ${detail}`)
@@ -2870,7 +2893,7 @@ export class Jobs {
         return { ok: false, message: 'PR 已合并。', alreadyMerged: true }
       }
       if (pr.state !== 'open' || pr.draft) return { ok: false, message: 'PR 不是 open 状态。' }
-      const guard = await this.pathGuardFor(client, owner, name, number, job, repo, pr.changedFiles)
+      const { guard, policyHash } = await this.pathGuardFor(client, owner, name, number, job, repo, pr.changedFiles)
       this.store.updateJob(job.id, { path_guard_json: JSON.stringify(guard) })
       const changedRules = await this.ruleChangePaths(job, client, owner, name, number, pr.changedFiles, guard.files)
       if (changedRules.length > 0 && this.store.getSetting(`rule_change_ack:${job.id}:${pr.headSha}`) === undefined) {
@@ -2879,7 +2902,7 @@ export class Jobs {
         return { ok: false, message: 'PR 修改了 Fledge 规则或技能，需要 maintainer 先确认。' }
       }
       if (!guard.ok) {
-        this.recordPolicyRefusal(job)
+        this.recordPolicyRefusal(job, policyHash)
         incCounter('fledge_path_guard_blocked_total', {}, 1, 'Pull requests blocked by path guard')
         const detail = Jobs.pathGuardDetail(guard)
         this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: path guard ${detail}`)

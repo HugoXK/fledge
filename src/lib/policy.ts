@@ -29,6 +29,25 @@ export interface ResolvePolicyInput {
   defaults: PolicyFieldValues
 }
 
+/**
+ * #1392: the repository half of the resolver, decided in one place because the
+ * job guard and the repository page must agree on it. The document the settings
+ * card saves — `policies(repo_id)`, the row the page resolves — is authoritative
+ * when it exists; a repository that has never saved one falls back to the
+ * operator columns it has always carried, so turning the switch on cannot
+ * quietly widen a restriction that only the columns describe. With the switch
+ * off the columns are returned unchanged and nothing else is read.
+ */
+export function repositoryPolicy(
+  mode: PolicyDocumentsMode,
+  document: PolicyFieldValues | undefined,
+  columns: PolicyFieldValues,
+): PolicyFieldValues {
+  if (mode !== 'on') return { allowPaths: columns.allowPaths, denyPaths: columns.denyPaths }
+  if (document === undefined) return { allowPaths: columns.allowPaths, denyPaths: columns.denyPaths }
+  return { allowPaths: document.allowPaths, denyPaths: document.denyPaths }
+}
+
 function present(value: string | null): string | null {
   if (value === null) return null
   return value.trim() === '' ? null : value

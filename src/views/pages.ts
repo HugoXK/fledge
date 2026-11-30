@@ -43,7 +43,7 @@ import type { PreviewResult } from '../schedules/preview.js'
 import { intervalFieldText, type FrozenSnapshotField, type ScheduleConsoleState } from '../schedules/console.js'
 import { contractOf, resolveWorkType, workTypeLabel, workTypePurpose } from '../lib/workTypes.js'
 import { parseTriageJson, triageSummaryLine } from '../lib/triage.js'
-import { resolvePolicy, type PolicyFieldValues } from '../lib/policy.js'
+import { repositoryPolicy, resolvePolicy, type PolicyFieldValues } from '../lib/policy.js'
 import { MIN_DISCOVERY_INTERVAL_MINUTES, carryOverHeaderFromBlock, carryOverHeaderText, parseCarryOverReport } from '../jobs/continuity.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import { mergeReadiness, parsePathGuard, parseVerification } from '../lib/verification.js'
@@ -1692,7 +1692,7 @@ export interface BudgetScopeView {
   unknownCount: number
 }
 
-export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer; recentAuthAt?: string | null; repo: RepoRow; instance?: RepoInstanceRow; jobs: JobRow[]; prJobs?: JobRow[]; workItems?: WorkItemRow[]; pendingPlan?: { jobId: string; deadline: string }; workState?: string; reviewTrend?: { week: ReviewTrendWindow; month: ReviewTrendWindow }; commands?: Record<string, { revision: number; idempotencyKey: string }>; models?: Array<ProviderModelRow & { provider_label: string }>; repoModelIds?: string[]; repoDefaultModelId?: string; repoBotModels?: Array<{ role: string; provider_model_id: string }>; repoSpendCny?: number; questions?: InboxQuestion[]; chiefMessages?: ChiefMessage[]; activeJob?: boolean; jobsPage?: number; jobsTotal?: number; queued?: JobRow[]; notice?: string; error?: string; errorField?: string; releases?: ReleaseRow[]; releaseRefused?: string; releaseTagged?: string; releaseRetagged?: string; releaseChecked?: string; postmortems?: PostmortemRow[]; recurrences?: PostmortemRecurrenceRow[];  providers?: ModelProviderRow[]; workflowFailures?: WorkflowFailureRow[]; usage?: { repos: number; reposCap: number; instances: number; instancesCap: number }; scheduledNext?: ScheduledNext; securityFindings?: SecurityFindingRow[]; budgetScopes?: BudgetScopeView[]; skillSources?: SkillBundleSourceRow[]; policy?: { userDefault: PolicyFieldValues; repository: PolicyFieldValues; defaults: PolicyFieldValues }; canMaintain?: boolean; deliveryOutcomes?: DeliveryOutcomeRow[]; playbookTextHash?: string | null; clock?: ClockState }): string {
+export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer; recentAuthAt?: string | null; repo: RepoRow; instance?: RepoInstanceRow; jobs: JobRow[]; prJobs?: JobRow[]; workItems?: WorkItemRow[]; pendingPlan?: { jobId: string; deadline: string }; workState?: string; reviewTrend?: { week: ReviewTrendWindow; month: ReviewTrendWindow }; commands?: Record<string, { revision: number; idempotencyKey: string }>; models?: Array<ProviderModelRow & { provider_label: string }>; repoModelIds?: string[]; repoDefaultModelId?: string; repoBotModels?: Array<{ role: string; provider_model_id: string }>; repoSpendCny?: number; questions?: InboxQuestion[]; chiefMessages?: ChiefMessage[]; activeJob?: boolean; jobsPage?: number; jobsTotal?: number; queued?: JobRow[]; notice?: string; error?: string; errorField?: string; releases?: ReleaseRow[]; releaseRefused?: string; releaseTagged?: string; releaseRetagged?: string; releaseChecked?: string; postmortems?: PostmortemRow[]; recurrences?: PostmortemRecurrenceRow[];  providers?: ModelProviderRow[]; workflowFailures?: WorkflowFailureRow[]; usage?: { repos: number; reposCap: number; instances: number; instancesCap: number }; scheduledNext?: ScheduledNext; securityFindings?: SecurityFindingRow[]; budgetScopes?: BudgetScopeView[]; skillSources?: SkillBundleSourceRow[]; policy?: { userDefault: PolicyFieldValues; repository?: PolicyFieldValues; columns?: PolicyFieldValues; defaults: PolicyFieldValues }; canMaintain?: boolean; deliveryOutcomes?: DeliveryOutcomeRow[]; playbookTextHash?: string | null; clock?: ClockState }): string {
   const { config, locale, viewer, repo, instance, jobs, notice, error } = input
   const ranks = input.queued === undefined ? undefined : queueRanks(input.queued)
   const workItems = input.workItems ?? []
@@ -2312,8 +2312,14 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   // is the duplication #389 exists to remove.
   const policyUser = input.policy?.userDefault ?? { allowPaths: null, denyPaths: null }
   const repoPolicy = input.policy?.repository ?? { allowPaths: null, denyPaths: null }
+  const policyColumns = input.policy?.columns ?? { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths }
   const policyDefaults = input.policy?.defaults ?? { allowPaths: null, denyPaths: null }
   const policyOff = config.policyDocuments !== 'on'
+  // #1392: the repository half is decided by the helper the job guard also
+  // calls, so this page and the guard cannot disagree (#1428, Security). A
+  // repository that has saved no document keeps the operator columns as its
+  // repository values; with the documents off the columns come back unchanged.
+  const policyRepository = repositoryPolicy(policyOff ? 'off' : 'on', input.policy?.repository, policyColumns)
   const policyState = (own: string | null, fallback: string | null): 'overriding' | 'inherited' | 'default' =>
     own !== null && own.trim() !== '' ? 'overriding' : fallback !== null && fallback.trim() !== '' ? 'inherited' : 'default'
   const policyMark = (state: 'overriding' | 'inherited' | 'default', fallback: string | null): string =>
@@ -2324,7 +2330,7 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
         : t('编译默认（不限制）', 'Compiled default (no restriction)')
   const policyResolved = resolvePolicy({
     mode: policyOff ? 'off' : 'on',
-    repository: repoPolicy,
+    repository: policyRepository,
     user: policyUser,
     defaults: policyDefaults,
   })
@@ -2338,8 +2344,15 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   const enforcedPair = policyOff ? { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths } : policyResolved
   const policyField = (name: 'allowPaths' | 'denyPaths', label: string, own: string | null): string => {
     const state = policyState(own, policyUser[name])
+    const column = policyColumns[name]
+    // With the documents on and no saved card, the operator column is the
+    // repository value the guard reads, so the mark names that fallback instead
+    // of calling the field unreservedly "compiled default".
+    const mark = !policyOff && input.policy?.repository === undefined && column !== null && column.trim() !== ''
+      ? t(`回退到高级设置的列（${column}）`, `Falls back to the operator column (${column})`)
+      : policyMark(state, policyUser[name])
     return `<label>${escapeHtml(label)} <input name="${name}" value="${escapeHtml(own ?? '')}" maxlength="2000"${policyOff ? ' disabled' : ''} /></label>
-        <p class="fine" data-policy-field="${name}" data-policy-state="${state}">${escapeHtml(policyMark(state, policyUser[name]))}</p>`
+        <p class="fine" data-policy-field="${name}" data-policy-state="${state}">${escapeHtml(mark)}</p>`
   }
   const policyCard = `    <div class="card" id="repo-policy"${policyOff ? ' data-policy-disabled="1"' : ''}>
       <h2>${escapeHtml(t('策略文档', 'Policy documents'))}</h2>
@@ -2384,12 +2397,12 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
         <details class="advanced-help" data-advanced="repo-settings">
           <summary>${escapeHtml(t('高级：运维设置（路径、阶段门禁、预算、模型）', 'Advanced: operator settings (paths, stage gate, budgets, models)'))}</summary>
         <div class="row">
-          <label class="grow">${escapeHtml(t('允许修改路径（当前生效，任务守卫读取）', 'Allowed paths (in force today; the job guard reads these)'))}${infoTip(t('逗号或换行分隔，批准计划时填入执行 prompt，不是硬性沙箱。', 'Comma or newline separated, filled into the execution prompt at plan approval, and not a hard sandbox.'))} <input name="allowPaths" value="${escapeHtml(repo.allow_paths)}" placeholder="src/, docs/" /></label>
-          <label class="grow">${escapeHtml(t('禁止修改路径（当前生效，任务守卫读取）', 'Forbidden paths (in force today; the job guard reads these)'))} <input name="denyPaths" value="${escapeHtml(repo.deny_paths)}" placeholder=".github/, deploy/" /></label>
+          <label class="grow">${escapeHtml(policyOff ? t('允许修改路径（当前生效，任务守卫读取）', 'Allowed paths (in force today; the job guard reads these)') : t('允许修改路径（策略文档开启时：仓库未保存文档才回退到这里）', 'Allowed paths (documents on: fallback only while this repository has saved none)'))}${infoTip(t('逗号或换行分隔，批准计划时填入执行 prompt，不是硬性沙箱。', 'Comma or newline separated, filled into the execution prompt at plan approval, and not a hard sandbox.'))} <input name="allowPaths" value="${escapeHtml(repo.allow_paths)}" placeholder="src/, docs/" /></label>
+          <label class="grow">${escapeHtml(policyOff ? t('禁止修改路径（当前生效，任务守卫读取）', 'Forbidden paths (in force today; the job guard reads these)') : t('禁止修改路径（策略文档开启时：仓库未保存文档才回退到这里）', 'Forbidden paths (documents on: fallback only while this repository has saved none)'))} <input name="denyPaths" value="${escapeHtml(repo.deny_paths)}" placeholder=".github/, deploy/" /></label>
         </div>
         <p class="fine" data-policy-enforced-line="settings">${escapeHtml(config.policyDocuments !== 'on'
           ? t('任务守卫读的是这两个字段；上面“策略文档”卡片保存的行在策略文档未启用时不参与判断。', 'These two fields are what the job guard reads; with the policy documents off, the rows the card above saves take no part.')
-          : t('策略文档已启用：上面卡片留空的字段在这里取值，守卫读的是合并后的结果；这里的值仍然优先。', 'The policy documents are on: a field left empty in the card above takes its value here, and the guard reads the merged pair; a value here still wins.'))}</p>
+          : t('策略文档已启用：上面卡片保存的仓库文档优先，守卫读的是它和你用户默认合并后的结果；只有该仓库还没保存过文档时，这两个字段才作为仓库值回退。', 'The policy documents are on: the repository document saved in the card above wins, and the guard reads it merged with your user default; these two fields are a fallback only while this repository has saved no document.'))}</p>
         <div class="row">
           <label>${escapeHtml(t('合并方式', 'Merge method'))} <select name="mergeMethod">${['squash', 'merge', 'rebase'].map((method) => `<option value="${method}"${(repo.merge_method || 'squash') === method ? ' selected' : ''}>${method}</option>`).join('')}</select></label>
           <label>${escapeHtml(t('团队阶段门禁', 'Team stage gate'))} <select name="stageMode">${STAGE_MODES.map((mode) => `<option value="${mode}"${(repo.stage_mode || 'off') === mode ? ' selected' : ''}>${escapeHtml(mode === 'enforced' ? t('强制', 'Enforced') : mode === 'shadow' ? t('观察', 'Shadow') : t('关闭', 'Off'))}</option>`).join('')}</select></label>

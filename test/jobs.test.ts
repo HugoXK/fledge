@@ -14,6 +14,7 @@ import { metricsSnapshot } from '../src/lib/metrics.js'
 import { REVIEW_INSTRUCTION_MAX, REVIEW_INSTRUCTION_LABEL } from '../src/lib/followUpInstruction.js'
 import { nextTime } from '../src/schedules/next.js'
 import { scheduleFromRow } from '../src/schedules/tick.js'
+import { effectivePolicyHash } from '../src/lib/policy.js'
 import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
 
 test('iterate dispatches to the Chief and review to the Reviewer', async () => {
@@ -1682,6 +1683,51 @@ test('manual merge is blocked when the PR changes a forbidden path', async () =>
     const guard = JSON.parse(store.getJob(job.id)?.path_guard_json ?? '{}') as { ok?: boolean; violations?: unknown[] }
     assert.equal(guard.ok, false)
     assert.equal(guard.violations?.length, 1)
+  } finally {
+    store.close()
+    await github.close()
+  }
+})
+
+test('a switch-on refusal records the guard-time digest, not the enqueue one', async () => {
+  const github = await startFakeServer((request, response) => {
+    const path = request.url ?? ''
+    if (path.includes('/pulls/8/files')) {
+      json(response, 200, [
+        { filename: 'src/ok.ts', status: 'modified', additions: 1, deletions: 0 },
+        { filename: '.github/workflows/ci.yml', status: 'modified', additions: 1, deletions: 0 },
+      ])
+      return
+    }
+    if (path.includes('/pulls/8')) {
+      json(response, 200, { number: 8, html_url: 'https://github.com/owner/documented/pull/8', title: 'Fix', state: 'open', head: { ref: 'fledge/y', sha: 'sha8' }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean', draft: false, merged: false })
+      return
+    }
+    json(response, 404, { message: 'not found' })
+  })
+  const config = testConfig({ policyDocuments: 'on', github: { ...testConfig().github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'policy-guard-user', status: 'approved' })
+    // The columns say something else on purpose: with the switch on, the saved
+    // document is the repository half the guard reads (#1428, Security).
+    const repo = store.createRepo({ id: 'repo_policy_guard', userId: user.id, owner: 'owner', name: 'documented', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, allowPaths: 'cols/', denyPaths: 'cols-secret/', upstreamHtmlUrl: 'https://github.com' })
+    store.updateRepo(repo.id, { role_checked_at: new Date().toISOString() })
+    store.setPolicy({ userId: user.id, repoId: repo.id, allowPaths: 'src/', denyPaths: null })
+    const job = store.createJob({ id: 'job_policy_guard', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    const enqueued = effectivePolicyHash({ allow: ['src/'], deny: [] })
+    store.updateJob(job.id, { pr_url: 'https://github.com/owner/documented/pull/8', branch: 'fledge/y', status: 'succeeded', plan_allow_paths: 'src/', plan_deny_paths: 'docs/', policy_hash: enqueued })
+    const result = await jobs.manualMerge(store.getRepo(repo.id)!, store.getJob(job.id)!)
+    assert.equal(result.ok, false, 'the pull request touches a path the document forbids')
+    const guard = JSON.parse(store.getJob(job.id)?.path_guard_json ?? '{}') as { ok?: boolean; violations?: unknown[] }
+    assert.equal(guard.ok, false)
+    assert.equal(guard.violations?.length, 1)
+    const evidence = JSON.parse(store.getJob(job.id)?.evidence_json ?? '{}') as { policyHash?: string }
+    // The plan widened deny after enqueue, so the two digests are different
+    // documents and the refusal must name the one the guard enforced.
+    assert.equal(evidence.policyHash, effectivePolicyHash({ allow: ['src/'], deny: ['docs/'] }))
+    assert.notEqual(evidence.policyHash, enqueued, 'the row keeps the enqueue digest; the refusal carries the guard-time one')
   } finally {
     store.close()
     await github.close()

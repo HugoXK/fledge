@@ -89,8 +89,8 @@ test('a refusal carries the digest into evidence, and a switch-off refusal claim
   assert.equal(withPolicyHash(null, 'not-a-digest'), null, 'a value that is not a digest is not written as one')
 })
 
-function newRepo(store: Store, userId: string, id: string) {
-  return store.createRepo({ id, userId, owner: 'o', name: id, defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+function newRepo(store: Store, userId: string, id: string, allowPaths?: string, denyPaths?: string) {
+  return store.createRepo({ id, userId, owner: 'o', name: id, defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, ...(allowPaths === undefined ? {} : { allowPaths }), ...(denyPaths === undefined ? {} : { denyPaths }) })
 }
 
 test('enqueue records the resolved digest on the job row, and only with the switch on', async () => {
@@ -112,6 +112,34 @@ test('enqueue records the resolved digest on the job row, and only with the swit
   const createdOff = await offJobs.enqueue(offRepo, 'manual')
   assert.ok(createdOff.job !== undefined)
   assert.equal(offStore.getJob(createdOff.job.id)?.policy_hash, null, 'off writes no digest and claims none')
+})
+
+test('the saved repository document wins over the operator columns; the columns are the fallback', async () => {
+  const store = new Store(':memory:')
+  const user = makeUser(store, { login: 'policy-columns', status: 'approved' })
+  // The columns are what the guard read before #1392; the document is what the
+  // settings card saves. Exactly one of them may be the repository half (#1428).
+  const documented = newRepo(store, user.id, 'repo_policy_documented', 'cols/*', 'cols-secret/*')
+  const undocumented = newRepo(store, user.id, 'repo_policy_undocumented', 'fallback/*')
+  store.setPolicy({ userId: user.id, allowPaths: 'user/*', denyPaths: 'user-secret/*' })
+  store.setPolicy({ userId: user.id, repoId: documented.id, allowPaths: 'doc/*', denyPaths: null })
+  const jobs = new Jobs(store, testConfig({ policyDocuments: 'on' }), { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+
+  const withDocument = await jobs.enqueue(documented, 'manual')
+  assert.ok(withDocument.job !== undefined)
+  assert.equal(
+    store.getJob(withDocument.job.id)?.policy_hash,
+    effectivePolicyHash({ allow: ['doc/*'], deny: ['user-secret/*'] }),
+    'the document is authoritative: its allow overrides the column, its empty deny inherits the user default',
+  )
+
+  const withoutDocument = await jobs.enqueue(undocumented, 'manual')
+  assert.ok(withoutDocument.job !== undefined)
+  assert.equal(
+    store.getJob(withoutDocument.job.id)?.policy_hash,
+    effectivePolicyHash({ allow: ['fallback/*'], deny: ['user-secret/*'] }),
+    'a repository that saved no document keeps the operator column as its repository half',
+  )
 })
 
 test('a database written before the column gains it by ALTER and keeps its rows', async () => {
