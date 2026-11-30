@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { log } from './log.js'
 
 type AttributeValue = string | number | boolean
@@ -10,6 +10,22 @@ export interface SpanHandle {
   attributes: Record<string, AttributeValue>
   startedAt: number
   sampled: boolean
+  /** OTLP span kind: 1 INTERNAL (the default), 3 CLIENT, 2 SERVER. */
+  kind: number
+}
+
+export interface SpanOptions {
+  /** Share one trace across the spans of a job; a missing id mints a new trace. */
+  traceId?: string
+  kind?: number
+}
+
+// #1406: ADR 0034 fixes one trace per job. A job's id is already stable and
+// unique, so its trace id is derived from it instead of being stored: every
+// process that knows the job id (the gateway, the bridge, the callback) joins
+// the same trace without a schema change. 32 hex characters is the W3C width.
+export function jobTraceId(jobId: string): string {
+  return createHash('sha256').update(`fledge:job:${jobId}`).digest('hex').slice(0, 32)
 }
 
 interface FinishedSpan extends SpanHandle {
@@ -43,14 +59,15 @@ export function configureOtel(input: { endpoint?: string; serviceName?: string }
   timer.unref()
 }
 
-export function startSpan(name: string, attributes: Record<string, AttributeValue> = {}): SpanHandle {
+export function startSpan(name: string, attributes: Record<string, AttributeValue> = {}, options: SpanOptions = {}): SpanHandle {
   return {
-    traceId: hex(16),
+    traceId: options.traceId ?? hex(16),
     spanId: hex(8),
     name,
     attributes,
     startedAt: Date.now(),
     sampled: endpoint !== '',
+    kind: options.kind ?? 1,
   }
 }
 
@@ -74,7 +91,8 @@ export async function withSpan<T>(name: string, fn: () => Promise<T> | T, attrib
 }
 
 function attribute(key: string, value: AttributeValue): unknown {
-  if (typeof value === 'number') return { key, value: { intValue: Math.round(value) } }
+  // A cost is a fraction of a dollar: rounding it to an integer would export 0.
+  if (typeof value === 'number') return { key, value: Number.isInteger(value) ? { intValue: value } : { doubleValue: value } }
   if (typeof value === 'boolean') return { key, value: { boolValue: value } }
   return { key, value: { stringValue: value } }
 }
@@ -91,7 +109,7 @@ export function otlpPayload(spans: FinishedSpan[]): unknown {
               traceId: span.traceId,
               spanId: span.spanId,
               name: span.name,
-              kind: 1,
+              kind: span.kind,
               startTimeUnixNano: String(span.startedAt * 1_000_000),
               endTimeUnixNano: String(span.endedAt * 1_000_000),
               attributes: Object.entries(span.attributes).map(([key, value]) => attribute(key, value)),

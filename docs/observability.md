@@ -323,6 +323,29 @@ What an operator can rely on:
 - **No content is recorded.** Prompt and response appear only as the sha256 of
   their bytes and their length; a body that cannot be hashed is omitted, never
   recorded as text.
+### What ships today (#1406)
+
+The model-call row of the table above is emitted; the job, stage, tool and bridge
+rows are not yet, and the gaps are named rather than approximated:
+
+- **Model call.** One `chat <model>` CLIENT span per gateway request, in the
+  job's trace (`fledge.job.id` derives the trace id, so two processes that know a
+  job id join one trace without storing anything). It opens before the first
+  upstream attempt and closes exactly once, where the ledger row is written: after
+  the body is read for a non-streaming answer, at the single end of a stream, or
+  as `ERROR` when the provider is unreachable or refuses the call. Its
+  `fledge.cost.*` values are the row's own numbers, and its token counts come
+  from the same `usage` block, so a span never claims a cost the ledger did not
+  record.
+- **`fledge.stage` is omitted on the model call.** The gateway's request scope
+  carries the job, the user and the model, not a stage, and the ADR forbids
+  inventing one; the attribute lands when a stage is threaded through the job
+  context (the `job.stage` row above).
+- **Tool calls are not emitted yet.** `bridge/README.md` has no tool-execution
+  event to attach `gen_ai.tool.name` and `gen_ai.tool.call.id` to, so a span here
+  would be a name with no call behind it. That half of the ADR opens with the
+  bridge contract that reports tools.
+
 - **The numbers are the ledger's.** Token counts and the three cost attributes
   equal the `quota_ledger` row the same call wrote, so a trace and the console
   never disagree; a call with no row carries `fledge.cost.known=false` and no
