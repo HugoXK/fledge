@@ -32,6 +32,7 @@ export interface ReplayEvent {
   id: number
   kind: string
   at: string
+  /** Absent only when the stored `meta` did not parse; that is named in `unknown`. */
   meta?: unknown
 }
 
@@ -41,6 +42,13 @@ export interface ReplayDocument {
   unknown: ReplayUnknown[]
   events: ReplayEvent[]
 }
+
+// #1380: inside an event's `meta`, a key that names a credential keeps its name
+// and loses its value, because the key is what tells a reader which field was
+// dropped. `meta` is free-form JSON written by the job loop, so the pattern is
+// the card's, wider than #1379's column pattern on purpose.
+const META_SECRET_KEY = /token|secret|key|password|cookie|authorization/i
+const REDACTED_KEY = '[redacted-key]'
 
 /** The 16-name allowlist the card spells out, split by how each value is read. */
 const JSON_FIELDS = ['evidence_json', 'path_guard_json', 'verification_json', 'continuity_json', 'model_json'] as const
@@ -55,11 +63,6 @@ const SCALAR_FIELDS = [
 export const REPLAY_EVENT_LIMIT = 200
 export const REPLAY_EVENT_READ = REPLAY_EVENT_LIMIT + 1
 
-// A `meta` key that names a credential keeps its name and loses its value: a
-// reader can tell the field existed and held a secret, which a silently dropped
-// key cannot say. This is wider than `SECRET_KEY` on purpose — `meta` is where a
-// pasted token, cookie or authorization header is most likely to land.
-const META_CREDENTIAL_KEY = /token|secret|key|password|cookie|authorization/i
 
 // A key inside a published JSON blob that names a credential or a lease is not a
 // string leaf to redact — it is a field that should not be in the document at
@@ -103,34 +106,6 @@ function scrub(value: unknown, path: string, unknown: ReplayUnknown[]): unknown 
   return value
 }
 
-function scrubMeta(value: unknown): unknown {
-  if (typeof value === 'string') return maskAddresses(redact(value))
-  if (Array.isArray(value)) return value.map((item) => scrubMeta(item))
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = META_CREDENTIAL_KEY.test(key) ? '[redacted-key]' : scrubMeta(inner)
-    }
-    return out
-  }
-  return value
-}
-
-/** One event row as it is published; a `meta` blob that does not parse is named. */
-function replayEvent(event: JobEventRow, unknown: ReplayUnknown[]): ReplayEvent {
-  const entry: ReplayEvent = { id: event.id, kind: event.kind, at: event.at }
-  if (event.meta === null) {
-    entry.meta = null
-    return entry
-  }
-  try {
-    entry.meta = scrubMeta(JSON.parse(event.meta))
-  } catch {
-    unknown.push({ field: `events.${String(event.id)}.meta`, reason: 'unparsable' })
-  }
-  return entry
-}
-
 /**
  * Build the replay document for one finished job. The caller decides whether the
  * job is finished; this function only assembles what may be published.
@@ -167,11 +142,62 @@ export function replayDocument(job: JobRow, events: JobEventRow[] = []): ReplayD
     }
     out[field] = scrub(parsed, `job.${field}`, unknown)
   }
-  // `events` arrives newest-first from the store. The extra read proves whether a
-  // 201st row exists; the published slice is the newest `REPLAY_EVENT_LIMIT` in
-  // ascending id order, and the truncation is a closed token rather than prose.
-  const published = events.slice(0, REPLAY_EVENT_LIMIT).reverse()
-  const timeline = published.map((event) => replayEvent(event, unknown))
-  if (events.length > REPLAY_EVENT_LIMIT) unknown.push({ field: 'events', reason: 'truncated' })
-  return { schema: REPLAY_SCHEMA, job: out, unknown, events: timeline }
+  return { schema: REPLAY_SCHEMA, job: out, events: replayEvents(events, unknown), unknown }
+}
+
+// `meta` is the most likely carrier of a pasted secret in the event stream, and
+// unlike a job column it is arbitrary JSON, so a key that names a credential is
+// kept with a fixed value instead of being dropped: the reader of a replay needs
+// to know which field was withheld.
+function scrubMeta(value: unknown, path: string, unknown: ReplayUnknown[]): unknown {
+  if (typeof value === 'string') return maskAddresses(redact(value))
+  if (Array.isArray(value)) return value.map((item, index) => scrubMeta(item, `${path}[${String(index)}]`, unknown))
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+      if (META_SECRET_KEY.test(key)) {
+        unknown.push({ field: `${path}.${key}`, reason: 'redacted-key' })
+        out[key] = REDACTED_KEY
+        continue
+      }
+      out[key] = scrubMeta(inner, `${path}.${key}`, unknown)
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * Turn the rows `listJobEvents(jobId, REPLAY_EVENT_LIMIT + 1)` returned — newest
+ * first — into the document's `events`: ascending id, at most `limit`, with the
+ * presence of a `limit + 1`-th row named as `truncated`. The read cannot report
+ * whether more rows exist, which is exactly why the extra row is requested.
+ */
+export function replayEvents(
+  rows: JobEventRow[],
+  unknown: ReplayUnknown[],
+  limit = REPLAY_EVENT_LIMIT,
+): ReplayEvent[] {
+  if (rows.length > limit) unknown.push({ field: 'events', reason: 'truncated' })
+  const newest = rows.slice(0, limit).reverse()
+  const events: ReplayEvent[] = []
+  for (const row of newest) {
+    const path = `events[${String(row.id)}].meta`
+    let meta: unknown = null
+    if (row.meta !== null && row.meta !== undefined) {
+      try {
+        meta = scrubMeta(JSON.parse(row.meta) as unknown, path, unknown)
+      } catch {
+        unknown.push({ field: path, reason: 'unparsable' })
+        meta = undefined
+      }
+    }
+    events.push({
+      id: row.id,
+      kind: maskAddresses(redact(row.kind)),
+      at: maskAddresses(redact(row.at)),
+      ...(meta === undefined ? {} : { meta }),
+    })
+  }
+  return events
 }

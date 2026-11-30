@@ -232,7 +232,9 @@ test('a meta that does not parse is named in unknown and not published raw', asy
   const body = response.json() as { events: Array<{ id: number; meta?: unknown }>; unknown: Array<{ field: string; reason: string }> }
   const id = body.events[0]?.id ?? 0
   assert.equal('meta' in (body.events[0] ?? {}), false, 'no raw blob is published')
-  assert.deepEqual(body.unknown.find((entry) => entry.field === `events.${String(id)}.meta`), { field: `events.${String(id)}.meta`, reason: 'unparsable' })
+  // #1384: the timeline names an event's `meta` by its bracket path, the same
+  // shape the `events` array uses; `events.<id>.meta` was #1383's inline reader.
+  assert.deepEqual(body.unknown.find((entry) => entry.field === `events[${String(id)}].meta`), { field: `events[${String(id)}].meta`, reason: 'unparsable' })
 })
 
 test('a job that has not finished answers 409 and writes nothing', async () => {

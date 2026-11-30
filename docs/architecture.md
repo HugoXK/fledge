@@ -100,6 +100,19 @@ effect instead of two equal ones. This is the same rule the queue and the
 scheduler follow: a switch that turns on a reader is written by the slice that
 adds the reader.
 
+`events` is the decision sequence (#1380): ascending `id`, at most the newest
+200 rows, each as `{id, kind, at, meta}`. Older events are not included and the
+document says so with the token `{field:"events", reason:"truncated"}` rather
+than a sentence — the machine field carries a reason from the closed set, and
+the prose belongs here. The read is `listJobEvents` at limit 201: that call is
+`ORDER BY id DESC LIMIT ?` and cannot report whether more rows exist, so the
+201st row is the presence proof; a job with exactly 200 events reports no
+truncation. An event's `meta` is free-form JSON, so a key that names a
+credential (`token`, `secret`, `key`, `password`, `cookie`, `authorization`,
+case-insensitively) keeps its name and gets the fixed value `[redacted-key]`,
+and every other string leaf is redacted and masked the same way `job` is; a
+`meta` that does not parse is named `unparsable` and not published.
+
 The job page leads with one primary action (#865). The header picks it by what a
 reader must do first: *Acknowledge rule change* when a verification records an
 unacknowledged rule change, then *Execute this plan* for an approved plan, then
