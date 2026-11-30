@@ -56,6 +56,25 @@ is a single Node process behind nginx; SQLite is single-writer" (`AGENTS.md`) an
 - SQLite remains the only implementation and the default. No migration runs on
   startup against an existing database, and no second implementation exists.
 
+## The declaration-only module and the changed-lines gate
+
+`src/store.ts` declares interfaces and nothing else. TypeScript erases them, so a
+value import of the module loads it but executes no statement, and the coverage
+report prints no row for it — measured: a probe test that does
+`import * as seam from './src/store.js'` and asserts `Object.keys(seam)` is empty
+prints only `all files` in its report. The changed-lines gate fails closed on a
+missing row (`scripts/lib/coverage-diff.mjs:317-323`), and ADR
+[0029](0029-coverage-measurement-semantics.md) exempts a `name: Type` member but
+not a method signature (`getSetting(key: string): string | undefined` is a
+declaration member with parameters, so the line-shape rule measures it), so every
+measured line in this file is a violation no test can clear.
+
+The pull request carries one `No-test:` line naming those lines and the same
+reason. Widening the classifier to exempt a method signature inside an interface
+block is the gate's own change, not this card's, and it is reported rather than
+done here: ADR 0029 made the classifier line-level by decision, so extending it is
+a new record with its own evidence.
+
 ## Alternatives considered
 
 - **One Store-wide interface**: refused — larger than the change, and it fires the
