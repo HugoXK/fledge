@@ -1376,6 +1376,62 @@ belongs in a user crontab (`crontab -e`); a file in `/etc/cron.d` would need the
 user named after the schedule (`30 2 * * 0 fledge <command>`), and the sample
 says so rather than shipping a line that silently does nothing there.
 
+### PostgreSQL schema and migrations (#1388)
+
+Postgres is **not** in use yet. The SQLite file is still the store and the only
+writer; this section ships the schema, the migration runner and the boot guard
+that a Postgres deployment will need, so the switch is a store adapter and not a
+migration invented under pressure. `DATABASE_URL` unset — the default, and what
+`.env.example` ships commented out — means nothing in this section applies.
+
+```sh
+npm run db:migrate -- --status                 # reads DATABASE_URL; writes nothing
+npm run db:migrate -- --apply                  # applies every pending migration
+npm run db:migrate -- --status --url postgres://user:pass@host:5432/fledge
+```
+
+Both `--status` and `--apply` accept `--url`, and it falls back to
+`DATABASE_URL`. `--` is required: without it npm eats the flags. The exit codes
+are the contract an operator script reads:
+
+| exit | meaning |
+|---|---|
+| 0 | the schema is current, or was just brought current |
+| 3 | migrations are pending, or the database's schema version is newer than this build |
+| 2 | usage (`--status` and `--apply` together, unknown flag) |
+| 1 | the database refused the connection or a statement failed |
+
+A process **never** migrates on startup. `src/index.ts` runs
+`guardPostgresStartup()` before it listens: pending migrations print the command
+above and exit 1, and a schema newer than the build is refused the same way
+rather than run against a table whose columns it does not know. A current schema
+still exits 1, with the reason naming the missing piece — this build ships the
+schema and the runner only; the Postgres store adapter is `#1388` b2, and until
+it lands `DATABASE_URL` must stay unset.
+
+The migrations are plain SQL in `db/postgres/`, named `NNNN-slug.sql`, applied in
+version order and recorded in `fledge_migrations` (`version`, `name`,
+`applied_at`). `db/postgres/0001-jobs-and-events.sql` carries `jobs` and
+`events`, with `jobs_one_active_per_repo`, a partial unique index on `repo_id`
+where `status IN ('queued','running')` — the one-active-job invariant the SQLite
+store enforces in code, restated where a second writer would otherwise be able to
+break it. The SQLite schema and this one are two truths for the same tables; a
+change to one belongs in the same PR as the other.
+
+To try it on one host without installing a server:
+
+```sh
+POSTGRES_MIGRATION_PASSWORD=change-me docker compose --profile postgres up -d postgres
+PGPASSWORD=change-me npm run db:migrate -- --apply \
+  --url postgres://fledge@127.0.0.1:5432/fledge
+```
+
+The compose service only binds `127.0.0.1`, has no profile in the default
+`docker compose up`, and refuses to start without
+`POSTGRES_MIGRATION_PASSWORD`. It is for verification, not a production
+topology: a Postgres deployment needs its own backup and restore path, and
+`npm run db:backup` still backs up the SQLite file.
+
 ### Backup encryption
 
 Backups stay plaintext by default, so existing schedules keep working. Set one

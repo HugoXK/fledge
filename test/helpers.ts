@@ -33,6 +33,7 @@ export function testConfig(overrides: Partial<Omit<Config, 'backup' | 'metrics'>
     tokenEncryptionKey: randomBytes(32).toString('base64'),
     dataDir: '/tmp/fledge-test',
     dbPath: ':memory:',
+    databaseUrl: null,
     runner: { mode: 'mock', bridgeUrl: '', bridgeToken: '', timeoutMinutes: 45, stallMinutes: 30, maxActiveJobs: 2, workCooldownMinutes: 15, queueDispatch: false, maxQueueDepth: 100, maxUserQueue: 20 },
     release: { dispatchToken: '', repo: 'HugoXK/fledge', workflow: 'daily-release.yml', ref: 'main' },
     allowTokenLoginOnly: true,

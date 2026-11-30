@@ -16,6 +16,7 @@
     "lint": "node scripts/lint-warnings.mjs src test scripts bridge",
     "arch:check": "node scripts/arch-boundaries.mjs",
     "test": "tsx --test test/*.test.ts",
+    "test:postgres": "tsx --test test/postgresMigrations.test.ts",
     "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-lines=84 --test-coverage-include='src/**' test/*.test.ts",
     "coverage:diff": "node scripts/coverage-diff.mjs",
     "check": "npm run lint && npm run typecheck && npm test && npm run build",
@@ -25,6 +26,7 @@
     "db:restore-drill": "node scripts/restore-drill.mjs",
     "audit:verify": "tsx scripts/audit-verify.ts",
     "db:maintenance": "tsx scripts/db-maintenance.mjs",
+    "db:migrate": "tsx scripts/db-migrate.ts",
     "role:set": "node scripts/set-role.mjs",
     "role:set:dev": "tsx scripts/set-role.ts",
     "rotate:drill": "tsx scripts/rotation-drill.ts",
@@ -52,11 +54,13 @@
     "@fastify/rate-limit": "11.3.0",
     "@fastify/static": "^10.1.12",
     "fastify": "^5.12.8",
-    "nodemailer": "^10.6.1"
+    "nodemailer": "^10.6.1",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
     "oxlint": "^1.94.0",
     "playwright": "^1.65.1",
     "tsx": "^4.23.15",

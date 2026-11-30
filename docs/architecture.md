@@ -132,6 +132,18 @@ interfaces instead of being forced with a cast. The
 seam moves types only: SQLite stays the single writer, no second implementation
 exists, and the cluster-wide job limit is not implemented by a startup migration.
 
+PostgreSQL is declared, not wired ([0033](decisions/0033-postgres-schema-and-migrations.md)).
+`db/postgres/*.sql` carries the `jobs` and `events` DDL — `jobs_one_active_per_repo`
+is the one-active-job rule restated as a partial unique index, so it holds
+against a writer that is not this process — and `src/lib/pgMigrations.ts` is the
+ordered runner that records applied versions in `fledge_migrations`. Nothing
+reads those tables: `src/index.ts` calls `guardPostgresStartup()` before it
+listens, and a `DATABASE_URL` this build sees gets a refusal in two steps —
+pending migrations first, naming `npm run db:migrate -- --apply`, then the
+adapter, which is `#1388` b2. A process never migrates on startup, and the
+SQLite file and this schema are two truths for the same tables, so a change to
+one belongs in the same PR as the other.
+
 Ownership is parsed but not yet authoritative (`#1394`, `src/lib/codeowners.ts`).
 A repository's `CODEOWNERS` is read from the first of GitHub's documented
 locations that exists — `.github/CODEOWNERS`, then the root `CODEOWNERS`, then

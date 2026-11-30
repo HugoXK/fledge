@@ -63,6 +63,30 @@ const DB_PATHS = [
   /^scripts\/lib\/backup[^/]*\.mjs$/,
 ]
 
+// #1388: `db/postgres/` is a second schema, and neither existing database job
+// can read it. `restore-drill` inspects the SQLite file; the SQLite suite never
+// opens a server, so a statement Postgres rejects, or a migration the loader
+// refuses, would first surface on an operator's `db:migrate` against a real
+// database. The flag is deliberately narrower than `db`: a backup-script change
+// needs no server, and a schema change needs no restore drill.
+//
+// The set is what the migration contract actually reads — the SQL directory, the
+// loader that plans and applies it, the CLI an operator runs, and the store seam
+// the adapter will implement — plus the suites that drive them. `src/db.ts` is
+// here because the Postgres DDL mirrors the SQLite columns of `jobs` and
+// `events`, so a column added on one side and not the other is the drift this
+// gate exists to catch.
+const POSTGRES_PATHS = [
+  /^db\/postgres\//,
+  /^src\/db\.ts$/,
+  /^src\/store\.ts$/,
+  /^src\/store\//,
+  /^src\/lib\/pg[A-Za-z]*\.ts$/,
+  /^scripts\/db-migrate\.ts$/,
+  /^test\/postgres[^/]*\.test\.ts$/,
+  /^test\/dbContract[^/]*\.test\.ts$/,
+]
+
 // The Docker build copies these trees and files. A test-only change does not
 // affect the image, and a documentation-only change is excluded separately.
 const DOCKER_PATHS = [
@@ -148,6 +172,10 @@ export function isDbPath(path) {
   return matches(DB_PATHS, normalize(path))
 }
 
+export function isPostgresPath(path) {
+  return matches(POSTGRES_PATHS, normalize(path))
+}
+
 export function isWorkflowPath(path) {
   return matches(WORKFLOW_PATHS, normalize(path))
 }
@@ -172,6 +200,7 @@ export function allGateChanges() {
     visual: true,
     deps: true,
     db: true,
+    postgres: true,
     docker: true,
     workflows: true,
     codeql: true,
@@ -193,6 +222,7 @@ export function classifyChanges(paths) {
   const visual = list.some(isVisualPath)
   const deps = list.some(isDependencyPath)
   const db = list.some(isDbPath)
+  const postgres = list.some(isPostgresPath)
   const workflows = list.some(isWorkflowPath)
   const deploy = list.some(isDeployPath)
   const docker = !docsOnly && (unknown || list.some(isDockerInputPath))
@@ -202,7 +232,7 @@ export function classifyChanges(paths) {
   // edits them must not also remove the analysis that judges it.
   const codeql = source || frontend || workflows
 
-  return { docsOnly, source, frontend, visual, deps, db, docker, workflows, codeql, deploy }
+  return { docsOnly, source, frontend, visual, deps, db, postgres, docker, workflows, codeql, deploy }
 }
 
 // #752: the changed paths of a pull request whose base commit is not in the

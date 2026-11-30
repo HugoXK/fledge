@@ -397,6 +397,9 @@ counts, so the head's green cannot retire the publisher's red. See
 - `version` (`package.json`, lockfile, changelog, compose and tag agree)
 - `risk` (the tier report succeeds)
 - `restore-drill` (the SQLite backup restores into a throwaway path)
+- `postgres-migrations` (the Postgres DDL applies to a real `postgres:16` service
+  container, twice, and `db:migrate --status` then reports it current — the
+  SQLite restore drill cannot read this schema and no other job opens a server)
 - `dependency-review` (no new high-severity advisory in the pull request diff)
 - `action-pins` (every `uses:` is a 40-hex commit pin with its tag comment)
 - `workflow-lint` (actionlint over the workflow tree, plus the template-injection check)
@@ -412,8 +415,8 @@ A skipped required job is a failure, not a pass: `scripts/ci-ok.mjs` fails on
 ### Change-aware gates
 
 The `changes` job in `ci.yml` classifies the pull request diff once and writes
-nine flags: `source`, `frontend`, `deps`, `db`, `docker`, `workflows`, `codeql`,
-`deploy` and `docsOnly`. Jobs that cannot learn anything from the diff carry a job-level `if`
+ten flags: `source`, `frontend`, `deps`, `db`, `postgres`, `docker`, `workflows`,
+`codeql`, `deploy` and `docsOnly`. Jobs that cannot learn anything from the diff carry a job-level `if`
 and are skipped **before a runner starts**, not after an install:
 
 | Flag false | Jobs skipped |
@@ -422,6 +425,7 @@ and are skipped **before a runner starts**, not after an install:
 | `frontend` | `visual` |
 | `deps` | `audit` |
 | `db` | `restore-drill` |
+| `postgres` | `postgres-migrations` |
 | `docker` | `docker` |
 | `workflows` | `action-pins`, `workflow-lint`, `reserved-contexts` |
 | `deploy` | `deploy-check` |
@@ -433,6 +437,16 @@ is a cross-cutting reader: 60 of the 184 files under `test/` read `docs/`,
 workflow-only diff still turns the suite red. Skipping it for `source: false` let
 `ci-ok` go green over a red suite, and for `docs/` (T0) and `public/` (T1) no
 verdict reads it either.
+
+`postgres` is separate from `db` for the same reason: `db` is the SQLite file,
+and `restore-drill` restores a backup of it — it cannot read a Postgres schema.
+The `postgres-migrations` job owns a `postgres:16` service container, applies
+`db/postgres/*.sql` through the operator command (`npm run db:migrate --
+--apply`) twice, checks `--status` reports it current, and then runs the
+integration suite with `FLEDGE_TEST_PG_URL` pointing at that container. Binding
+the flag to `db` would accept a skip on a backup-script diff, which is exactly
+the diff that cannot tell whether the DDL still applies; the paths in
+`POSTGRES_PATHS` are the SQL, the loader, the guard, the CLI and their tests.
 
 `deploy` is its own flag because a deploy-only diff is not gate-free: `deploy/`
 ships the Cloudflare worker, the Prometheus rules and the nginx/systemd samples,

@@ -20,5 +20,6 @@ export interface Evaluation {
 
 export declare const REQUIRED_JOBS: string[]
 export declare const SKIPPABLE_ON: Record<string, string[]>
+export declare const SKIP_WHEN: Record<string, string>
 export declare function evaluate(needs: Record<string, JobResult>, options?: EvaluateOptions): Evaluation
 export declare function main(): void

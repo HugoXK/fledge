@@ -1,8 +1,28 @@
+import { Pool } from 'pg'
+
 import { buildApp } from './app.js'
 import { loadConfig } from './config.js'
 import { log } from './lib/log.js'
+import { guardPostgresStartup } from './lib/pgGuard.js'
 
 const config = loadConfig()
+
+// #1388 b1: a process pointed at PostgreSQL checks the schema and refuses while
+// the migration it needs is pending, or because this build has no adapter yet.
+// Either refusal is a sentence with the fix in it, and neither touches the
+// schema: only `npm run db:migrate -- --apply` moves it.
+if (config.databaseUrl !== null) {
+  const pool = new Pool({ connectionString: config.databaseUrl, max: 1 })
+  try {
+    await guardPostgresStartup(pool)
+  } catch (error) {
+    log.error('fledge cannot start against this database', { error: String(error) })
+    await pool.end()
+    process.exit(1)
+  }
+  await pool.end()
+}
+
 const built = await buildApp({ config })
 
 try {
