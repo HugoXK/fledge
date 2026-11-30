@@ -1401,6 +1401,10 @@ are the contract an operator script reads:
 | 2 | usage (`--status` and `--apply` together, unknown flag) |
 | 1 | the database refused the connection or a statement failed |
 
+The runtime image carries `db/postgres`, so the boot guard in the image names a
+pending migration instead of answering ENOENT. `db:migrate` itself is a checkout
+command: `src/` is not in the image and `tsx` is a development dependency.
+
 A process **never** migrates on startup. `src/index.ts` runs
 `guardPostgresStartup()` before it listens: pending migrations print the command
 above and exit 1, and a schema newer than the build is refused the same way

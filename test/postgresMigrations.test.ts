@@ -7,12 +7,15 @@
 // when it is unset.
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { Store } from '../src/db.js'
 import {
   MIGRATIONS_DIR,
   MIGRATION_COMMAND,
+  MIGRATIONS_TABLE,
   PendingMigrationsError,
   SchemaNewerError,
   applyMigrations,
@@ -31,11 +34,17 @@ import { makeUser } from './helpers.js'
 class FakeDatabase implements MigrationDatabase {
   readonly statements: string[] = []
   versions: number[] = []
+  hasTable = false
   failOn: string | null = null
 
   async query(sql: string, params: unknown[] = []): Promise<{ rows: Array<Record<string, unknown>> }> {
     this.statements.push(sql)
     if (this.failOn !== null && new RegExp(this.failOn).test(sql)) throw new Error('boom')
+    if (/SELECT to_regclass/.test(sql)) return { rows: [{ present: this.hasTable ? MIGRATIONS_TABLE : null }] }
+    if (/CREATE TABLE IF NOT EXISTS fledge_migrations/.test(sql)) {
+      this.hasTable = true
+      return { rows: [] }
+    }
     if (/SELECT version FROM fledge_migrations/.test(sql)) return { rows: this.versions.map((version) => ({ version })) }
     if (/INSERT INTO fledge_migrations/.test(sql)) {
       this.versions.push(Number(params[0]))
@@ -44,8 +53,14 @@ class FakeDatabase implements MigrationDatabase {
     return { rows: [] }
   }
 
-  migrationsRun(): string[] {
-    return this.statements.filter((sql) => /CREATE TABLE (?:IF NOT EXISTS )?(?:jobs|events)/.test(sql))
+  /** Every statement that is not a read: the read path must leave this empty. */
+  writes(): string[] {
+    return this.statements.filter((sql) => !/^\s*SELECT\b/i.test(sql))
+  }
+
+  /** CREATE TABLE only, so a second apply can prove it creates nothing. */
+  ddl(): string[] {
+    return this.statements.filter((sql) => /^\s*CREATE\s/i.test(sql))
   }
 }
 
@@ -76,34 +91,55 @@ test('a pending database is refused by name, with the command that fixes it', as
     assert.ok(error.message.includes('0001'), 'the refusal names the migration that is missing')
     return true
   })
-  assert.deepEqual(database.migrationsRun(), [], 'a refusal runs no ddl')
+  assert.deepEqual(database.writes(), [], 'a refusal writes nothing at all')
+})
+
+// #1421 review: the read path used to create the bookkeeping table, so
+// "--status writes nothing" was false. A fresh database is not an error — it is
+// "no version recorded", which reads as every migration pending.
+test('status and the startup guard read a fresh database without writing', async () => {
+  const database = new FakeDatabase()
+  const migrations = loadMigrations()
+  const status = await migrationStatus(database)
+  assert.deepEqual(status.applied, [])
+  assert.deepEqual(status.pending, migrations.map((migration) => migration.version))
+  assert.deepEqual(database.writes(), [], 'status creates no table')
+
+  await assert.rejects(guardPostgresStartup(database), PendingMigrationsError)
+  assert.deepEqual(database.writes(), [], 'the startup guard creates no table either')
+  assert.equal(database.hasTable, false, 'the bookkeeping table is still absent')
 })
 
 test('the second apply is a no-op that says so and executes no migration', async () => {
   const database = new FakeDatabase()
   const first: MigrationResult = await applyMigrations(database)
   assert.equal(first.alreadyCurrent, false)
-  assert.deepEqual(first.applied, loadMigrations().map((m) => m.version))
-  const afterFirst = database.migrationsRun().length
-  assert.equal(afterFirst, 1)
+  assert.deepEqual(first.ran, loadMigrations().map((m) => m.version), 'ran is this run\'s work')
+  assert.deepEqual(first.applied, loadMigrations().map((m) => m.version), 'applied is still what the database has')
+  const afterFirst = database.ddl().length
+  assert.equal(afterFirst, 1, 'the bookkeeping table is created')
 
+  const writesAfterFirst = database.writes().length
   const second = await applyMigrations(database)
   assert.equal(second.alreadyCurrent, true)
-  assert.deepEqual(second.applied, [], 'nothing is applied twice')
-  assert.equal(database.migrationsRun().length, afterFirst, 'the ddl ran once')
+  assert.deepEqual(second.ran, [], 'nothing is applied twice')
+  assert.equal(database.ddl().length, afterFirst, 'no second create')
+  assert.equal(database.writes().length, writesAfterFirst, 'a current database gets reads only')
   const status = await migrationStatus(database)
   assert.deepEqual(status.pending, [])
 })
 
 test('a database from a newer build is refused instead of migrated', async () => {
   const database = new FakeDatabase()
+  // A recorded version above this build means the bookkeeping table exists.
+  database.hasTable = true
   database.versions = [999]
   await assert.rejects(applyMigrations(database), (error: unknown) => {
     assert.ok(error instanceof SchemaNewerError)
     assert.match(error.message, /newer than this build supports/)
     return true
   })
-  assert.deepEqual(database.migrationsRun(), [], 'a newer schema is never touched')
+  assert.deepEqual(database.writes(), [], 'a newer schema is never touched, not even the bookkeeping table')
 })
 
 test('a failed migration is not recorded, so the operator can fix and re-run', async () => {
@@ -124,6 +160,30 @@ test('a pending database refuses startup with the migration command', async () =
     assert.ok(error.message.includes(MIGRATION_COMMAND))
     return true
   })
+  assert.deepEqual(database.writes(), [], 'the boot guard writes nothing before it refuses')
+})
+
+// #1421 review: `docs/deploy.md` promises exit 2 for an unknown flag, and the
+// parser used to ignore one and connect. This runs the real CLI: the usage answer
+// is a code path an operator script reads, so it is tested as a process.
+test('db:migrate answers an unknown flag with usage and exit 2, without connecting', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const cli = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url))
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, 'scripts/db-migrate.ts', ...args], {
+    cwd: root,
+    env: { ...process.env, DATABASE_URL: '' },
+    encoding: 'utf8',
+    timeout: 60_000,
+  })
+
+  const unknown = run('--nosuchflag')
+  assert.equal(unknown.status, 2, `expected exit 2, got ${String(unknown.status)}: ${String(unknown.stderr)}`)
+  assert.match(unknown.stderr, /unknown argument --nosuchflag/)
+  assert.match(unknown.stderr, /usage: npm run db:migrate/)
+
+  const missingValue = run('--url')
+  assert.equal(missingValue.status, 2)
+  assert.match(missingValue.stderr, /--url needs a value/)
 })
 
 test('a current database refuses startup by naming the adapter this build lacks', async () => {
@@ -175,7 +235,15 @@ test('sqlite refuses a second active job for one repository', () => {
 // tested at all.
 
 const PG_URL = process.env.FLEDGE_TEST_PG_URL
-const integration = { skip: PG_URL === undefined ? 'FLEDGE_TEST_PG_URL is not set' : false }
+// #1421 review: the reset below DROPs tables in whatever database the URL names.
+// The opt-in is separate from the URL on purpose: naming a database is not the
+// same statement as saying it may be destroyed. CI's service container sets both.
+const PG_ALLOW_DROP = process.env.FLEDGE_TEST_PG_ALLOW_DROP === '1'
+const integration = {
+  skip: PG_URL === undefined
+    ? 'FLEDGE_TEST_PG_URL is not set'
+    : PG_ALLOW_DROP ? false : 'FLEDGE_TEST_PG_ALLOW_DROP is not 1, so the destructive reset is refused',
+}
 
 async function withPool<T>(run: (database: MigrationDatabase) => Promise<T>): Promise<T> {
   const { Pool } = await import('pg')
@@ -188,6 +256,7 @@ async function withPool<T>(run: (database: MigrationDatabase) => Promise<T>): Pr
 }
 
 async function resetPostgres(database: MigrationDatabase): Promise<void> {
+  if (!PG_ALLOW_DROP) throw new Error('resetPostgres: FLEDGE_TEST_PG_ALLOW_DROP is not 1')
   await database.query('DROP TABLE IF EXISTS jobs, events, fledge_migrations CASCADE')
 }
 

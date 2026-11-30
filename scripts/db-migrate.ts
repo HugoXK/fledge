@@ -29,31 +29,58 @@ const EXIT_FAILED = 1
 const EXIT_USAGE = 2
 const EXIT_NOT_CURRENT = 3
 
-function arg(name: string): string | null {
-  const index = process.argv.indexOf(name)
-  if (index === -1) return null
-  return process.argv[index + 1] ?? ''
+interface ParsedArgs {
+  status: boolean
+  apply: boolean
+  url: string | null
+}
+
+// #1421 review: the documented contract is exit 2 for an unknown flag, so argv
+// is validated before anything connects. An unknown token used to be ignored and
+// the run went on to a connect that could hang for a minute.
+function parseArgs(argv: string[]): ParsedArgs | { usage: string } {
+  const parsed: ParsedArgs = { status: false, apply: false, url: null }
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index] ?? ''
+    if (token === '--status') {
+      parsed.status = true
+      continue
+    }
+    if (token === '--apply') {
+      parsed.apply = true
+      continue
+    }
+    if (token === '--url') {
+      const value = argv[index + 1]
+      if (value === undefined || value.startsWith('--')) return { usage: '--url needs a value' }
+      parsed.url = value
+      index += 1
+      continue
+    }
+    return { usage: `unknown argument ${token}` }
+  }
+  return parsed
 }
 
 function main(): Promise<number> {
-  const status = process.argv.includes('--status')
-  const apply = process.argv.includes('--apply')
-  if (status && apply) {
+  const parsed = parseArgs(process.argv.slice(2))
+  if ('usage' in parsed) {
+    console.error(`db:migrate: ${parsed.usage}\n${USAGE}`)
+    return Promise.resolve(EXIT_USAGE)
+  }
+  if (parsed.status && parsed.apply) {
     console.error(`db:migrate: --status and --apply are different questions\n${USAGE}`)
     return Promise.resolve(EXIT_USAGE)
   }
-  const url = (arg('--url') ?? process.env.DATABASE_URL ?? '').trim()
+  const url = (parsed.url ?? process.env.DATABASE_URL ?? '').trim()
   if (url === '') {
     console.error(`db:migrate: no database named (pass --url or set DATABASE_URL)\n${USAGE}`)
     return Promise.resolve(EXIT_USAGE)
   }
-  if (process.argv.includes('--url') && arg('--url') === '') {
-    console.error(`db:migrate: --url needs a value\n${USAGE}`)
-    return Promise.resolve(EXIT_USAGE)
-  }
   const migrations = loadMigrations()
-  const pool = new Pool({ connectionString: url, max: 1 })
-  return run(pool, migrations, apply).finally(() => pool.end())
+  // #1421 review: a blackholed host must fail with a sentence, not hang boot.
+  const pool = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 5_000, statement_timeout: 10_000 })
+  return run(pool, migrations, parsed.apply).finally(() => pool.end())
 }
 
 async function run(pool: Pool, migrations: ReturnType<typeof loadMigrations>, apply: boolean): Promise<number> {
@@ -79,7 +106,7 @@ async function run(pool: Pool, migrations: ReturnType<typeof loadMigrations>, ap
       console.log('db:migrate: nothing to apply; database is current')
       return 0
     }
-    console.log(`db:migrate: applied ${String(result.applied.length)} migration(s); database is current`)
+    console.log(`db:migrate: applied ${String(result.ran.length)} migration(s); database is current`)
     return 0
   } catch (error) {
     if (error instanceof PendingMigrationsError || error instanceof SchemaNewerError) {

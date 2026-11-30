@@ -41,6 +41,8 @@ export interface MigrationStatus {
 }
 
 export interface MigrationResult extends MigrationStatus {
+  /** Versions this run executed; empty when the database was already current. */
+  ran: number[]
   /** True when the database was already current and nothing ran. */
   alreadyCurrent: boolean
 }
@@ -110,15 +112,21 @@ async function ensureTable(database: MigrationDatabase): Promise<void> {
   await database.query(CREATE_TABLE)
 }
 
-async function appliedVersions(database: MigrationDatabase): Promise<number[]> {
+// #1421 review: the read path must not create the bookkeeping table. A missing
+// table is not an error and not a reason to write — it is exactly "no version is
+// recorded", so every migration is pending and the operator sees the command
+// that creates it. `to_regclass` answers presence without touching the catalog.
+async function appliedVersions(database: MigrationDatabase): Promise<{ exists: boolean; applied: number[] }> {
+  const probe = await database.query('SELECT to_regclass($1) AS present', [MIGRATIONS_TABLE])
+  const present = probe.rows[0]?.present
+  if (present === null || present === undefined) return { exists: false, applied: [] }
   const result = await database.query(`SELECT version FROM ${MIGRATIONS_TABLE} ORDER BY version`)
-  return result.rows.map((row) => Number(row.version)).filter((version) => Number.isInteger(version))
+  return { exists: true, applied: result.rows.map((row) => Number(row.version)).filter((version) => Number.isInteger(version)) }
 }
 
-/** What the database has and what it lacks; writes nothing. */
+/** What the database has and what it lacks; reads only, never writes. */
 export async function migrationStatus(database: MigrationDatabase, available: Migration[] = loadMigrations()): Promise<MigrationStatus> {
-  await ensureTable(database)
-  const applied = await appliedVersions(database)
+  const { applied } = await appliedVersions(database)
   return { applied, pending: pendingMigrations(applied, available).map((migration) => migration.version) }
 }
 
@@ -139,16 +147,19 @@ export async function assertSchemaCurrent(database: MigrationDatabase, available
 
 /**
  * Apply every pending migration, recording each version after its file
- * returns. A current database gets a report and no statement beyond the two
- * reads, so the second run is the no-op the card asks for.
+ * returns. This is the only path that creates the bookkeeping table. A current
+ * database gets a report and no statement beyond the reads, so the second run
+ * is the no-op the card asks for.
  */
 export async function applyMigrations(database: MigrationDatabase, available: Migration[] = loadMigrations(), options: { onApplied?: (migration: Migration) => void } = {}): Promise<MigrationResult> {
-  await ensureTable(database)
-  const applied = await appliedVersions(database)
-  const pending = pendingMigrations(applied, available)
+  const { exists, applied } = await appliedVersions(database)
   const supported = available.length === 0 ? 0 : (available[available.length - 1]?.version ?? 0)
   const newestApplied = applied.length === 0 ? 0 : Math.max(...applied)
   if (newestApplied > supported) throw new SchemaNewerError(newestApplied, supported)
+  // Created only when absent, and only after the version check: a current
+  // database gets reads only, and a newer one is refused without a statement.
+  if (!exists) await ensureTable(database)
+  const pending = pendingMigrations(applied, available)
   const ran: number[] = []
   for (const migration of pending) {
     await database.query(migration.sql)
@@ -156,9 +167,12 @@ export async function applyMigrations(database: MigrationDatabase, available: Mi
     ran.push(migration.version)
     options.onApplied?.(migration)
   }
+  // `applied` keeps the status meaning (what the database has, after this run);
+  // `ran` is this run's own work. #1421 review: the two used to share a name.
   const after = [...applied, ...ran]
   return {
-    applied: ran,
+    applied: after,
+    ran,
     pending: pendingMigrations(after, available).map((migration) => migration.version),
     alreadyCurrent: pending.length === 0,
   }

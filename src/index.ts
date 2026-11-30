@@ -12,7 +12,9 @@ const config = loadConfig()
 // Either refusal is a sentence with the fix in it, and neither touches the
 // schema: only `npm run db:migrate -- --apply` moves it.
 if (config.databaseUrl !== null) {
-  const pool = new Pool({ connectionString: config.databaseUrl, max: 1 })
+  // #1421 review: a dead host must exit 1 with a sentence instead of hanging
+  // boot for as long as the TCP stack allows.
+  const pool = new Pool({ connectionString: config.databaseUrl, max: 1, connectionTimeoutMillis: 5_000, statement_timeout: 10_000 })
   try {
     await guardPostgresStartup(pool)
   } catch (error) {
