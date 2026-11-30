@@ -1419,6 +1419,12 @@ export class Jobs {
     // verified one.
     let contextBundle: { hash: string; json: string } | undefined
     if (rules !== undefined) {
+      // #1428 B1: the sealed contract is the third reader of the path slot, so it
+      // takes the same resolved pair the guard enforces (`pathGuardFor` below)
+      // and the page prints, rather than the operator columns. With the switch
+      // off `resolvedPolicy` returns those columns unchanged, so an off-mode
+      // bundle is byte-identical to the one this call sealed before.
+      const resolvedPaths = this.resolvedPolicy(repo)
       const sealed = compileContextBundle({
         repo: { id: repo.id, fullName: `${repo.owner}/${repo.name}`, defaultBranch: repo.default_branch },
         goal,
@@ -1437,7 +1443,7 @@ export class Jobs {
         // repository page (`app.ts:2536`) hashes `repo.goal` for the same reason.
         playbook: { version: null, text: playbookFor(flybot?.role ?? 'lead', teamLabelFor(repo.upstream_name), repo.goal) },
         contextFiles: rules.files.map((file) => ({ path: file.path, sha: file.sha256 })),
-        paths: { allow: splitPathPatterns(repo.allow_paths), deny: splitPathPatterns(repo.deny_paths) },
+        paths: { allow: splitPathPatterns(resolvedPaths.allowPaths), deny: splitPathPatterns(resolvedPaths.denyPaths) },
         branch: { base: baseBranch, name: null },
         required: { evidence: [], sections: [] },
         forbidden: [],

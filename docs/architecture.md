@@ -68,12 +68,14 @@ wins: the document the settings card saves in `policies(repo_id)` is
 authoritative when that row exists; the operator columns
 `repos.allow_paths`/`deny_paths` are the repository value only while no document
 row exists. That decision lives in one function, `repositoryPolicy()` in
-`src/lib/policy.ts`, and both readers call it — the job guard through
-`guardPolicy` in `src/jobs/service.ts`, and the repository page through
-`src/app.ts` into `src/views/pages.ts` — so the pair the page prints and the pair
-the guard enforces cannot drift apart; giving the guard a different source than
-the page is the defect `#1428` closed. Above the repository half the resolver
-precedence is per field, not per document: repository, else the user default,
+`src/lib/policy.ts`, and all three readers call it — the job guard through
+`guardPolicy` in `src/jobs/service.ts`, the repository page through
+`src/app.ts` into `src/views/pages.ts`, and the context bundle's `paths` at
+enqueue (`src/jobs/service.ts`) — so the pair the page prints, the pair the guard
+enforces and the pair the sealed contract hands the agent cannot drift apart;
+giving any of them a different source than the page is the defect `#1428`
+closed. Above the repository half the resolver precedence is per field, not per
+document: repository, else the user default,
 else the compiled default, so a repository that overrides only `deny_paths`
 still inherits the user's `allow_paths`. An empty value counts as absent and
 inherits, which also means a document row that leaves a field empty replaces the

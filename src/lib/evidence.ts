@@ -147,6 +147,12 @@ export function withPolicyHash(evidenceJson: string | null, policyHash: string |
       const parsed: unknown = JSON.parse(evidenceJson)
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed as Record<string, unknown>
     } catch {
+      // #1428 N4: a corrupt `evidence_json` cannot be preserved — it does not
+      // parse, so there is no key to keep — and the digest is the reason this
+      // write exists. It starts from an empty record, and the loss stays visible:
+      // the row then carries `policyHash` alone instead of the keys the old value
+      // may have had, which is the difference between "nothing was dropped" and
+      // "this record was rebuilt".
       existing = {}
     }
   }

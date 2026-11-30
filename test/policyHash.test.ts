@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { Store } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import { withPolicyHash } from '../src/lib/evidence.js'
-import { checkPathGuard } from '../src/lib/pathGuard.js'
+import { checkPathGuard, splitPathPatterns } from '../src/lib/pathGuard.js'
 import { effectivePolicyHash, guardPolicy, resolvePolicy, POLICY_HASH_PREFIX } from '../src/lib/policy.js'
 import { makeUser, MemoryMailer, testConfig } from './helpers.js'
 
@@ -37,7 +37,7 @@ test('changing only the user default changes the hash of a repository that inher
   const defaults = { allowPaths: null, denyPaths: null }
   const read = (userAllow: string | null): string => {
     const resolved = resolvePolicy({ mode: 'on', repository, user: { allowPaths: userAllow, denyPaths: null }, defaults })
-    return effectivePolicyHash({ allow: split(resolved.allowPaths), deny: split(resolved.denyPaths) })
+    return effectivePolicyHash({ allow: splitPathPatterns(resolved.allowPaths), deny: splitPathPatterns(resolved.denyPaths) })
   }
   assert.notEqual(read('src/*'), read('src/**,docs/*'), 'an inherited default is what the job ran under')
 })
@@ -47,7 +47,7 @@ test('changing only the user default leaves a fully overriding repository alone'
   const defaults = { allowPaths: null, denyPaths: null }
   const read = (userAllow: string | null): string => {
     const resolved = resolvePolicy({ mode: 'on', repository, user: { allowPaths: userAllow, denyPaths: null }, defaults })
-    return effectivePolicyHash({ allow: split(resolved.allowPaths), deny: split(resolved.denyPaths) })
+    return effectivePolicyHash({ allow: splitPathPatterns(resolved.allowPaths), deny: splitPathPatterns(resolved.denyPaths) })
   }
   assert.equal(read('src/*'), read('docs/*'), 'a repository that overrides both fields read neither default')
 })
@@ -59,11 +59,11 @@ test('recomputing from the stored value reproduces the recorded digest', () => {
     user: { allowPaths: 'src/*\ndocs/*', denyPaths: null },
     defaults: { allowPaths: null, denyPaths: null },
   })
-  const recorded = effectivePolicyHash({ allow: split(resolved.allowPaths), deny: split(resolved.denyPaths) })
+  const recorded = effectivePolicyHash({ allow: splitPathPatterns(resolved.allowPaths), deny: splitPathPatterns(resolved.denyPaths) })
   // An operator verifying a past decision reads the two columns back out of the
   // store and splits them the way the guard does.
   const stored = { allow_paths: resolved.allowPaths, deny_paths: resolved.denyPaths }
-  const replayed = effectivePolicyHash({ allow: split(stored.allow_paths), deny: split(stored.deny_paths) })
+  const replayed = effectivePolicyHash({ allow: splitPathPatterns(stored.allow_paths), deny: splitPathPatterns(stored.deny_paths) })
   assert.equal(replayed, recorded)
 })
 
@@ -230,7 +230,17 @@ test('a database written before the column gains it by ALTER and keeps its rows'
   }
 })
 
-function split(value: string | null | undefined): string[] {
-  if (value === null || value === undefined) return []
-  return value.split(/[\n,]+/).map((pattern) => pattern.trim()).filter((pattern) => pattern !== '')
-}
+// #1428 N2: the digest is only reproducible by a reader who splits the stored
+// value the way the guard does, so this file imports the guard's splitter
+// instead of re-deriving it: `normalize` folds backslashes and a leading `./`,
+// and a local `trim().split()` would hash `./src/*` as a different document
+// than the one the guard enforces.
+test('the digest splits a stored value the way the guard does', () => {
+  assert.deepEqual(splitPathPatterns('./src/*\n'), ['src/*'])
+  assert.equal(
+    effectivePolicyHash({ allow: splitPathPatterns('./src/*'), deny: [] }),
+    effectivePolicyHash({ allow: ['src/*'], deny: [] }),
+    'a prefix the guard normalises away is the same document',
+  )
+})
+
