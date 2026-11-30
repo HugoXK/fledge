@@ -1,0 +1,1 @@
+The replay document for a finished job now carries `events`: the newest 200 rows of its decision sequence in ascending id, each as `{id, kind, at, meta}`. Older events are named by the token `{field:"events", reason:"truncated"}` rather than dropped silently, and a `meta` key that names a credential keeps its name with the value `[redacted-key]`.
