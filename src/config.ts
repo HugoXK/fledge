@@ -9,6 +9,7 @@ import { DEFAULT_PAT_EXPIRY_DAYS } from './lib/tokens.js'
 import { registerRedactionSecrets, registerSecretKeyring } from './lib/secrets.js'
 import { DEFAULT_RATE_LIMIT_BUDGETS, type RateLimitBudgets } from './lib/rateLimit.js'
 import { parseManagementService, type ManagementServiceMode } from './management/mode.js'
+import { parsePolicyDocuments, type PolicyDocumentsMode } from './lib/policy.js'
 import { RETENTION_CLASSES, retentionDefaultWindows, retentionWindow, type RetentionId, type RetentionWindows } from '../scripts/lib/retention.mjs'
 
 export type RunnerMode = 'mock' | 'flybot'
@@ -80,6 +81,8 @@ export interface Config {
   // #540: how far the console adapters go for commands added after slice 1.
   // `off` (the default) is the route that existed before the contract.
   managementService: ManagementServiceMode
+  // #1391: user-default policy documents; `off` keeps the repository row alone.
+  policyDocuments: PolicyDocumentsMode
   // #464: `off` keeps the gateway's limiter and 429 bodies as they were; `on`
   // adds a per-tenant counter and `retryAt` to those 429s. It never splits the
   // bucket, so a typo cannot change who is admitted.
@@ -546,6 +549,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
         .filter((name) => name !== ''),
     },
     managementService: parseManagementService(text('MANAGEMENT_SERVICE', 'off')),
+    policyDocuments: parsePolicyDocuments(text('POLICY_DOCUMENTS', 'off')),
     gatewayTenantMetering: parseTenantMetering(text('GATEWAY_TENANT_METERING', 'off')),
     tokenEncryptionKey: encryptionKey,
     tokenEncryptionKeysFile: keysFileRaw === '' ? '' : resolve(keysFileRaw),

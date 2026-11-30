@@ -56,7 +56,7 @@ function usdBilled(prefix = ''): string {
 // restore check (#652) has to prove a fixture written by an older build still
 // migrates to exactly this number, and a literal in two places would let the
 // check and the migration disagree.
-export const SCHEMA_VERSION = 48
+export const SCHEMA_VERSION = 49
 
 export type UserStatus = 'onboarding' | 'pending' | 'approved' | 'rejected'
 export type UserRole = 'user' | 'admin' | 'superadmin'
@@ -852,6 +852,20 @@ export interface JobEventRow {
   role: string | null
   step: string | null
   meta: string | null
+}
+
+// #1391: the row shape of a policy document and the two fields the resolver reads.
+export interface PolicyRow {
+  user_id: string
+  repo_id: string | null
+  allow_paths: string | null
+  deny_paths: string | null
+  updated_at: string
+}
+
+export interface PolicyFields {
+  allowPaths: string | null
+  denyPaths: string | null
 }
 
 export interface TaskRelationRow {
@@ -1838,6 +1852,21 @@ CREATE TABLE IF NOT EXISTS job_events (
   meta TEXT
 );
 CREATE INDEX IF NOT EXISTS job_events_job_idx ON job_events(job_id, id DESC);
+
+-- #1391: guardrail policy documents. One row per user (repo_id NULL) and one per
+-- repository override; only the two path fields this slice resolves. The partial
+-- unique indexes are what make "one user default" and "one override per
+-- repository" true in the database rather than in the writer.
+CREATE TABLE IF NOT EXISTS policies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE,
+  allow_paths TEXT,
+  deny_paths TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS policies_user_default_idx ON policies(user_id) WHERE repo_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS policies_repo_idx ON policies(user_id, repo_id) WHERE repo_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS job_events_at_idx ON job_events(at);
 
 -- #247: one row per dispatch attempt. Its lease_epoch is the fence copied from
@@ -4135,6 +4164,40 @@ export class Store {
 
   listJobEvents(jobId: string, limit = 200): JobEventRow[] {
     return this.all<JobEventRow>('SELECT * FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT ?', jobId, limit)
+  }
+
+  // #1391: the two path fields a policy document carries. `repoId === null` reads
+  // the user default; a repository row is a separate row, never a copy, so a
+  // later change to the user default reaches every repository that has not
+  // overridden it.
+  getPolicy(userId: string, repoId: string | null): PolicyFields | undefined {
+    const row = repoId === null
+      ? this.get<PolicyRow>('SELECT * FROM policies WHERE user_id = ? AND repo_id IS NULL', userId)
+      : this.get<PolicyRow>('SELECT * FROM policies WHERE user_id = ? AND repo_id = ?', userId, repoId)
+    return row === undefined ? undefined : { allowPaths: row.allow_paths, denyPaths: row.deny_paths }
+  }
+
+  setPolicy(input: { userId: string; repoId?: string | null; allowPaths: string | null; denyPaths: string | null }): void {
+    const repoId = input.repoId ?? null
+    // A partial unique index cannot be an upsert target in every SQLite build, so
+    // the row is replaced: the read that follows is one row either way, and the
+    // transaction keeps a reader from seeing the gap.
+    this.dialect.exec('BEGIN IMMEDIATE')
+    try {
+      this.run('DELETE FROM policies WHERE user_id = ? AND repo_id IS ?', input.userId, repoId)
+      this.run(
+        'INSERT INTO policies (user_id, repo_id, allow_paths, deny_paths, updated_at) VALUES (?, ?, ?, ?, ?)',
+        input.userId,
+        repoId,
+        input.allowPaths,
+        input.denyPaths,
+        nowIso(),
+      )
+      this.dialect.exec('COMMIT')
+    } catch (error) {
+      this.dialect.exec('ROLLBACK')
+      throw error
+    }
   }
 
   getPostmortem(id: string): PostmortemRow | undefined {

@@ -61,6 +61,17 @@ token `{field:"events",reason:"truncated"}` — older events are not included. A
 decision answers `409 JOB_NOT_FINISHED`; the route is behind the same `ownedRepo`
 gate as the page, and it writes nothing.
 
+Guardrail policy documents (`#1391`, behind `POLICY_DOCUMENTS`, **off by
+default**) add a user-level default next to the repository row. The resolver
+precedence is per field, not per document: a repository's own `allow_paths` or
+`deny_paths` wins, then the user default, then the compiled-in default, so a
+repository that overrides only `deny_paths` still inherits the user's
+`allow_paths`. An empty value counts as absent and inherits. With the switch off
+the resolver returns the repository values unchanged, which is why the feature
+lands with no call-site change and no observable difference; the opt-out for a
+repository that wants *everything* allowed is `#1392`, because "empty inherits"
+removes the only way to say that today.
+
 The job page leads with one primary action (#865). The header picks it by what a
 reader must do first: *Acknowledge rule change* when a verification records an
 unacknowledged rule change, then *Execute this plan* for an approved plan, then
