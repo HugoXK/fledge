@@ -75,15 +75,19 @@ attributes unchanged inside a collapsed `<details class="job-detail">` named
 after the card; the operating state — result, evidence, PR verification,
 timeline, priority, relations, decision, plan approval, triage — stays visible.
 
-The timeline disclosure also carries the job page's one export link,
-`/repos/<id>/jobs/<jobId>/replay.json` (#1381). The link is rendered for every
-reader who reaches the page, because the page route and the export route take the
-same `ownedRepo` gate: a viewer outside the repository gets `404 REPO_NOT_FOUND`
-for the page itself, so there is no second permission to express and no
-`canExportReplay` parameter. The document is the allowlisted `fledge.replay/v1`
-contract (#1379); it adds no gate of its own, and events older than the export's
-window may be absent — the document names each missing value in `unknown` rather
-than inventing one.
+The job page carries one export link, `/repos/<id>/jobs/<jobId>/replay.json`
+(#1381, placed by #1386). It is rendered **outside** the timeline disclosure, so
+a reader who never expands the timeline still sees it, and it is rendered only
+when the job has reached a terminal status: the link consults the route's own
+predicate, `isTerminalStatus(job.status)`, because a running job's export answers
+`409 JOB_NOT_FINISHED` and a link to a dead end is worse than no link. Beyond
+that the page route and the export route take the same `ownedRepo` gate — a
+viewer outside the repository gets `404 REPO_NOT_FOUND` for the page itself, so
+there is no second permission to express and no `canExportReplay` parameter. The
+document is the allowlisted `fledge.replay/v1` contract (#1379); it adds no gate
+of its own. A truncated event window is **one** `{ field: 'events', reason:
+'truncated' }` token for the whole omission, not one entry per missing event;
+other absent or refused fields are named individually in `unknown`.
 
 Page messages are not per-page markup. `notificationStack` in
 `src/views/layout.ts` renders every `notice`/`error` a route hands the layout as
