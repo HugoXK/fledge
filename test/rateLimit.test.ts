@@ -237,6 +237,8 @@ test('the destructive routes ask the route-level limiter for their bucket, on th
     '/repos/:id/skill-source',
     '/repos/:id/instance/stop',
     '/repos/:id/settings',
+    '/repos/:id/policy',
+    '/settings/policy',
     '/repos/:id/delete',
     '/settings/tokens',
     '/settings/tokens/:id/revoke',
@@ -244,7 +246,7 @@ test('the destructive routes ask the route-level limiter for their bucket, on th
     '/admin/users/:id/reject',
     '/admin/users/:id/quota',
     '/admin/users/:id/delete',
-  ], 'the ten destructive registrations must carry the route-level limit')
+  ], 'the twelve destructive registrations must carry the route-level limit')
   const block = /const destructiveLimit = \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   assert.match(block, /max: 60,/, 'the ceiling has to stay stated in code')
   assert.match(block, /timeWindow: 60_000,/, 'the window has to stay stated in code')

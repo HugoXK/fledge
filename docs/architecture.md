@@ -67,10 +67,38 @@ precedence is per field, not per document: a repository's own `allow_paths` or
 `deny_paths` wins, then the user default, then the compiled-in default, so a
 repository that overrides only `deny_paths` still inherits the user's
 `allow_paths`. An empty value counts as absent and inherits. With the switch off
-the resolver returns the repository values unchanged, which is why the feature
-lands with no call-site change and no observable difference; the opt-out for a
-repository that wants *everything* allowed is `#1392`, because "empty inherits"
-removes the only way to say that today.
+the resolver returns the *repository argument it is handed* unchanged, which is
+why the feature lands with no call-site change and no observable difference: the
+one caller that matters, the job guard, still passes the repository row's
+columns, so `off` describes the guard's behaviour rather than rewriting it. The
+opt-out for a repository that wants *everything* allowed is `#1392`, because
+"empty inherits" removes the only way to say that today.
+
+The settings surface (`#1393`) edits those two documents and makes the level
+visible instead of pre-filling a value: the repository page marks each field as
+*overriding* (the repository row has a value), *inherited* (empty, and the user
+default supplies one) or the compiled default, and the settings page marks the
+user default as set or unset. The repository form posts to
+`/repos/:id/policy` behind the same `ownedRepo(…, true, true)` gate as the
+settings card and writes the row for the repository owner, so every member
+resolves the same documents; the user-default form posts to `/settings/policy`,
+takes the user from the session (a body naming another user is refused) and
+validates CSRF. With the switch off both controls render disabled with the
+reason, and both routes refuse the write rather than only hiding the form.
+
+**Do not set `POLICY_DOCUMENTS=on` before `#1392` merges.** Nothing reads the
+`policies` rows it saves: the job guard still builds its path set from the
+repository row's own `allow_paths`/`deny_paths` (`src/jobs/service.ts`, the plan
+override beside it), and `#1392` is the slice that moves those call sites onto
+`resolvePolicy`. The page therefore states two different things on purpose,
+because they are two different values: the *in force for the job guard right
+now* line prints the repository columns — the ones the guard reads — and the
+resolver's pair is labelled a preview that no one reads yet. The two path fields
+under *Advanced: operator settings* keep their labels marked *in force today*,
+so the page carries one authoritative editor of a value that already has an
+effect instead of two equal ones. This is the same rule the queue and the
+scheduler follow: a switch that turns on a reader is written by the slice that
+adds the reader.
 
 The job page leads with one primary action (#865). The header picks it by what a
 reader must do first: *Acknowledge rule change* when a verification records an

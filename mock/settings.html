@@ -54,6 +54,7 @@
     <a href="#account-access" data-allow-overflow>账户与访问</a>
     <a href="#model-providers" data-allow-overflow>模型</a>
     <a href="#notifications" data-allow-overflow>通知</a>
+    <a href="#user-policy" data-allow-overflow>策略</a>
     <a href="#feedback" data-allow-overflow>反馈</a>
   </nav>
   <section class="card" id="account-access">
@@ -122,6 +123,19 @@
       </div>
     </form>
     <p class="fine">审批和额度邮件不受这个开关影响。每日摘要默认在 9:00（Asia/Shanghai）发送。</p>
+  </section>
+
+    <section class="sub" id="user-policy" data-policy-disabled="1">
+    <h2>默认策略文档</h2>
+    <p class="muted">这是你的默认值；仓库没有自己的值时继承它，再往下才是编译默认。任务守卫要等 #1392 合并后才会读取这些值。</p>
+    <form method="post" action="#" class="form" data-mock-inert onsubmit="return false;">
+      <input type="hidden" name="csrf" value="mock-csrf" />
+      <label>允许修改路径（可选） <input name="allowPaths" value="" maxlength="2000" disabled /></label>
+      <p class="fine" data-policy-field="allowPaths" data-policy-state="unset">未设置：使用编译默认（不限制）</p>
+      <label>禁止修改路径（可选） <input name="denyPaths" value="" maxlength="2000" disabled /></label>
+      <p class="fine" data-policy-field="denyPaths" data-policy-state="unset">未设置：使用编译默认（不限制）</p>
+      <p class="fine">策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。</p>
+    </form>
   </section>
 
   </section>
