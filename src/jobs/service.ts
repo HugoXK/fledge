@@ -1,4 +1,5 @@
 import type { Config } from '../config.js'
+import { claimNextQueued } from './dispatch.js'
 import type { AlertView, JobRow, RepoRow, ScheduleOccurrenceRow, SecurityFindingWrite, Store, UserRow } from '../db.js'
 import { formatReviewOutcomeDetail, formatReviewOverrideDetail } from '../db.js'
 import type { Mailer, MailMessage } from '../email/mailer.js'
@@ -4605,8 +4606,9 @@ export class Jobs {
     const worker = `worker:${process.pid}`
     const leaseMs = 5 * 60_000
     for (;;) {
-      if (this.store.countRunningJobs() >= this.config.runner.maxActiveJobs) return
-      const job = this.store.claimQueuedJob(worker, leaseMs)
+      // #1387: the claim decision lives in `src/jobs/dispatch.ts`, typed against
+      // `QueueStore`, so it can be driven by a fake store with no SQLite in it.
+      const job = claimNextQueued(this.store, { worker, leaseMs, maxActive: this.config.runner.maxActiveJobs })
       if (job === undefined) return
       await this.dispatchClaimed(job, worker)
     }
