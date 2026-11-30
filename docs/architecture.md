@@ -75,6 +75,19 @@ attributes unchanged inside a collapsed `<details class="job-detail">` named
 after the card; the operating state — result, evidence, PR verification,
 timeline, priority, relations, decision, plan approval, triage — stays visible.
 
+Ownership is parsed but not yet authoritative (`#1394`, `src/lib/codeowners.ts`).
+A repository's `CODEOWNERS` is read from the first of GitHub's documented
+locations that exists — `.github/CODEOWNERS`, then the root `CODEOWNERS`, then
+`docs/CODEOWNERS` — and a changed path takes the **last** matching rule, which is
+the specification's precedence rather than the common first-match misreading.
+Rules are gitignore-shaped: a leading `/` anchors, `*` stops at a slash, `**`
+crosses it, a trailing `/` owns a directory's contents, and `!` is refused as a
+named error because the format has no negation. Owner tokens stay verbatim — no
+team lookup, no network — and a missing file and an unmatched path are different
+outcomes, because the fallback belongs to the routing slice. Nothing enforces
+these rules yet: the module has no call site, and this slice adds no routing,
+store or UI.
+
 The job page carries one export link, `/repos/<id>/jobs/<jobId>/replay.json`
 (#1381, placed by #1386). It is rendered **outside** the timeline disclosure, so
 a reader who never expands the timeline still sees it, and it is rendered only
