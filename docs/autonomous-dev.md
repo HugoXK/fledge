@@ -838,8 +838,12 @@ array, a function type, or a union of those with literal types allowed inside
 the union (`instancesUsed: boolean`, `x: A<B<C>>`). A lone literal, a call, any
 other operator or a lowercase right-hand side stays measured (`key: 'instance',`),
 and a dynamic `import(...)` call or a one-line `namespace` body with statements
-is code; ADR [0029](decisions/0029-coverage-measurement-semantics.md) records the
-rule and its residual. An uncovered added line is printed
+is code. A call signature member (`name(args): Type`, optional `readonly`,
+`<T>` and `?`, no body on the line) is a declaration by the same rule, because
+the name is followed by `(` and the `name: Type` test cannot see it; a head that
+carries a body or continues on the next line stays measured. ADR
+[0029](decisions/0029-coverage-measurement-semantics.md) records the rule and its
+residual. An uncovered added line is printed
 as `path:line` in the step log, so the fix is a test for that line rather than a
 request for a higher total. A changed file the report has no row for is the same
 failure: Node prints a file only when the suite loaded it, so a new module no test

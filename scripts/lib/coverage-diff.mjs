@@ -7,8 +7,9 @@
 // The report is Node's test-runner report. It lists only the *uncovered* lines,
 // so a line is judged by that list rather than by a per-line hit count. Which
 // changed lines are measured is a line-shape rule, not a promise that the report
-// agrees: comments, static imports, declaration heads and declaration members
-// whose right-hand side is a type expression are exempt, because no test can
+// agrees: comments, static imports, declaration heads, declaration members
+// whose right-hand side is a type expression, and call signatures
+// (`name(args): Type` with no body on the line) are exempt, because no test can
 // execute them, while a line that carries a value, a call or an operator is
 // measured. ADR 0029 (`docs/decisions/0029-coverage-measurement-semantics.md`)
 // records the rule and its residual.
@@ -121,6 +122,45 @@ function isDeclarationMember(trimmed) {
   return match !== null && isTypeExpression(match[2])
 }
 
+// #1420: a call signature declares a method, and the `name: Type` rule above
+// cannot see it — the name is followed by `(`, not `:`. `MEMBER_NAME` never
+// matches a call signature, so every method declared inside an `interface`
+// joined the changed-lines denominator and `#1418` read 6/256 on a diff whose
+// added lines are declarations no test can execute.
+//
+// The head is `name` with optional `readonly`, optional `<T>` and optional `?`,
+// then a balanced parameter list and a `: Type` annotation. A line that carries
+// a body stays measured (`): void {`), and so does a head that continues on the
+// next line (`claimNextQueued(`): those run when the method is called. Whether
+// the line sits inside an `interface` is not consulted — the block is not read.
+const CALL_SIGNATURE_HEAD = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^<>]*>)?\??\s*\(/
+
+function isCallSignature(trimmed) {
+  // `new (x: string): Foo` is a construct signature and `get value(): string` an
+  // accessor member: ADR 0029 names both as residuals this rule does not take,
+  // and `new` would otherwise read as a method named "new". A method that is
+  // literally called `get`/`set`/`new` keeps its `(` directly, so it is exempt.
+  if (/^(?:new|get|set)\s/.test(trimmed)) return false
+  const head = CALL_SIGNATURE_HEAD.exec(trimmed)
+  if (head === null) return false
+  // The parameter list may nest a function type: `on(cb: (row: Row) => void): void`.
+  let depth = 0
+  let close = -1
+  for (let index = head[0].length - 1; index < trimmed.length; index += 1) {
+    if (trimmed[index] === '(') depth += 1
+    else if (trimmed[index] === ')' && --depth === 0) {
+      close = index
+      break
+    }
+  }
+  if (close === -1) return false
+  let rest = trimmed.slice(close + 1).trim()
+  if (rest.endsWith(',') || rest.endsWith(';')) rest = rest.slice(0, -1).trim()
+  if (rest === '' || rest.endsWith('{') || rest.endsWith('=')) return false
+  const annotation = /^:\s*(.+)$/.exec(rest)
+  return annotation !== null && isTypeExpression(annotation[1])
+}
+
 // `namespace A { const x = 1 }` runs statements on the same line; the header
 // `namespace A {` and an empty body (comments aside) declare only. The keyword
 // list this replaces measured neither, so it hid an executable body.
@@ -148,6 +188,7 @@ export function isMeasuredLine(line) {
   if (/^(?:type|interface|declare)\b/.test(trimmed)) return false
   if (/^(?:export\s+)?(?:declare\s+)?namespace\b/.test(trimmed)) return !namespaceIsDeclaration(trimmed)
   if (isDeclarationMember(trimmed)) return false
+  if (isCallSignature(trimmed)) return false
   if (!/[A-Za-z0-9_$]/.test(trimmed)) return false
   return true
 }
