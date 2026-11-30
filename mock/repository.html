@@ -372,6 +372,19 @@
       </div>
       <p class="fine">平台只通过 GitHub API 读取元数据、创建 fork 和分支/PR；不会 clone 到公共磁盘。</p>
     </div>
+        <div class="card" id="repo-policy" data-policy-disabled="1">
+      <h2>策略文档</h2>
+      <p class="muted">这里只写这个仓库自己的值；留空表示继承你的用户默认，再往下才是编译默认。</p>
+      <form method="post" action="#" class="form" data-mock-inert onsubmit="return false;">
+        <input type="hidden" name="csrf" value="mock-csrf" />
+        <label>允许修改路径（可选） <input name="allowPaths" value="" maxlength="2000" disabled /></label>
+        <p class="fine" data-policy-field="allowPaths" data-policy-state="default">编译默认（不限制）</p>
+        <label>禁止修改路径（可选） <input name="denyPaths" value="" maxlength="2000" disabled /></label>
+        <p class="fine" data-policy-field="denyPaths" data-policy-state="default">编译默认（不限制）</p>
+        <p class="fine">生效值 <code data-policy-resolved="allowPaths">不限制</code> · <code data-policy-resolved="denyPaths">不限制</code></p>
+        <p class="fine">策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。</p>
+      </form>
+    </div>
   </section></section><section class="repo-section" id="danger" data-repo-section="danger" aria-labelledby="repo-tab-danger"><section class="card">
     <h2>危险操作</h2>
     <p class="muted">这里的操作只影响 Fledge 连接，不会删除 GitHub 仓库。停止调度会保留实例和历史；停止工作区会停止容器；删除会移除连接、实例、任务和 token。</p>
