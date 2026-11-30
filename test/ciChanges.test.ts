@@ -31,7 +31,6 @@ test('a docs-only diff classifies as documentation and keeps the suite runnable'
     visual: false,
     deps: false,
     db: false,
-    postgres: false,
     docker: false,
     workflows: false,
     codeql: false,
@@ -218,67 +217,6 @@ test('the deploy job starts only on a deploy flag, runs the syntax checks, and c
   assert.match(ciOk, /needs: \[[^\]]*\bdeploy-check\b/, 'ci-ok-head must accept a skipped deploy-check only through the flag')
 })
 
-// #1388: `db/postgres/` is a second schema for `jobs` and `events`, and no other
-// job in the workflow can read it — `restore-drill` inspects the SQLite file and
-// the SQLite suite never opens a server. Four things have to agree or the DDL
-// merges unchecked: the flag exists, the job reads it, `ci-ok` requires the job,
-// and `ci-ok` binds its skip to this flag rather than to `db`.
-const POSTGRES_INPUTS = [
-  'db/postgres/0001-jobs-and-events.sql',
-  'src/lib/pgMigrations.ts',
-  'src/lib/pgGuard.ts',
-  'scripts/db-migrate.ts',
-  'src/store.ts',
-  'src/db.ts',
-  'test/postgresMigrations.test.ts',
-]
-
-test('a Postgres schema, loader or store-seam change starts the server job', () => {
-  for (const path of POSTGRES_INPUTS) {
-    assert.equal(classifyChanges([path]).postgres, true, `${path} is read by the migration job, so its flag must be on`)
-  }
-
-  // Narrower than `db` on purpose: a backup-script diff never opens a server, and
-  // a docs-only diff opens nothing at all. Both must leave the job skipped.
-  assert.equal(classifyChanges(['scripts/lib/backup-crypto.mjs']).postgres, false, 'a backup change needs no Postgres server')
-  assert.equal(classifyChanges(['scripts/restore-drill-ci.mjs']).postgres, false, 'the restore drill reads the SQLite file')
-  assert.equal(classifyChanges(['docs/deploy.md']).postgres, false, 'a doc diff cannot break the DDL')
-  assert.equal(classifyChanges(['src/jobs/service.ts']).postgres, false, 'application code outside the seam is not a schema input')
-})
-
-test('the migration job boots a real server, applies the schema, and ci-ok binds its skip to the flag', async () => {
-  const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/ci.yml', import.meta.url)), 'utf8')
-  assert.match(
-    jobBlock(workflow, 'changes'),
-    /postgres: \$\{\{ steps\.classify\.outputs\.postgres \}\}/,
-    'an output the changes job does not publish arrives at ci-ok as missing, which fails closed',
-  )
-
-  const job = jobBlock(workflow, 'postgres-migrations')
-  assert.match(job, /if: needs\.changes\.outputs\.postgres == 'true'/, 'the job must start on its own flag')
-  assert.match(job, /^    needs: changes$/m, 'the job depends on the classifier like every other conditional job')
-  // A fake or an in-memory shim cannot parse the DDL, so the job has to own a
-  // service container; asserting the image keeps it from quietly degrading to a
-  // unit test with a Postgres-shaped mock.
-  assert.match(job, /^    services:$/m, 'the DDL needs a real server, not a stub')
-  assert.match(job, /image: postgres:16\r?\n/, 'the service pins the version the schema is written for')
-  assert.match(job, /--health-cmd "[^"]*pg_isready/m, 'without a health check the first statement races initdb')
-  assert.match(job, /npm run db:migrate -- --apply/, 'the job must run the operator command, not a lookalike')
-  assert.match(job, /FLEDGE_TEST_PG_URL: postgres:/, 'the suite reads this variable to leave its integration cases unskipped')
-
-  assert.match(
-    jobBlock(workflow, 'ci-ok-head'),
-    /needs: \[[^\]]*\bpostgres-migrations\b/,
-    'ci-ok-head must wait on the job, or the required context never sees it',
-  )
-  const { REQUIRED_JOBS, SKIP_WHEN } = (await import('../scripts/ci-ok.mjs')) as {
-    REQUIRED_JOBS: string[]
-    SKIP_WHEN: Record<string, string>
-  }
-  assert.ok(REQUIRED_JOBS.includes('postgres-migrations'), 'a job the aggregate does not require can fail without failing the merge')
-  assert.equal(SKIP_WHEN['postgres-migrations'], 'postgres', 'a skip is only acceptable when the postgres flag is false')
-})
-
 test('an empty diff runs everything, because an unreadable diff must not shrink the gate', () => {
   assert.deepEqual(classifyChanges([]), allGateChanges())
   assert.equal(allGateChanges().visual, true, 'the fallback must start the matrix too; a missing flag would read as "not applicable"')
@@ -289,7 +227,6 @@ test('an empty diff runs everything, because an unreadable diff must not shrink 
     visual: true,
     deps: true,
     db: true,
-    postgres: true,
     docker: true,
     workflows: true,
     codeql: true,

@@ -11,11 +11,6 @@ export interface GateChanges {
   visual: boolean
   deps: boolean
   db: boolean
-  // #1388: the Postgres schema, its loader and the operator migration command.
-  // Separate from `db`, which is the SQLite file: a backup-script diff cannot
-  // tell whether the DDL still applies, and the `postgres-migrations` job has to
-  // run on the SQL/loader diff rather than on any database-shaped one.
-  postgres: boolean
   docker: boolean
   workflows: boolean
   codeql: boolean
@@ -30,7 +25,6 @@ export declare function isDependencyPath(path: string): boolean
 export declare function isDbPath(path: string): boolean
 export declare function isWorkflowPath(path: string): boolean
 export declare function isDeployPath(path: string): boolean
-export declare function isPostgresPath(path: string): boolean
 export declare function isDockerInputPath(path: string): boolean
 export declare function allGateChanges(): GateChanges
 export declare function classifyChanges(paths: string[]): GateChanges

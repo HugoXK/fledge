@@ -96,10 +96,11 @@ export const SKIP_WHEN = {
   docker: 'docker',
   audit: 'deps',
   'restore-drill': 'db',
-  // #1388: bound to the flag that starts it. `db` would accept a skip on a
-  // backup-script diff, which is the one diff the job cannot read; `postgres`
-  // is set by exactly the paths whose SQL or loader the job exercises.
-  'postgres-migrations': 'postgres',
+  // #1388's `postgres-migrations` is deliberately absent: it carries no job-level
+  // `if:` and runs on every event, so a `skipped` there is a broken workflow
+  // rather than a category the diff did not reach. Binding it to a flag would
+  // also need the flag published from `changes`, and `changes` is required —
+  // `gate-compare.mjs` refuses a required job whose keys differ from base.
   'action-pins': 'workflows',
   'workflow-lint': 'workflows',
   'reserved-contexts': 'workflows',

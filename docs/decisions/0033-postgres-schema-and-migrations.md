@@ -70,13 +70,18 @@ Two temptations were rejected before this decision was written.
    the `jobs_one_active_per_repo` partial unique index
    (`db/postgres/0001-jobs-and-events.sql:107`) are carried; the constraints wait
    for the slice that owns both sides.
-6. **One CI job boots a real server.** `postgres-migrations` in
-   `ci.yml:575` runs on a `postgres:16` service container when the diff reaches
-   the schema, its loader, the CLI or the store seam, applies the schema, applies
-   it again, and asserts the status. It is in `REQUIRED_JOBS`
-   (`scripts/ci-ok.mjs:52`) and its skip is bound to the `postgres` flag
-   (`scripts/ci-ok.mjs:102`), not to `db`: a backup-script change needs no
-   server, and a schema change needs no restore drill.
+6. **One CI job boots a real server, unconditionally.** `postgres-migrations`
+   in `ci.yml:582` runs on a `postgres:16` service container, applies the schema,
+   applies it again, and asserts the status. It is in `REQUIRED_JOBS`
+   (`scripts/ci-ok.mjs:52`) and carries no job-level `if:`, because the flag it
+   would have read cannot exist: that flag has to be published from the
+   `changes` job's `outputs:`, `changes` is itself required, and
+   `scripts/lib/gate-compare.mjs` refuses a required job whose keys differ from
+   the base tree — measured on the pull request that added this job, where
+   `ci-ok` answered `1 required job(s) did not pass` and named the added output
+   as the difference. One throwaway container per pull request is cheaper than a
+   gate that cannot pass, and it is `mock-check`'s decision: a gate a classifier
+   can switch off is a gate a bad classifier can switch off.
 
 ## Consequences
 

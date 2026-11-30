@@ -280,3 +280,57 @@ test('the UI mock snapshot is a required pull-request job', async () => {
   const { SKIPPABLE_ON } = (await import('../scripts/ci-ok.mjs')) as { SKIPPABLE_ON: Record<string, string[]> }
   assert.equal(SKIPPABLE_ON['mock-check'], undefined, 'any diff can stale the snapshot, so this job is never skippable')
 })
+
+// #1388: `db/postgres/` carries the `jobs` and `events` DDL, and no other job
+// can read it — `restore-drill` restores the SQLite file and the SQLite suite
+// never opens a server. The job that boots Postgres is therefore required, and
+// it is unconditional: the path filter it was written with needed a flag
+// published from `changes`, `changes` is itself a required job, and
+// `scripts/lib/gate-compare.mjs` refuses a required job whose keys differ from
+// the base tree. Measured on the pull request that added this job, `ci-ok`
+// answered `1 required job(s) did not pass` and named the added output, so a
+// `postgres` flag makes the gate un-passable rather than narrower. Pinning the
+// three halves here keeps them from drifting apart: the job, the aggregate's
+// `needs`, and the required list.
+test('the Postgres migration job is required, unconditional, and boots a real server', async () => {
+  const required = await requiredJobs()
+  assert.ok(
+    required.includes('postgres-migrations'),
+    'scripts/ci-ok.mjs REQUIRED_JOBS must name postgres-migrations; a job the aggregate does not require can fail without failing the merge gate',
+  )
+
+  const workflow = readFileSync(workflowPath, 'utf8')
+  const jobStart = workflow.indexOf('\n  postgres-migrations:')
+  assert.ok(jobStart !== -1, 'ci.yml must declare the postgres-migrations job')
+  const rest = workflow.slice(jobStart + 1)
+  const nextJob = rest.search(/\n  [a-z][a-z0-9-]*:\n/)
+  const block = nextJob === -1 ? rest : rest.slice(0, nextJob)
+
+  // `if:` and `needs: changes` are the two shapes of a path filter, and either
+  // one re-introduces the flag that cannot be published.
+  assert.doesNotMatch(block, /if: needs\.changes\.outputs\./, 'the job must not be conditional on a classifier flag')
+  assert.doesNotMatch(block, /needs: changes/, 'an unconditional job must not wait on the classifier')
+  // A duplicate display name is refused by `gate-compare.mjs`; the id and the
+  // `name:` are what GitHub publishes as the check-run the aggregate reads.
+  assert.match(block, /^    name: postgres-migrations$/m, 'the check-run name is the job id, exactly once in the workflow tree')
+
+  // A fake or an in-memory shim cannot parse DDL, so the job has to own a
+  // service container; asserting the image keeps it from quietly degrading to a
+  // unit test with a Postgres-shaped mock.
+  assert.match(block, /^    services:$/m, 'the DDL needs a real server, not a stub')
+  assert.match(block, /image: postgres:16\r?\n/, 'the service pins the version the schema is written for')
+  assert.match(block, /--health-cmd "[^"]*pg_isready/m, 'without a health check the first statement races initdb')
+  const applies = block.match(/npm run db:migrate -- --apply/g) ?? []
+  assert.equal(applies.length, 2, 'the job applies the schema to an empty database and applies it again, or the idempotency the loader promises is untested')
+  assert.match(block, /npm run db:migrate -- --status/, 'the operator read (`--status`) is the one an operator trusts after the fact')
+  assert.match(block, /FLEDGE_TEST_PG_URL: postgres:/, 'the suite reads this variable to leave its integration cases unskipped')
+
+  const aggregateStart = workflow.indexOf('\n  ci-ok-head:')
+  assert.ok(aggregateStart !== -1, 'ci.yml must declare the ci-ok-head job')
+  const needs = /needs:\s*\[([^\]]*)\]/.exec(workflow.slice(aggregateStart))
+  assert.ok(needs !== null, 'the aggregate must declare needs as an inline list so it can be read here')
+  assert.match(needs[1]!, /\bpostgres-migrations\b/, 'ci-ok-head must wait on the job, or the required context never sees it')
+
+  const { SKIP_WHEN } = (await import('../scripts/ci-ok.mjs')) as { SKIP_WHEN?: Record<string, string> }
+  assert.equal(SKIP_WHEN?.['postgres-migrations'], undefined, 'a skipped run here is a broken workflow, not a diff the job could not read')
+})
