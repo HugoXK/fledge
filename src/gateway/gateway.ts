@@ -18,6 +18,8 @@ import { rateLimitKey, RateLimiter } from '../lib/rateLimit.js'
 import { incCounter } from '../lib/metrics.js'
 import { GATEWAY_SCOPE } from '../lib/tokens.js'
 import { authenticateApiToken, type ApiTokenAuth } from '../lib/apiToken.js'
+import type { SpanHandle } from '../lib/otel.js'
+import { endModelSpan, startModelSpan, type ModelCharge, type ModelSpanEnd } from './modelSpan.js'
 
 interface GatewayDeps {
   config: Config
@@ -307,6 +309,16 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
     let targetName: { modelId: string; label: string; providerId: string | null; providerLabel: string | null; providerRegion: string | null; model: string } | null = null
     let upstream: Awaited<ReturnType<typeof upstreamRequest>> | null = null
     let lastFailure: { status: number; text: string; headers: Record<string, string> } | null = null
+    // #1406: one CLIENT span per model call, opened at the first attempt and
+    // closed exactly once where the ledger row is written (or where the call
+    // fails), so its numbers are the row's numbers rather than a second guess.
+    let modelSpan: SpanHandle | null = null
+    let modelSpanEnded = false
+    const finishModelSpan = (status: 'OK' | 'ERROR', end: ModelSpanEnd | null, error?: string): void => {
+      if (modelSpan === null || modelSpanEnded) return
+      modelSpanEnded = true
+      endModelSpan(modelSpan, status, end, error)
+    }
 
     for (const candidate of candidates) {
       if (candidate !== undefined) {
@@ -358,6 +370,13 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         'user-agent': 'fledge/0.1',
       }
       const attemptName = { modelId: candidate?.id ?? attemptTarget.model, label: candidate?.label ?? attemptTarget.model }
+      if (modelSpan === null) {
+        // ADR 0034: the span is named for the model the call asked for, not the
+        // fallback that answered; `gen_ai.response.model` names the latter. The
+        // prompt is hashed here, before the request leaves, and only when the
+        // caller sent messages — an unhashable body is omitted, never recorded.
+        modelSpan = startModelSpan({ jobId, requestModel: attemptTarget.model, messages: Array.isArray(body.messages) ? body.messages : undefined })
+      }
       let answer: Awaited<ReturnType<typeof upstreamRequest>>
       try {
         answer = await upstreamRequest(attemptUrl, attemptHeaders, JSON.stringify(payload), stream ? 30 * 60_000 : 3 * 60_000, pinned === null ? undefined : pinnedLookup(pinned.addresses))
@@ -397,6 +416,7 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       // No winner means no fallback pair to record; a fallback from an earlier
       // call is left as it is rather than cleared by a failed call.
       recordModel(null, null)
+      finishModelSpan('ERROR', null, lastFailure === null ? 'upstream unreachable' : `upstream ${lastFailure.status}`)
       if (lastFailure !== null) return reply.code(lastFailure.status).headers(lastFailure.headers).send(lastFailure.text)
       return reply.code(502).send({ error: { type: 'provider_error', message: 'The model provider could not be reached.' } })
     }
@@ -419,6 +439,8 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
     }, fellBack)
     const funded = target.platformFunded
     const targetModel = target.model
+    const responseModel = target.model
+    const provider = targetName.providerLabel || targetName.providerId || 'fledge'
     const costFromHeader = headerCost(upstream.headers)
     const writeHeaders = forwardHeaders(upstream.headers)
     Object.assign(writeHeaders, quotaHeaders())
@@ -432,10 +454,13 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       // #701: a stream ends once, either cleanly or in an error. Both paths are
       // one attempt the user consumed, so both write exactly one ledger row.
       let finished = false
-      const finishOnce = (usageValue: unknown): void => {
+      const finishOnce = (usageValue: unknown, failed = false): void => {
         if (finished) return
         finished = true
-        finishCost(usageValue)
+        const charge = finishCost(usageValue)
+        // A stream is not materialised, so the ADR's rule applies: the response
+        // digest is omitted rather than buffering the body to produce one.
+        finishModelSpan(failed ? 'ERROR' : 'OK', { provider, responseModel, charge, response: null })
       }
       upstream.res.on('data', (chunk: Buffer) => {
         reply.raw.write(chunk)
@@ -462,7 +487,7 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         // The provider died mid-flight: record the attempt rather than losing it
         // from the ledger. No usable usage block survived the cut, so the row is
         // `unknown` unless the provider billed it with a cost header.
-        finishOnce(usage)
+        finishOnce(usage, true)
       })
       return
     }
@@ -475,20 +500,32 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       const parsed = JSON.parse(text) as { usage?: unknown }
       usage = parsed.usage ?? null
     } catch {}
-    if (upstream.status >= 200 && upstream.status < 300) finishCost(usage)
+    if (upstream.status >= 200 && upstream.status < 300) {
+      const charge = finishCost(usage)
+      // The body is materialised here, so the exact bytes can be hashed; the text
+      // itself never reaches an attribute.
+      finishModelSpan('OK', { provider, responseModel, charge, response: text })
+    } else {
+      // A refused call writes no ledger row, so there is no cost to report — but
+      // the attempt still happened, and a span left open would never be exported.
+      finishModelSpan('ERROR', null, `upstream ${String(upstream.status)}`)
+    }
     reply
       .code(upstream.status)
       .headers(writeHeaders)
       .send(text)
 
-    function finishCost(usageValue: unknown): void {
-      if (!funded) return
+    function finishCost(usageValue: unknown): ModelCharge {
+      // No ledger row means no cost: unknown, and the token counts stay off the
+      // span because there is no row to agree with (ADR 0034).
+      const noRow: ModelCharge = { usd: 0, currency: null, known: false, usage: usageValue }
+      if (!funded) return noRow
       const repoId = authed.token.repo_id ?? null
       const meta = JSON.stringify({ model: targetModel, usage: usageValue, ms: Date.now() - started })
       if (costFromHeader !== null) {
         // The provider's own figure is the charge; it carries no price table.
         recordKnown(costFromHeader, meta, { currency: 'USD', model: targetModel, priceSnapshot: null })
-        return
+        return { usd: costFromHeader, currency: 'USD', known: true, usage: usageValue }
       }
       const priced = requestCost(usageValue, targetModel, priceTable)
       if (priced.known) {
@@ -497,7 +534,7 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
           model: priced.model,
           priceSnapshot: JSON.stringify(priced.snapshot),
         })
-        return
+        return { usd: priced.amount, currency: priced.currency, known: true, usage: usageValue }
       }
       // A call that cannot be priced is unknown, not free. The row is written so
       // the spend stays a lower bound, and the refusal is named one level below
@@ -513,6 +550,7 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         store.recordJobEvent({ jobId, repoId, userId: authed.user.id, kind: 'request.cost_unknown', step: 'gateway', meta: priced.reason })
       }
       log.warn('gateway cost unknown', { user: authed.user.login, model: targetModel, reason: priced.reason, ...(jobId === null ? {} : { trace: jobId }) })
+      return noRow
     }
 
     function recordKnown(costUsd: number, meta: string, detail: UsageDetail): void {

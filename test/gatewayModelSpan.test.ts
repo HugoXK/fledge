@@ -1,0 +1,186 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { buildApp } from '../src/app.js'
+import type { Config } from '../src/config.js'
+import { Store } from '../src/db.js'
+import { flushOtel } from '../src/lib/otel.js'
+import { randomToken, sha256Hex } from '../src/lib/secrets.js'
+import { MockRunner } from '../src/jobs/mock.js'
+import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
+
+// #1406: the model call is the one place a cost is caused, so it is the one
+// place a trace can attribute it. These cases drive the real handler against a
+// fake upstream and read the OTLP payload the exporter would post — no live
+// provider, no collector: the acceptance bar in the card, and the content rule
+// from ADR 0034, checked on the serialised bytes rather than on the code.
+
+interface OtlpSpan {
+  traceId: string
+  name: string
+  kind: number
+  attributes: Array<{ key: string; value: Record<string, unknown> }>
+  status: { code: number }
+}
+
+interface SpanContext {
+  store: Store
+  config: Config
+  token: string
+  spans: OtlpSpan[]
+  app: { inject: (input: unknown) => Promise<{ statusCode: number; body: string }> }
+}
+
+function attributes(span: OtlpSpan): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const entry of span.attributes) {
+    const value = entry.value
+    out[entry.key] = value.stringValue ?? value.intValue ?? value.doubleValue ?? value.boolValue
+  }
+  return out
+}
+
+async function withGateway(answer: (request: IncomingMessage, response: ServerResponse) => Promise<void>, run: (context: SpanContext) => Promise<void>): Promise<void> {
+  const spans: OtlpSpan[] = []
+  const collector = await startFakeServer(async (request, response) => {
+    const payload = JSON.parse((await readBody(request)).toString('utf8')) as { resourceSpans: Array<{ scopeSpans: Array<{ spans: OtlpSpan[] }> }> }
+    for (const resource of payload.resourceSpans) for (const scope of resource.scopeSpans) spans.push(...scope.spans)
+    response.writeHead(200).end()
+  })
+  const upstream = await startFakeServer(answer)
+  const config = testConfig({
+    llm: { baseUrl: `${upstream.url}/v1`, key: 'platform-key', model: 'platform-model', pricePerTokenUsd: 0.0000002 },
+    otel: { endpoint: collector.url, serviceName: 'fledge' },
+  })
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'span-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_span', userId: user.id, owner: 'o', name: 'n', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_span', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '' })
+    const token = `flg_${randomToken(32)}`
+    store.createApiToken({ id: 'tok_span', userId: user.id, kind: 'job', name: 'job:job_span', tokenHash: sha256Hex(token), prefix: token.slice(0, 8), repoId: repo.id, expiresAt: null })
+    await run({ store, config, token, spans, app: built.app })
+  } finally {
+    await built.close()
+    await upstream.close()
+    await collector.close()
+  }
+}
+
+async function chat(context: SpanContext, messages: unknown): Promise<{ statusCode: number; body: string }> {
+  const response = await context.app.inject({
+    method: 'POST',
+    url: '/v1/chat/completions',
+    headers: { authorization: `Bearer ${context.token}`, 'content-type': 'application/json' },
+    payload: { model: 'platform-model', messages },
+  })
+  // Export is a flush, not a timer: the test reads the bytes the worker would POST.
+  await flushOtel()
+  return response
+}
+
+test('a model call ends one span carrying the GenAI attributes and the ledger cost', async () => {
+  await withGateway(async (request, response) => {
+    await readBody(request)
+    json(response, 200, { id: 'a', choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } })
+  }, async (context) => {
+    const response = await chat(context, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.statusCode, 200)
+
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined, `one chat span is exported, saw ${context.spans.map((span) => span.name).join(', ')}`)
+    const attrs = attributes(model)
+    assert.equal(model.name, 'chat platform-model')
+    assert.equal(model.kind, 3, 'a model call is a CLIENT span, not INTERNAL')
+    assert.equal(attrs['gen_ai.operation.name'], 'chat')
+    assert.equal(attrs['gen_ai.provider.name'], 'fledge')
+    assert.equal(attrs['gen_ai.request.model'], 'platform-model')
+    assert.equal(attrs['gen_ai.response.model'], 'platform-model')
+    assert.equal(attrs['gen_ai.usage.input_tokens'], 7)
+    assert.equal(attrs['gen_ai.usage.output_tokens'], 3)
+    assert.equal(attrs['fledge.job.id'], 'job_span')
+    assert.equal(attrs['fledge.cost.currency'], 'USD')
+    assert.equal(attrs['fledge.cost.known'], true)
+    // The row the call just wrote is the truth; a literal here would only restate
+    // the price table that produced it.
+    const row = context.store.get<{ cost_usd: number }>('SELECT cost_usd FROM quota_ledger ORDER BY at DESC LIMIT 1')
+    assert.ok(row !== undefined, 'the call wrote a ledger row')
+    assert.equal(Number(attrs['fledge.cost.usd']), Number(row.cost_usd), 'the span carries the row cost, not an estimate')
+    assert.equal(model.status.code, 1)
+    assert.match(model.traceId, /^[0-9a-f]{32}$/)
+  })
+})
+
+test('an upstream that refuses the call still exports one span, as ERROR and with no cost', async () => {
+  await withGateway(async (request, response) => {
+    await readBody(request)
+    json(response, 400, { error: { message: 'bad request' } })
+  }, async (context) => {
+    const response = await chat(context, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.statusCode, 400)
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined, `a refused call is still a span, saw ${context.spans.map((span) => span.name).join(', ')}`)
+    assert.equal(model.status.code, 2, 'ERROR, not an open span the exporter never sees')
+    const attrs = attributes(model)
+    assert.equal(attrs['fledge.cost.known'], false, 'no ledger row, so the cost is unknown rather than zero')
+    assert.equal('fledge.cost.usd' in attrs, false)
+  })
+})
+
+test('the exported span carries the prompt and response hash and length, never their text', async () => {
+  const prompt = 'PROMPT-CANARY-9f3a'
+  const reply = 'RESPONSE-CANARY-41c2'
+  const answerBody = { id: 'b', choices: [{ message: { role: 'assistant', content: reply } }], usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } }
+  await withGateway(async (request, response) => {
+    await readBody(request)
+    json(response, 200, answerBody)
+  }, async (context) => {
+    const messages = [{ role: 'user', content: prompt }]
+    await chat(context, messages)
+
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined)
+    const serialised = JSON.stringify(model)
+    assert.equal(serialised.includes(prompt), false, 'prompt text is never recorded')
+    assert.equal(serialised.includes(reply), false, 'response text is never recorded')
+    const attrs = attributes(model)
+    const promptBytes = Buffer.from(JSON.stringify(messages))
+    const responseBytes = Buffer.from(JSON.stringify(answerBody))
+    assert.equal(attrs['fledge.content.prompt.sha256'], sha256Hex(promptBytes))
+    assert.equal(attrs['fledge.content.prompt.length'], promptBytes.byteLength)
+    assert.equal(attrs['fledge.content.response.sha256'], sha256Hex(responseBytes))
+    assert.equal(attrs['fledge.content.response.length'], responseBytes.byteLength)
+  })
+})
+
+test('a call with no usage ends OK and invents no token counts', async () => {
+  await withGateway(async (request, response) => {
+    await readBody(request)
+    json(response, 200, { id: 'c', choices: [{ message: { role: 'assistant', content: 'ok' } }] })
+  }, async (context) => {
+    const response = await chat(context, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.statusCode, 200)
+
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined)
+    const attrs = attributes(model)
+    assert.equal(model.status.code, 1, 'a finished call is OK even when the answer had no usage block')
+    assert.equal(attrs['fledge.cost.known'], false, 'an unpriced call is unknown, not free')
+    const keys = Object.keys(attrs)
+    assert.equal(keys.filter((key) => key.startsWith('gen_ai.usage.')).length, 0, 'no invented token counts')
+  })
+})
+
+test('a throwing upstream ends the span ERROR and keeps the existing HTTP failure', async () => {
+  await withGateway(async (request) => {
+    request.socket.destroy()
+  }, async (context) => {
+    const response = await chat(context, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.statusCode, 502)
+
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined)
+    assert.equal(model.status.code, 2, 'an unreachable upstream is an ERROR span')
+  })
+})
