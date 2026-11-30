@@ -86,6 +86,15 @@ attributes unchanged inside a collapsed `<details class="job-detail">` named
 after the card; the operating state — result, evidence, PR verification,
 timeline, priority, relations, decision, plan approval, triage — stays visible.
 
+Storage is referenced through a **per-unit seam**, not through the concrete
+`Store` class ([0032](decisions/0032-storage-seam-and-adapter-boundary.md)): a unit
+declares the interfaces it reads (`src/store.ts`), `Store` satisfies them
+structurally, and the first unit to take one is the queue dispatcher. The boundary
+is deliberately partial — `src/app.ts` and `src/views/` still type against
+`Store` — and that remainder is slice b, named in the ADR rather than implied. The
+seam moves types only: SQLite stays the single writer, no second implementation
+exists, and the cluster-wide job limit is not implemented by a startup migration.
+
 Ownership is parsed but not yet authoritative (`#1394`, `src/lib/codeowners.ts`).
 A repository's `CODEOWNERS` is read from the first of GitHub's documented
 locations that exists — `.github/CODEOWNERS`, then the root `CODEOWNERS`, then
