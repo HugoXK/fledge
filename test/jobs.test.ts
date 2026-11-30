@@ -1734,6 +1734,126 @@ test('a switch-on refusal records the guard-time digest, not the enqueue one', a
   }
 })
 
+// #1392 / Security `7273501551`: a switch-on merge fixture whose fake server
+// answers one pull request, so the adversarial cases run against the real
+// `pathGuardFor` instead of a re-implementation of it.
+async function switchOnMergeFixture(input: {
+  id: string
+  files: string[]
+  changedFiles?: number
+  documentAllow: string | null
+  documentDeny: string | null
+  otherUserAllow?: string
+  enqueue?: boolean
+}): Promise<{ jobs: Jobs; store: Store; repo: RepoRow; job: JobRow; close: () => Promise<void> }> {
+  const github = await startFakeServer((request, response) => {
+    const path = request.url ?? ''
+    if (path.includes('/files')) {
+      json(response, 200, input.files.map((filename) => ({ filename, status: 'modified', additions: 1, deletions: 0 })))
+      return
+    }
+    if (path.includes('/pulls/')) {
+      json(response, 200, {
+        number: 7,
+        html_url: `https://github.com/owner/${input.id}/pull/7`,
+        title: 'Fix',
+        state: 'open',
+        head: { ref: 'fledge/z', sha: 'sha7' },
+        base: { ref: 'main' },
+        mergeable: true,
+        mergeable_state: 'clean',
+        draft: false,
+        merged: false,
+        changed_files: input.changedFiles ?? input.files.length,
+      })
+      return
+    }
+    json(response, 404, { message: 'not found' })
+  })
+  const config = testConfig({ policyDocuments: 'on', github: { ...testConfig().github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  const user = makeUser(store, { login: `${input.id}-user`, status: 'approved' })
+  if (input.otherUserAllow !== undefined) {
+    const other = makeUser(store, { login: `${input.id}-other`, status: 'approved' })
+    store.setPolicy({ userId: other.id, allowPaths: input.otherUserAllow, denyPaths: null })
+  }
+  const repo = store.createRepo({
+    id: `repo_${input.id}`,
+    userId: user.id,
+    owner: 'owner',
+    name: input.id,
+    defaultBranch: 'main',
+    tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey),
+    permission: 'admin',
+    repoRole: 'maintainer',
+    goal: '',
+    autoIterate: false,
+    intervalMinutes: 1440,
+    upstreamHtmlUrl: 'https://github.com',
+  })
+  store.updateRepo(repo.id, { role_checked_at: new Date().toISOString() })
+  store.setPolicy({ userId: user.id, repoId: repo.id, allowPaths: input.documentAllow, denyPaths: input.documentDeny })
+  let id: string
+  if (input.enqueue === true) {
+    const created = await jobs.enqueue(store.getRepo(repo.id)!, 'manual')
+    id = created.job!.id
+  } else {
+    id = store.createJob({ id: `job_${input.id}`, repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' }).id
+  }
+  store.updateJob(id, { pr_url: `https://github.com/owner/${input.id}/pull/7`, branch: 'fledge/z', status: 'succeeded' })
+  return {
+    jobs,
+    store,
+    repo: store.getRepo(repo.id)!,
+    get job() { return store.getJob(id)! },
+    close: async () => {
+      store.close()
+      await github.close()
+    },
+  }
+}
+
+test('the guard never resolves another user\'s default', async () => {
+  const f = await switchOnMergeFixture({ id: 'crossuser', files: ['src/ok.ts'], documentAllow: 'src/', documentDeny: null, otherUserAllow: 'docs/' })
+  try {
+    await f.jobs.manualMerge(f.repo, f.job)
+    const guard = JSON.parse(f.store.getJob(f.job.id)?.path_guard_json ?? '{}') as { ok?: boolean }
+    assert.equal(guard.ok, true, 'the repository document allows src/; a user_id join that read another account would block it')
+  } finally {
+    await f.close()
+  }
+})
+
+test('a policy row that moves after enqueue is named by the refusal, not by the enqueue digest', async () => {
+  const f = await switchOnMergeFixture({ id: 'rowmove', files: ['.github/workflows/ci.yml'], documentAllow: 'src/', documentDeny: null, enqueue: true })
+  try {
+    const enqueued = f.job.policy_hash
+    assert.equal(enqueued, effectivePolicyHash({ allow: ['src/'], deny: [] }))
+    f.store.setPolicy({ userId: f.job.user_id, repoId: f.repo.id, allowPaths: 'src/\ndocs/', denyPaths: null })
+    const result = await f.jobs.manualMerge(f.repo, f.job)
+    assert.equal(result.ok, false, 'the pull request still touches a path the widened document does not allow')
+    const evidence = JSON.parse(f.store.getJob(f.job.id)?.evidence_json ?? '{}') as { policyHash?: string }
+    assert.equal(evidence.policyHash, effectivePolicyHash({ allow: ['src/', 'docs/'], deny: [] }), 'the refusal names the pair the guard enforced')
+    assert.notEqual(evidence.policyHash, enqueued, 'the row keeps the enqueue digest and the two documents differ')
+  } finally {
+    await f.close()
+  }
+})
+
+test('a truncated file list still blocks under the resolver', async () => {
+  const f = await switchOnMergeFixture({ id: 'truncated', files: ['src/ok.ts'], changedFiles: 40, documentAllow: 'src/', documentDeny: null })
+  try {
+    const result = await f.jobs.manualMerge(f.repo, f.job)
+    assert.equal(result.ok, false, 'a file list the guard did not finish walking is not a clear change')
+    const guard = JSON.parse(f.store.getJob(f.job.id)?.path_guard_json ?? '{}') as { ok?: boolean; truncated?: boolean }
+    assert.equal(guard.ok, false)
+    assert.equal(guard.truncated, true)
+  } finally {
+    await f.close()
+  }
+})
+
 test('transient failures schedule one durable retry and permanent failures do not', async () => {
   const config = testConfig()
   const store = new Store(':memory:')

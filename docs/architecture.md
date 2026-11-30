@@ -82,7 +82,14 @@ columns and into the card must carry it over before switching on, and the page
 prints the merged pair beside the card for exactly that check. With the switch
 off the resolver returns the *repository argument it is handed* unchanged — the
 columns — so the off path is the same values, not a lookalike; the columns are
-also what the guard reads when the switch is off, byte for byte.
+also what the guard reads when the switch is off, byte for byte. The rollout
+hazard is stated rather than inferred: with the switch off a repository whose
+`allow_paths` is an empty string yields an empty allow list, and the guard reads
+that as *no restriction*; the same empty value with the switch on counts as
+absent, inherits the user default and narrows. A repository that never wrote a
+policy therefore enforces a different pair after the switch is turned on — that
+is the intended cutover, and it is why the page prints the merged pair beside
+the card and why the card must be filled from the columns before switching on.
 
 The same slice makes a refusal explainable after the fact. The job row gains
 `jobs.policy_hash TEXT`, nullable and written at enqueue from the plan-less
@@ -94,9 +101,10 @@ it: two operators who wrote the same patterns in a different order wrote two
 documents, and the digest has to say which one a job ran under. A guard refusal
 carries the digest of the pair the guard actually enforced into the same row's
 `evidence_json`, computed in `pathGuardFor` where an approved plan's narrowing is
-in hand. The two values can differ — a plan may narrow a field after enqueue — so
-the refusal names the guard-time document and never copies the row's enqueue
-value; "why was this path refused" is answered by the digest the decision used.
+in hand. The two values can differ — a plan may narrow a field after enqueue, or the
+policy documents may move between the two reads — so the refusal names the
+guard-time document and never copies the row's enqueue value; "why was this path
+refused" is answered by the digest the decision used.
 With the switch off nothing is written and a refusal claims no digest: a job that
 resolved no document records none, and no backfill invents one for a row that
 predates the column. The digest covers the resolved pair only — there is no

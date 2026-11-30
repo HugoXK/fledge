@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { Store } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import { withPolicyHash } from '../src/lib/evidence.js'
+import { checkPathGuard } from '../src/lib/pathGuard.js'
 import { effectivePolicyHash, guardPolicy, resolvePolicy, POLICY_HASH_PREFIX } from '../src/lib/policy.js'
 import { makeUser, MemoryMailer, testConfig } from './helpers.js'
 
@@ -74,6 +75,63 @@ test('the guard call site resolves on, and stays byte-identical off', () => {
   assert.deepEqual(guardPolicy({ mode: 'off', plan, repository, user, defaults }), { allowPaths: 'src/*', denyPaths: null }, 'off reads the repository row exactly as today')
   assert.deepEqual(guardPolicy({ mode: 'on', plan, repository, user, defaults }), { allowPaths: 'src/*', denyPaths: 'secrets/*' }, 'on inherits the field the repository left empty')
   assert.deepEqual(guardPolicy({ mode: 'on', plan: { allowPaths: 'src/a/*', denyPaths: null }, repository, user, defaults }), { allowPaths: 'src/a/*', denyPaths: 'secrets/*' }, 'a plan narrowing still wins')
+})
+
+test('two users never resolve each other\'s default', async () => {
+  const store = new Store(':memory:')
+  const a = makeUser(store, { login: 'policy-user-a', status: 'approved' })
+  const b = makeUser(store, { login: 'policy-user-b', status: 'approved' })
+  store.setPolicy({ userId: a.id, allowPaths: 'a/*', denyPaths: null })
+  store.setPolicy({ userId: b.id, allowPaths: 'b/*', denyPaths: null })
+  const repoA = newRepo(store, a.id, 'repo_policy_user_a')
+  const repoB = newRepo(store, b.id, 'repo_policy_user_b')
+  const jobs = new Jobs(store, testConfig({ policyDocuments: 'on' }), { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  const jobA = await jobs.enqueue(repoA, 'manual')
+  const jobB = await jobs.enqueue(repoB, 'manual')
+  const hashA = store.getJob(jobA.job!.id)?.policy_hash
+  const hashB = store.getJob(jobB.job!.id)?.policy_hash
+  assert.equal(hashA, effectivePolicyHash({ allow: ['a/*'], deny: [] }), 'repository A resolves the owner of A')
+  assert.equal(hashB, effectivePolicyHash({ allow: ['b/*'], deny: [] }), 'repository B resolves the owner of B')
+  assert.notEqual(hashA, hashB, 'a user_id join that crossed repositories would make these equal')
+})
+
+test('an empty repository value is absent: no restriction off, the user default on', () => {
+  const repository = { allowPaths: '', denyPaths: null }
+  const user = { allowPaths: 'src/*', denyPaths: null }
+  const defaults = { allowPaths: null, denyPaths: null }
+  const plan = { allowPaths: null, denyPaths: null }
+  // The rollout hazard: off, '' is an empty allow list and the guard allows
+  // everything; on, the same value inherits and narrows. Both sides are the
+  // documented cutover, not an accident.
+  assert.deepEqual(guardPolicy({ mode: 'off', plan, repository, user, defaults }), { allowPaths: '', denyPaths: null })
+  assert.deepEqual(guardPolicy({ mode: 'on', plan, repository, user, defaults }), { allowPaths: 'src/*', denyPaths: null })
+})
+
+test('a plan deny wins over a policy that would allow the same file', () => {
+  const pair = guardPolicy({
+    mode: 'on',
+    plan: { allowPaths: null, denyPaths: 'src/bad.ts' },
+    repository: { allowPaths: 'src/*', denyPaths: null },
+    user: { allowPaths: null, denyPaths: null },
+    defaults: { allowPaths: null, denyPaths: null },
+  })
+  const result = checkPathGuard(['src/bad.ts', 'src/ok.ts'], pair.allowPaths, pair.denyPaths)
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.violations.map((violation) => violation.file), ['src/bad.ts'])
+})
+
+test('empty everywhere allows every path, deliberately', () => {
+  const pair = guardPolicy({
+    mode: 'on',
+    plan: { allowPaths: null, denyPaths: null },
+    repository: { allowPaths: null, denyPaths: null },
+    user: { allowPaths: null, denyPaths: null },
+    defaults: { allowPaths: null, denyPaths: null },
+  })
+  assert.deepEqual(pair, { allowPaths: null, denyPaths: null })
+  const result = checkPathGuard(['src/a.ts', '.github/workflows/ci.yml'], pair.allowPaths, pair.denyPaths)
+  assert.equal(result.ok, true, 'the opt-out is allow-all until the separate decision lands')
+  assert.equal(result.violations.length, 0)
 })
 
 test('a refusal carries the digest into evidence, and a switch-off refusal claims none', () => {
@@ -162,6 +220,11 @@ test('a database written before the column gains it by ALTER and keeps its rows'
     assert.ok(columns.includes('policy_hash'), 'the upgrade adds the column rather than requiring a fresh database')
     assert.equal(upgraded.getJob(job.id)?.policy_hash, null, 'an existing row reads NULL: no backfill invents a digest it never had')
     upgraded.close()
+
+    // Opening the same database again must not run the ALTER a second time.
+    const reopened = new Store(path)
+    assert.ok(reopened.all<{ name: string }>('PRAGMA table_info(jobs)').map((row) => row.name).includes('policy_hash'))
+    reopened.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
