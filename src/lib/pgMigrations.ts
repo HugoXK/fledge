@@ -11,7 +11,11 @@
 //   `IF NOT EXISTS` everywhere, so a process killed between the ddl and the
 //   version row replays that file as a no-op instead of leaving an unrecorded
 //   half-applied schema. The version row is written only after its file
-//   returns, and `ON CONFLICT DO NOTHING` makes the replay converge.
+//   returns, and `ON CONFLICT DO NOTHING` makes the replay converge. The same
+//   reasoning covers two operators running the command at once: a CREATE that
+//   loses the race is tolerated, the loser's file replays as a no-op, and its
+//   `INSERT ... RETURNING` hands back no row, so it reports no work it did not
+//   record.
 // - The refusal is a named error carrying the command that fixes it, because
 //   the operator sees one sentence in a log: a migration count without the
 //   command is a puzzle, not an instruction.
@@ -38,6 +42,13 @@ export interface Migration {
 export interface MigrationStatus {
   applied: number[]
   pending: number[]
+  /**
+   * Set when the newest recorded version is beyond the files this build has.
+   * Nothing is pending in that state, so a status without this field answered
+   * "current" for a schema the runner would refuse — the mistake that made
+   * `--status` exit 0 where `docs/deploy.md` promises 3.
+   */
+  newer: { applied: number; supported: number } | null
 }
 
 export interface MigrationResult extends MigrationStatus {
@@ -108,8 +119,40 @@ export function pendingMigrations(applied: number[], available: Migration[] = lo
   return available.filter((migration) => !seen.has(migration.version))
 }
 
+function supportedVersion(available: Migration[]): number {
+  return available.length === 0 ? 0 : (available[available.length - 1]?.version ?? 0)
+}
+
+function newestAppliedVersion(applied: number[]): number {
+  return applied.length === 0 ? 0 : Math.max(...applied)
+}
+
+/** The newer-build condition, computed once so both readers agree. */
+function newerThanBuild(applied: number[], available: Migration[]): { applied: number; supported: number } | null {
+  const newest = newestAppliedVersion(applied)
+  const supported = supportedVersion(available)
+  return newest > supported ? { applied: newest, supported } : null
+}
+
+/** A duplicate object or a lost `pg_type` race: `IF NOT EXISTS` is not atomic. */
+function isConcurrentCreate(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return code === '42P07' || code === '23505'
+}
+
 async function ensureTable(database: MigrationDatabase): Promise<void> {
-  await database.query(CREATE_TABLE)
+  try {
+    await database.query(CREATE_TABLE)
+  } catch (error) {
+    // Two operators can reach a fresh database in the same second; PostgreSQL
+    // answers the loser with a duplicate-object error instead of a no-op. That
+    // is a resolved race when the table is there now, and a real failure when
+    // it is not — the caller must not swallow a broken connection.
+    if (!isConcurrentCreate(error)) throw error
+    const probe = await database.query('SELECT to_regclass($1) AS present', [MIGRATIONS_TABLE])
+    const present = probe.rows[0]?.present
+    if (present === null || present === undefined) throw error
+  }
 }
 
 // #1421 review: the read path must not create the bookkeeping table. A missing
@@ -127,7 +170,11 @@ async function appliedVersions(database: MigrationDatabase): Promise<{ exists: b
 /** What the database has and what it lacks; reads only, never writes. */
 export async function migrationStatus(database: MigrationDatabase, available: Migration[] = loadMigrations()): Promise<MigrationStatus> {
   const { applied } = await appliedVersions(database)
-  return { applied, pending: pendingMigrations(applied, available).map((migration) => migration.version) }
+  return {
+    applied,
+    pending: pendingMigrations(applied, available).map((migration) => migration.version),
+    newer: newerThanBuild(applied, available),
+  }
 }
 
 /**
@@ -138,9 +185,7 @@ export async function migrationStatus(database: MigrationDatabase, available: Mi
  */
 export async function assertSchemaCurrent(database: MigrationDatabase, available: Migration[] = loadMigrations()): Promise<void> {
   const status = await migrationStatus(database, available)
-  const supported = available.length === 0 ? 0 : (available[available.length - 1]?.version ?? 0)
-  const newestApplied = status.applied.length === 0 ? 0 : Math.max(...status.applied)
-  if (newestApplied > supported) throw new SchemaNewerError(newestApplied, supported)
+  if (status.newer !== null) throw new SchemaNewerError(status.newer.applied, status.newer.supported)
   const pending = available.filter((migration) => status.pending.includes(migration.version))
   if (pending.length > 0) throw new PendingMigrationsError(pending)
 }
@@ -153,9 +198,8 @@ export async function assertSchemaCurrent(database: MigrationDatabase, available
  */
 export async function applyMigrations(database: MigrationDatabase, available: Migration[] = loadMigrations(), options: { onApplied?: (migration: Migration) => void } = {}): Promise<MigrationResult> {
   const { exists, applied } = await appliedVersions(database)
-  const supported = available.length === 0 ? 0 : (available[available.length - 1]?.version ?? 0)
-  const newestApplied = applied.length === 0 ? 0 : Math.max(...applied)
-  if (newestApplied > supported) throw new SchemaNewerError(newestApplied, supported)
+  const newer = newerThanBuild(applied, available)
+  if (newer !== null) throw new SchemaNewerError(newer.applied, newer.supported)
   // Created only when absent, and only after the version check: a current
   // database gets reads only, and a newer one is refused without a statement.
   if (!exists) await ensureTable(database)
@@ -163,17 +207,30 @@ export async function applyMigrations(database: MigrationDatabase, available: Mi
   const ran: number[] = []
   for (const migration of pending) {
     await database.query(migration.sql)
-    await database.query(`INSERT INTO ${MIGRATIONS_TABLE} (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING`, [migration.version, migration.name])
+    const recorded = await database.query(
+      `INSERT INTO ${MIGRATIONS_TABLE} (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING RETURNING version`,
+      [migration.version, migration.name],
+    )
+    // Another runner may have recorded this version while this one was reading
+    // the file. `RETURNING` is the only honest answer: a version this run did
+    // not write is not in `ran`, and `onApplied` is not told about it.
+    if (recorded.rows.length === 0) continue
     ran.push(migration.version)
     options.onApplied?.(migration)
   }
   // `applied` keeps the status meaning (what the database has, after this run);
   // `ran` is this run's own work. #1421 review: the two used to share a name.
-  const after = [...applied, ...ran]
+  // When a version arrived from another runner, the list read before the loop is
+  // stale, so the answer is re-read instead of composed.
+  const after = ran.length === pending.length ? [...applied, ...ran] : (await appliedVersions(database)).applied
   return {
     applied: after,
     ran,
     pending: pendingMigrations(after, available).map((migration) => migration.version),
+    // Recomputed from what the database has now: a runner from a newer build can
+    // record a version while this one is working, and the caller must not read
+    // the result as "current" without seeing that.
+    newer: newerThanBuild(after, available),
     alreadyCurrent: pending.length === 0,
   }
 }

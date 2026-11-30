@@ -36,19 +36,34 @@ class FakeDatabase implements MigrationDatabase {
   versions: number[] = []
   hasTable = false
   failOn: string | null = null
+  /** Another runner creates the bookkeeping table first: our CREATE loses the race. */
+  raceCreate = false
+  /** A losing CREATE that still leaves no table — a real failure, not a resolved race. */
+  raceCreateLeavesNoTable = false
+  /** A version that lands in the ledger between our probe and our insert. */
+  raceInsertVersion: number | null = null
 
   async query(sql: string, params: unknown[] = []): Promise<{ rows: Array<Record<string, unknown>> }> {
     this.statements.push(sql)
     if (this.failOn !== null && new RegExp(this.failOn).test(sql)) throw new Error('boom')
     if (/SELECT to_regclass/.test(sql)) return { rows: [{ present: this.hasTable ? MIGRATIONS_TABLE : null }] }
     if (/CREATE TABLE IF NOT EXISTS fledge_migrations/.test(sql)) {
+      if (this.raceCreate) {
+        if (!this.raceCreateLeavesNoTable) this.hasTable = true
+        throw Object.assign(new Error('duplicate key value violates unique constraint "pg_type_typname_nsp_index"'), { code: '23505' })
+      }
       this.hasTable = true
       return { rows: [] }
     }
     if (/SELECT version FROM fledge_migrations/.test(sql)) return { rows: this.versions.map((version) => ({ version })) }
     if (/INSERT INTO fledge_migrations/.test(sql)) {
-      this.versions.push(Number(params[0]))
-      return { rows: [] }
+      const version = Number(params[0])
+      if (this.raceInsertVersion === version && !this.versions.includes(version)) this.versions.push(version)
+      // `ON CONFLICT (version) DO NOTHING ... RETURNING` records nothing, and
+      // returns no row, when another runner got there first.
+      if (this.versions.includes(version)) return { rows: [] }
+      this.versions.push(version)
+      return { rows: [{ version }] }
     }
     return { rows: [] }
   }
@@ -140,6 +155,51 @@ test('a database from a newer build is refused instead of migrated', async () =>
     return true
   })
   assert.deepEqual(database.writes(), [], 'a newer schema is never touched, not even the bookkeeping table')
+})
+
+// #1421 re-review, Reviewer 1's first finding: `--status` asked only "is
+// anything pending?", so a database from a newer build — nothing pending, one
+// version this build cannot read — answered "database is current" and exited 0,
+// while `--apply` on the same database refused it. Status has to carry the fact.
+test('a database from a newer build is reported as newer, not as current', async () => {
+  const database = new FakeDatabase()
+  database.hasTable = true
+  database.versions = [1, 2]
+  const status = await migrationStatus(database)
+  assert.deepEqual(status.pending, [], 'nothing is pending, which is why "current" was the wrong answer')
+  assert.deepEqual(status.newer, { applied: 2, supported: 1 })
+  await assert.rejects(assertSchemaCurrent(database), SchemaNewerError)
+  assert.deepEqual(database.writes(), [], 'a newer schema is still read only')
+})
+
+// Reviewer 1's second finding, both halves. `ran` is this run's own work, so a
+// version another runner recorded between our probe and our insert is not ours;
+// and a CREATE that loses to a concurrent runner is a resolved race, not a
+// crash, because the loser's migration file is `IF NOT EXISTS` all the way down.
+test('a version another runner recorded is not claimed as this run\'s work', async () => {
+  const database = new FakeDatabase()
+  database.raceInsertVersion = 1
+  const claimed: number[] = []
+  const result = await applyMigrations(database, loadMigrations(), { onApplied: (migration) => claimed.push(migration.version) })
+  assert.deepEqual(result.ran, [], 'this run recorded nothing')
+  assert.deepEqual(claimed, [], 'and it does not report the file as applied')
+  assert.deepEqual(result.applied, [1], 'the database has the version, recorded by the other runner')
+  assert.deepEqual(database.versions, [1], 'the ledger holds one row, not two')
+})
+
+test('a runner that loses the CREATE race converges instead of crashing', async () => {
+  const database = new FakeDatabase()
+  database.raceCreate = true
+  const result = await applyMigrations(database)
+  assert.deepEqual(result.applied, [1], 'the schema is at version 1 exactly once')
+  assert.deepEqual(database.versions, [1], 'the ledger holds one row, not two')
+})
+
+test('a CREATE that fails and still leaves no table is an error, not a resolved race', async () => {
+  const database = new FakeDatabase()
+  database.raceCreate = true
+  database.raceCreateLeavesNoTable = true
+  await assert.rejects(applyMigrations(database), /duplicate key value/)
 })
 
 test('a failed migration is not recorded, so the operator can fix and re-run', async () => {
@@ -272,6 +332,21 @@ test('postgres: a pending database refuses, apply once migrates, and apply again
     const status = await migrationStatus(database)
     assert.deepEqual(status.pending, [])
     assert.deepEqual(status.applied, loadMigrations().map((m) => m.version))
+  })
+})
+
+// #1421 re-review: the unit case above pins the shape; this one pins it on a
+// server, because `to_regclass` and a recorded version beyond the build's files
+// are the two facts the answer rests on.
+test('postgres: status calls a schema newer than this build newer, not current', integration, async () => {
+  await withPool(async (database) => {
+    await resetPostgres(database)
+    await applyMigrations(database)
+    await database.query('INSERT INTO fledge_migrations (version, name) VALUES (2, $1)', ['from-a-newer-build'])
+    const status = await migrationStatus(database)
+    assert.deepEqual(status.pending, [], 'nothing is pending — that is why "current" was the wrong answer')
+    assert.deepEqual(status.newer, { applied: 2, supported: loadMigrations().length })
+    await assert.rejects(assertSchemaCurrent(database), SchemaNewerError)
   })
 })
 

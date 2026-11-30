@@ -1401,6 +1401,11 @@ are the contract an operator script reads:
 | 2 | usage (`--status` and `--apply` together, unknown flag) |
 | 1 | the database refused the connection or a statement failed |
 
+`--apply` holds a session advisory lock for the whole run, so two operators who
+start it at the same moment converge: the second waits, then finds nothing to do
+and exits 0. `IF NOT EXISTS` alone is not enough — PostgreSQL checks existence and
+inserts the table's type row separately, and two concurrent creates race there.
+
 The runtime image carries `db/postgres`, so the boot guard in the image names a
 pending migration instead of answering ENOENT. `db:migrate` itself is a checkout
 command: `src/` is not in the image and `tsx` is a development dependency.

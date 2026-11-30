@@ -320,8 +320,12 @@ test('the Postgres migration job is required, unconditional, and boots a real se
   assert.match(block, /^    services:$/m, 'the DDL needs a real server, not a stub')
   assert.match(block, /image: postgres:16\r?\n/, 'the service pins the version the schema is written for')
   assert.match(block, /--health-cmd "[^"]*pg_isready/m, 'without a health check the first statement races initdb')
+  // Two pairs of applies, each proving a different promise: the idempotency pair
+  // (apply, apply again) and the lock pair (two applies at once, one ledger row).
+  // The count is what keeps either from being dropped quietly.
   const applies = block.match(/npm run db:migrate -- --apply/g) ?? []
-  assert.equal(applies.length, 2, 'the job applies the schema to an empty database and applies it again, or the idempotency the loader promises is untested')
+  assert.equal(applies.length, 4, 'the job applies twice for idempotency and twice at once for the advisory lock')
+  assert.match(block, /Two applies at once converge on one ledger row/, 'the concurrency step is the only place the advisory lock is exercised')
   assert.match(block, /npm run db:migrate -- --status/, 'the operator read (`--status`) is the one an operator trusts after the fact')
   assert.match(block, /FLEDGE_TEST_PG_URL: postgres:/, 'the suite reads this variable to leave its integration cases unskipped')
 

@@ -11,8 +11,16 @@
 // or a schema this build is too old for, 2 = usage, 1 = the database refused or
 // was unreachable. A `--status` run writes nothing; `--apply` is the only path
 // that executes a migration file, and it never runs on process startup.
+//
+// `--apply` holds a session advisory lock for the whole run. Two operators
+// starting at once is the one shape where `IF NOT EXISTS` is not enough:
+// PostgreSQL checks existence and inserts the type row separately, so two
+// concurrent CREATE TABLE statements race on `pg_type_typname_nsp_index` and one
+// of them dies. The lock needs one session, which is why this command connects a
+// Client rather than querying a Pool: the runner's `MigrationDatabase` seam is
+// deliberately connectionless, and the lock belongs to the command.
 
-import { Pool } from 'pg'
+import { Client } from 'pg'
 
 import {
   MIGRATION_COMMAND,
@@ -22,12 +30,16 @@ import {
   applyMigrations,
   loadMigrations,
   migrationStatus,
+  type MigrationDatabase,
 } from '../src/lib/pgMigrations.js'
 
 const USAGE = 'usage: npm run db:migrate -- [--status | --apply] [--url <postgres-url>]'
 const EXIT_FAILED = 1
 const EXIT_USAGE = 2
 const EXIT_NOT_CURRENT = 3
+// `hashtext` is the server's own hash, so the key is the same string in every
+// deployment without a magic number in this file.
+const LOCK = "hashtext('fledge:db-migrate')"
 
 interface ParsedArgs {
   status: boolean
@@ -79,11 +91,28 @@ function main(): Promise<number> {
   }
   const migrations = loadMigrations()
   // #1421 review: a blackholed host must fail with a sentence, not hang boot.
-  const pool = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 5_000, statement_timeout: 10_000 })
-  return run(pool, migrations, parsed.apply).finally(() => pool.end())
+  const client = new Client({ connectionString: url, connectionTimeoutMillis: 5_000, statement_timeout: 10_000 })
+  return withClient(client, async () => {
+    if (!parsed.apply) return run(client, migrations, false)
+    await client.query(`SELECT pg_advisory_lock(${LOCK})`)
+    try {
+      return await run(client, migrations, true)
+    } finally {
+      await client.query(`SELECT pg_advisory_unlock(${LOCK})`)
+    }
+  })
 }
 
-async function run(pool: Pool, migrations: ReturnType<typeof loadMigrations>, apply: boolean): Promise<number> {
+async function withClient<T>(client: Client, body: () => Promise<T>): Promise<T> {
+  await client.connect()
+  try {
+    return await body()
+  } finally {
+    await client.end()
+  }
+}
+
+async function run(pool: MigrationDatabase, migrations: ReturnType<typeof loadMigrations>, apply: boolean): Promise<number> {
   try {
     if (!apply) {
       const report = await migrationStatus(pool, migrations)
@@ -92,6 +121,10 @@ async function run(pool: Pool, migrations: ReturnType<typeof loadMigrations>, ap
         `postgres: ${String(migrations.length)} available, ${String(report.applied.length)} applied, ${String(pending.length)} pending (${MIGRATIONS_DIR})`,
       )
       for (const migration of pending) console.log(`  pending ${migration.file}`)
+      // #1421 re-review: a newer schema has nothing pending, so the pending test
+      // alone answered "current" and exited 0 where `docs/deploy.md` promises 3.
+      // The catch below turns this into the documented exit code and sentence.
+      if (report.newer !== null) throw new SchemaNewerError(report.newer.applied, report.newer.supported)
       if (pending.length > 0) {
         console.error(`db:migrate: ${String(pending.length)} migration(s) pending — apply them with \`${MIGRATION_COMMAND}\``)
         return EXIT_NOT_CURRENT
@@ -102,7 +135,9 @@ async function run(pool: Pool, migrations: ReturnType<typeof loadMigrations>, ap
     const result = await applyMigrations(pool, migrations, {
       onApplied: (migration) => console.log(`  applied ${migration.file}`),
     })
-    if (result.alreadyCurrent) {
+    // `ran` empty is also what a run that lost the race reports: the work is
+    // done and recorded, just not by this process.
+    if (result.alreadyCurrent || result.ran.length === 0) {
       console.log('db:migrate: nothing to apply; database is current')
       return 0
     }
