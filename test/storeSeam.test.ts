@@ -10,58 +10,102 @@ import type { EventsStore, QueueStore, SettingsStore } from '../src/store.js'
 // #1387: the seam, per unit. A fake store that implements only the interfaces a
 // unit reads must be able to drive that unit — if it cannot, the unit is still
 // talking to the SQLite class. The same file asserts the import boundary, so the
-// seam cannot become prose: `node:sqlite` appears in `src/db.ts` and nowhere else.
+// seam cannot become prose: `node:sqlite` appears behind a measured set of
+// driver modules and in no seam module.
 
 function job(id: string): JobRow {
   return { id, repo_id: 'repo_1', user_id: 'user_1', status: 'queued' } as JobRow
 }
 
-function fakeStore(queued: string[], running = 0): QueueStore & SettingsStore & EventsStore {
+type Call = 'count' | 'claim'
+
+// The fake records the order of the two decisions the dispatcher makes, so a test
+// can pin the loop and not only its result: a cap is a `count` with no `claim`
+// after it, and every claim is preceded by its own `count`.
+function fakeStore(queued: string[], running = 0): {
+  store: QueueStore & SettingsStore & EventsStore
+  calls: Call[]
+  claimed: string[]
+} {
   const queue = queued.map(job)
   const settings = new Map<string, string>()
   const events: string[] = []
+  const calls: Call[] = []
+  const claimed: string[] = []
   let active = running
   return {
-    countRunningJobs: () => active,
-    claimQueuedJob: () => {
-      const next = queue.shift()
-      if (next === undefined) return undefined
-      active += 1
-      return next
+    calls,
+    claimed,
+    store: {
+      countRunningJobs: () => {
+        calls.push('count')
+        return active
+      },
+      claimQueuedJob: () => {
+        calls.push('claim')
+        const next = queue.shift()
+        if (next === undefined) return undefined
+        active += 1
+        claimed.push(next.id)
+        return next
+      },
+      getSetting: (key: string) => settings.get(key),
+      setSetting: (key: string, value: string) => {
+        settings.set(key, value)
+      },
+      event: (name: string) => events.push(name),
+      recordJobEvent: (input) => events.push(input.kind),
     },
-    getSetting: (key: string) => settings.get(key),
-    setSetting: (key: string, value: string) => {
-      settings.set(key, value)
-    },
-    event: (name: string) => events.push(name),
-    recordJobEvent: (input) => events.push(input.kind),
   }
 }
 
-test('a fake store drives the queue dispatcher with no SQLite in the process', () => {
-  const store = fakeStore(['job_1', 'job_2', 'job_3'])
+// One loop of `claimNextQueued`, stopping on the first refusal; `limit` only keeps
+// a broken cap from spinning forever, and every shape below stops before it.
+function drive(store: QueueStore, maxActive: number, limit = 10): string[] {
   const claimed: string[] = []
-  for (;;) {
-    const next = claimNextQueued(store, { worker: 'worker:1', leaseMs: 60_000, maxActive: 2 })
+  for (let taken = 0; taken < limit; taken += 1) {
+    const next = claimNextQueued(store, { worker: 'worker:1', leaseMs: 60_000, maxActive })
     if (next === undefined) break
     claimed.push(next.id)
   }
-  assert.deepEqual(claimed, ['job_1', 'job_2'], 'the cap stops the loop after two claims')
+  return claimed
+}
+
+test('cap 2 with three queued claims two, and every claim is preceded by its own count', () => {
+  const { store, calls, claimed } = fakeStore(['job_1', 'job_2', 'job_3'])
+  assert.deepEqual(drive(store, 2), ['job_1', 'job_2'], 'the cap stops the loop after two claims')
+  assert.deepEqual(claimed, ['job_1', 'job_2'])
+  assert.deepEqual(calls, ['count', 'claim', 'count', 'claim', 'count'], 'the third count is the cap, not a claim')
 })
 
-test('the cap is measured against running jobs, not against a batch', () => {
-  const store = fakeStore(['job_1'], 1)
-  assert.equal(claimNextQueued(store, { worker: 'worker:1', leaseMs: 1_000, maxActive: 2 })?.id, 'job_1')
-  assert.equal(claimNextQueued(store, { worker: 'worker:1', leaseMs: 1_000, maxActive: 2 }), undefined, 'the second claim reaches the cap')
+test('cap 0 asks about the running jobs once and never claims', () => {
+  const { store, calls, claimed } = fakeStore(['job_1'])
+  assert.deepEqual(drive(store, 0), [], 'nothing is taken when no job may run')
+  assert.deepEqual(claimed, [])
+  assert.deepEqual(calls, ['count'])
+})
+
+test('an empty queue is one count and one claim, and the claim returns nothing', () => {
+  const { store, calls, claimed } = fakeStore([])
+  assert.deepEqual(drive(store, 2), [])
+  assert.deepEqual(claimed, [])
+  assert.deepEqual(calls, ['count', 'claim'])
+})
+
+test('one running job under a cap of two takes the next queued job and then stops', () => {
+  const { store, calls, claimed } = fakeStore(['job_1'], 1)
+  assert.deepEqual(drive(store, 2), ['job_1'], 'the cap is measured against running jobs, not against a batch')
+  assert.deepEqual(claimed, ['job_1'])
+  assert.deepEqual(calls, ['count', 'claim', 'count'])
 })
 
 test('settings and events are served through the same seam, and stay per store', () => {
   const one = fakeStore([])
   const two = fakeStore([])
-  one.setSetting('jobs.max_active', '4')
-  one.event('job.claimed')
-  assert.equal(one.getSetting('jobs.max_active'), '4')
-  assert.equal(two.getSetting('jobs.max_active'), undefined, 'nothing leaks between two stores')
+  one.store.setSetting('jobs.max_active', '4')
+  one.store.event('job.claimed')
+  assert.equal(one.store.getSetting('jobs.max_active'), '4')
+  assert.equal(two.store.getSetting('jobs.max_active'), undefined, 'nothing leaks between two stores')
 })
 
 function sourceFiles(dir: string): string[] {

@@ -4,15 +4,21 @@ Status: **accepted** — the card's issue review passed at body `3301b9c16a96`, 
 Date: 2026-11-30
 Decision owner: Fledge Platform Lead (sign-off); written by Fledge Platform Dev-1
 Settles: [`#1387`](https://github.com/HugoXK/fledge/issues/1387), slice a of [`#387`](https://github.com/HugoXK/fledge/issues/387)
-Pin: `6d8e8ce049a51cf1f84099935ce78986444a48e4` — every `file:line` resolves at it.
+Pin: `ba112c5c0c48563a335b4c07a249abee9f53336a` — every `file:line` resolves at it.
 
 ## Context
 
-Every caller touches the concrete SQLite class: `src/db.ts:2760` declares `Store`
-with more than a hundred methods, and `src/jobs/service.ts` alone makes **113**
-distinct `store.*` calls, `src/app.ts` **234**. A literal Store-wide interface is
+Every caller touches the concrete SQLite class: `src/db.ts:2789` declares `Store`
+with more than a hundred methods, and `src/jobs/service.ts` alone makes **112**
+distinct `store.*` calls, `src/app.ts` **233**. A literal Store-wide interface is
 therefore larger than the change that needs it, and the card's own 400-line bound
 cannot hold it.
+
+The counts are per file and deduplicated within it. The unit this card moves is
+smaller than either file: `tickOnce()` touches **27** store methods directly in
+its 317 lines, and the dispatcher's claim decision touches two (`countRunningJobs`,
+`claimQueuedJob`). That is why the seam starts at the dispatcher rather than at the
+class: the interface a test has to implement is two methods, not a hundred.
 
 The invariant that makes a second store hard is stated twice today: "The service
 is a single Node process behind nginx; SQLite is single-writer" (`AGENTS.md`) and

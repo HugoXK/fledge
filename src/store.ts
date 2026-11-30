@@ -2,7 +2,7 @@
 //
 // `Store` is a concrete SQLite class with more than a hundred methods, and a
 // literal interface of all of them would be larger than the change that needs it
-// (measured: 113 distinct `store.*` calls in `src/jobs/service.ts` alone). So the
+// (measured: 112 distinct `store.*` calls in `src/jobs/service.ts` alone). So the
 // seam is declared where a unit actually reads storage, and `Store` satisfies the
 // interfaces structurally — nobody is rewritten for the seam's sake.
 //
