@@ -323,7 +323,10 @@ export async function evaluateGate({ api, threads, repo, policy, prNumber, tier:
   const tier = tierOverride === undefined && shape.shaped ? 'T0' : declaredTier
   if (!['T0', 'T1', 'T2', 'T3'].includes(tier)) return failed(`unknown tier ${tier}`, 'error')
 
-  if (tier === 'T0' || tier === 'T1') return { ok: true, kind: 'pass', message: `${tier} at ${headSha.slice(0, 12)} needs no PASS` }
+  // #1425: this branch is the one legal `success` shape with no verdict
+  // timestamp. Saying so here is what lets the repair planner tell "the caller
+  // forgot the timestamp" from "this tier has no verdict to compare against".
+  if (tier === 'T0' || tier === 'T1') return { ok: true, kind: 'pass', verdictRequired: false, message: `${tier} at ${headSha.slice(0, 12)} needs no PASS` }
 
   let comments
   let reviews
