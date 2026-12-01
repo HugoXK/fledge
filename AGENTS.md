@@ -125,8 +125,9 @@ issue → claim → worktree/branch → red test → fix → gates → PR
    `CLEAN` is merged by the scheduled `merge-clean` drain instead
    ([Clean T0/T1 drain](docs/autonomous-dev.md#clean-t0t1-drain)): a direct
    squash pinned to the head SHA it read, which skips a `review:changes`, a
-   `state:hold`, a fork head, a non-default base and a newer pending run of a
-   required check. Auto-merge (or the merge queue when available) performs the
+   `hold`/`state:hold`/`needs-owner` label, a fork head, a non-default base and a
+   newer pending run of a required check, and clears the arm on a held pull
+   request that still carries `auto_merge`. Auto-merge (or the merge queue when available) performs the
    squash merge for everything else. Never use `--admin`, never force-push
    `main`.
 9. **Release.** The release routine owns `CHANGELOG.md` and the version. It

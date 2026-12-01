@@ -177,8 +177,8 @@ function line(decision) {
 }
 
 // #1410: clear an auto-merge a hold has made unsafe. GitHub's native auto-merge
-// does not read labels — `#1372` merged three minutes after a `state:hold` — so
-// the hold is only real once the arm is gone. `204 No Content` is success.
+// does not read labels, so the hold is only real once the arm is gone. `204 No
+// Content` is success.
 async function disarm(number) {
   const answer = await request(`/repos/${REPO}/pulls/${number}/auto-merge`, { method: 'DELETE' })
   if (answer.ok) return { ok: true, message: 'disarmed' }

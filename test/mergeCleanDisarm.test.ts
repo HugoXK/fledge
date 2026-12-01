@@ -162,3 +162,45 @@ test('#1410: the real pass disarms once and the second pass writes nothing', asy
     await server.close()
   }
 })
+
+// The hold branch ran below the draft / fork / base returns, so the sentence
+// "a held armed pull request is disarmed" was false for three head shapes the
+// classifier answers first (#1410 review, seat 2). Clearing an arm on a held
+// pull request never merges, so it must not depend on what the merge would
+// otherwise be allowed to target.
+test('#1410: a draft, a fork head or a non-default base is disarmed too, because clearing an arm never merges', async () => {
+  const { planMergeClean } = await import('../scripts/lib/merge-clean.mjs')
+  const shapes = [
+    { name: 'draft', entry: pr({ draft: true, labels: [{ name: 'state:hold' }], auto_merge: ARMED }) },
+    { name: 'fork', entry: pr({ head: { ref: 'dev1/branch', sha: HEAD, repo: { full_name: 'someone/r' } }, labels: [{ name: 'state:hold' }], auto_merge: ARMED }) },
+    { name: 'base', entry: pr({ base: { ref: 'release/0.6', repo: { full_name: 'o/r' } }, labels: [{ name: 'state:hold' }], auto_merge: ARMED }) },
+  ]
+  for (const shape of shapes) {
+    const plan = planMergeClean({ defaultBranch: 'main', entries: [{ pr: shape.entry, labels: ['state:hold'], tier: 'T0', checks: greenChecks }] })
+    assert.equal(only(plan).action, 'disarm', `${shape.name}: an armed hold is cleared whatever the head is`)
+    assert.equal(only(plan).reason, 'hold')
+    assert.deepEqual(plan.candidates, [], `${shape.name}: a disarm is never a merge`)
+  }
+
+  // Unarmed, the same shapes keep reading the refusal that names their reason:
+  // the move is about the safety action, not about widening what may merge.
+  const unarmedDraft = planMergeClean({ defaultBranch: 'main', entries: [{ pr: pr({ draft: true, labels: [{ name: 'state:hold' }] }), labels: ['state:hold'], tier: 'T0', checks: greenChecks }] })
+  assert.equal(only(unarmedDraft).reason, 'draft')
+})
+
+// The card's Scope line names `hold`/`state:hold`/`needs-owner`, and the
+// operator drain this record compares against reads that same trio
+// (`auto-merge.sh`: `labels & {"security-block","needs-owner","state:hold"}`).
+// Two labels left `needs-owner` armed and mergeable, which is the one state the
+// label exists to prevent.
+test('#1410: needs-owner is a hold label, the same one the operator drain reads', async () => {
+  const { planMergeClean } = await import('../scripts/lib/merge-clean.mjs')
+  const armed = planMergeClean({ defaultBranch: 'main', entries: [{ pr: pr({ labels: [{ name: 'needs-owner' }], auto_merge: ARMED }), labels: ['needs-owner'], tier: 'T0', checks: greenChecks }] })
+  assert.equal(only(armed).action, 'disarm')
+  assert.equal(only(armed).reason, 'hold')
+  assert.deepEqual(armed.disarms.map((entry: MergeCleanDecision) => entry.number), [7])
+
+  const unarmed = planMergeClean({ defaultBranch: 'main', entries: [{ pr: pr({ labels: [{ name: 'needs-owner' }] }), labels: ['needs-owner'], tier: 'T1', checks: greenChecks }] })
+  assert.equal(only(unarmed).action, 'skip')
+  assert.equal(only(unarmed).reason, 'hold')
+})

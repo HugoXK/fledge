@@ -17,11 +17,12 @@
 //   - a `review:changes` label, or any `CHANGES_REQUESTED` review, blocks. The
 //     gate returns `ok` for a T0/T1 tip before it reads verdicts, so a green
 //     `review-gate` is not evidence that no change was requested.
-//   - `hold` and `state:hold` block. This is the label alone, stricter than the
-//     documented label-plus-comment pair, so a forgotten comment cannot let a
-//     veto through. On an armed PR the hold disarms instead of skipping (#1410):
-//     GitHub's native auto-merge does not read labels, so a skip alone leaves the
-//     merge armed and the hold decorative.
+//   - `hold`, `state:hold` and `needs-owner` block — the same three the operator
+//     drain reads. This is the label alone, stricter than the documented
+//     label-plus-comment pair, so a forgotten comment cannot let a veto through.
+//     On an armed PR the hold disarms instead of skipping (#1410): GitHub's
+//     native auto-merge does not read labels, so a skip alone leaves the merge
+//     armed and the hold decorative.
 //   - an already queued or auto-merging pull request is skipped, never queued
 //     twice.
 //   - a truncated file list is not a tier: the list is capped, so a page that
@@ -37,7 +38,7 @@
 // decision is executable in the suite without a token, a repository or a clock.
 
 export const REQUIRED_CHECKS = ['ci-ok', 'review-gate', 'pr-lint']
-export const HOLD_LABELS = ['hold', 'state:hold']
+export const HOLD_LABELS = ['hold', 'state:hold', 'needs-owner']
 export const CHANGES_LABEL = 'review:changes'
 
 const SHA = /^[0-9a-f]{40}$/
@@ -90,21 +91,21 @@ export function classifyMergeCandidate({
   if (String(pr?.state ?? 'open').toLowerCase() !== 'open') return decision(pr, 'skip', 'not-open', { tier })
   if (number(pr) === 0) return decision(pr, 'skip', 'no-number', { tier })
   if (!SHA.test(String(pr?.head?.sha ?? ''))) return decision(pr, 'skip', 'no-head', { tier })
+  // #1410: an armed pull request on hold is disarmed, not merely skipped.
+  // GitHub's native auto-merge does not read labels, so a hold that only skips
+  // is decoration. This branch runs before the `queued` skip on purpose: that
+  // skip is what made the hold unreadable in the first place. It also runs
+  // before `draft`/`fork`/`base`, because clearing an arm is a safety action
+  // that never merges: a held arm on a draft, a fork head or a release-branch
+  // base is exactly as unsafe as one the drain could otherwise merge, and the
+  // three refusals below are about the merge, not about the arm.
+  const armed = pr?.auto_merge !== undefined && pr?.auto_merge !== null
+  if (armed && hold) return decision(pr, 'disarm', 'hold', { tier })
   if (pr?.draft === true) return decision(pr, 'skip', 'draft', { tier })
   const headRepo = repoOf(pr, 'head')
   const baseRepo = repoOf(pr, 'base')
   if (headRepo === '' || baseRepo === '' || headRepo !== baseRepo) return decision(pr, 'skip', 'fork', { tier })
   if (defaultBranch !== '' && String(pr?.base?.ref ?? '') !== defaultBranch) return decision(pr, 'skip', 'base', { tier })
-  // #1410: an armed pull request on hold is disarmed, not merely skipped. GitHub's
-  // native auto-merge does not read labels (#1372 merged three minutes after a
-  // `state:hold`, and its stale check poisoned a live PR's head), so a hold that
-  // only skips is decoration. This branch runs before the `queued` skip on
-  // purpose: that skip is what made the hold unreadable in the first place. It
-  // also runs before the tier gate and before the `changes` skip, because
-  // disarming is a safety action that must not depend on what the PR would
-  // otherwise be allowed to do.
-  const armed = pr?.auto_merge !== undefined && pr?.auto_merge !== null
-  if (armed && hold) return decision(pr, 'disarm', 'hold', { tier })
   if (armed) return decision(pr, 'skip', 'queued', { tier })
   if (hold) return decision(pr, 'skip', 'hold', { tier })
   if (changesRequested) return decision(pr, 'skip', 'changes', { tier })

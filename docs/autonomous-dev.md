@@ -168,18 +168,21 @@ green T0/T1 tip waited for a person to press squash (#1272).
   head SHA, and which is not already queued. A T2/T3 tip reads `skip:tierT2` /
   `skip:tierT3`: it still needs a PASS.
 - A veto blocks: a `review:changes` label, any `CHANGES_REQUESTED` review, or a
-  `hold`/`state:hold` label reads `skip:changes` or `skip:hold`. The gate returns
+  `hold`/`state:hold`/`needs-owner` label reads `skip:changes` or `skip:hold`. The
+  three hold labels are the trio the operator drain already reads. The gate returns
   `ok` for a T0/T1 tip before it reads verdicts, so the drain reads both labels
   and reviews itself; the hold label alone blocks, stricter than the documented
   label-plus-comment pair.
 - A held pull request whose `auto_merge` is still set is **disarmed**, not merely
   skipped (#1410): `DELETE /repos/{owner}/{repo}/pulls/{n}/auto-merge`, logged as
   `merge-clean: disarmed #<n> at <sha> (hold)`. Native auto-merge does not read
-  labels — `#1372` merged three minutes after a `state:hold` and its stale
-  `ci-ok` poisoned a live pull request's head — so a skip alone leaves the hold
-  decorative. The disarm never merges, never removes the label and never touches
-  a pull request without `auto_merge` set; once it has run the same pull request
-  reads `skip:hold`, so a second pass writes nothing.
+  labels, so a skip alone leaves the hold decorative. The disarm never merges,
+  never removes the label and never touches a pull request without `auto_merge`
+  set. It runs for every open pull request that carries the arm, including a
+  draft, a fork head and a base that is not the default branch: the draft/fork/
+  base refusals are about what may merge, and clearing an arm is not a merge.
+  Once it has run the same pull request reads `skip:hold`, so a second pass
+  writes nothing.
 - A fork head reads `skip:fork` and a base that is not the default branch reads
   `skip:base`; the merge targets nothing else.
 - The tier is computed from the diff with `tierForChanges`; a `risk:T*` label is
