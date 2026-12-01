@@ -5,6 +5,27 @@ All notable changes to Fledge are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-01
+
+### Added
+
+- A finished job now has one read-only replay document at `GET /repos/<id>/jobs/<jobId>/replay.json`: the response is exactly `schema`, an allowlisted `job` and `unknown`, with secrets redacted, addresses masked, and every absent or refused field named instead of silently dropped. A job that has not reached its terminal decision answers `409 JOB_NOT_FINISHED`.
+- The replay document for a finished job now carries `events`: the newest 200 rows of its decision sequence in ascending id, each as `{id, kind, at, meta}`. Older events are named by the token `{field:"events", reason:"truncated"}` rather than dropped silently, and a `meta` key that names a credential keeps its name with the value `[redacted-key]`.
+- The replay document now carries the job's event timeline: the newest 200 events in ascending order, with a `truncated` token in `unknown` when older ones exist, credential-named `meta` keys published as `[redacted-key]`, and a `meta` blob that does not parse named `unparsable` instead of being served raw.
+- The job page now links its replay export (`/repos/<id>/jobs/<jobId>/replay.json`) next to the timeline, so a finished job can be exported without knowing the route; the link and the export share one ownership gate.
+- A PostgreSQL deployment now has a schema to check itself against, and one command that moves it. `db/postgres/0001-jobs-and-events.sql` carries `jobs` and `events`, with a partial unique index that keeps one active job per repository, and `npm run db:migrate -- --status` / `--apply` reads the ordered migrations and records each applied version in `fledge_migrations` (exit 3 when something is pending, 2 for a usage error, 1 when the database refuses). A process never migrates on startup: with `DATABASE_URL` set, Fledge checks the schema first and exits with the operator command in the message, and this build has no Postgres store yet, so it refuses either way and SQLite keeps serving every request while `DATABASE_URL` is unset.
+- Repository settings now edit the two guardrail policy documents (allowed and forbidden paths) and show which level supplied each value: an empty field says whether it inherits your user default or falls through to the compiled default, and the user default is editable on the settings page. The page separates what is in force from what these documents will enforce: the job guard still reads the repository's own path fields, and the resolved pair is labelled a preview until #1392 moves that read onto the resolver. The surface is disabled with an explanation while `POLICY_DOCUMENTS` is off, and both write routes refuse a form posted in that state.
+- Every platform model call now opens one OpenTelemetry CLIENT span named `chat <model>` in the job's own trace, carrying the six `gen_ai.*` conventions, the ledger row's cost and currency, and the prompt and response only as sha256 digests and lengths — never their text. A call that fails, streams, or is refused before a ledger row exists still exports its span, with `fledge.cost.known=false` rather than a zero that reads as measured. Add `OTEL_EXPORTER_OTLP_ENDPOINT` to see them; without it nothing changes.
+
+### Changed
+
+- The job guard now enforces the resolved policy document instead of the repository row alone: with `POLICY_DOCUMENTS=on` the document saved in the repository's policy card is what the guard reads, and the two path fields under *Advanced: operator settings* are a fallback only while that repository has saved no document; a field the repository leaves empty takes the user default, then the compiled default, before the job's own plan narrowing applies. The repository page resolves the same pair through the same function, so the *in force* line prints what the guard is handed. Each job records `policy_hash` — the sha256 of `policy-v1:` plus the compact `{allow, deny}` pair in stored order — and a path-guard refusal carries the digest of the pair the guard actually enforced (different from the enqueue digest when an approved plan narrowed a field), so a reader can tell which policy a refusal was decided under. With the switch off the guard reads exactly the values it read before and no hash is written.
+
+### Fixed
+
+- The job page's replay export link is now shown only for a finished job and sits outside the timeline disclosure: a running job no longer offers a link that answers `409 JOB_NOT_FINISHED`, and a reader who never expands the timeline can still see it.
+
+
 ## [0.5.2] — 2026-11-29
 
 ### Added

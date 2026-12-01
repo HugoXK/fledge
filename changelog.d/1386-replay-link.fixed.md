@@ -1,1 +1,0 @@
-The job page's replay export link is now shown only for a finished job and sits outside the timeline disclosure: a running job no longer offers a link that answers `409 JOB_NOT_FINISHED`, and a reader who never expands the timeline can still see it.
