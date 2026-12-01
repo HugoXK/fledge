@@ -278,6 +278,17 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` to an OTLP/HTTP collector (for example
 `http://127.0.0.1:4318`). Fledge exports JSON spans for HTTP requests, GitHub
 calls and bridge dispatches. With an empty endpoint tracing is a no-op.
 
+### Linking a job to its trace
+
+A job's trace id is derived from the job id (`jobTraceId`), recorded on
+`jobs.otel_trace_id` when the job is dispatched — including a dispatch that
+fails — and null when tracing is off. The job page prints a link to it only when
+the deployment also sets `OTEL_TRACE_UI_BASE_URL`, the prefix of its own trace
+UI (`https://traces.example/trace/`, one trailing slash is added when missing):
+the link is that prefix plus the id, and an empty prefix renders no link rather
+than a dead one. The log-search token beside it is the job id and stays a
+separate control; the two are never rendered as the same thing.
+
 ### GenAI span and attribute contract
 
 A job's trace carries the job, its stages, and the model, tool and bridge calls

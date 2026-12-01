@@ -744,7 +744,10 @@ and a skipped check never read the same. The writer of that field is the drill's
   `WORK_ITEM_TRANSITIONS`) and its audit row names the item id, because the item
   would otherwise stay `in_progress` behind a job that can never finish. The
   lease and queue columns are schema version 34; `jobs.lease_epoch` and the
-  `job_attempts` table are schema version 46.
+  `job_attempts` table are schema version 46. `jobs.otel_trace_id` (#1441) is
+  additive the same way: it arrives through the open-time `ALTER TABLE` loop, so
+  an existing database gains it without a version bump and rows that predate it
+  keep null.
 - **Queue tickets**: every job carries a `queue_seq` taken inside its insert, so
   two jobs created at the same instant cannot be handed the same one, and the
   queue is ordered by priority, then `queue_seq`, then `id` — never by a clock

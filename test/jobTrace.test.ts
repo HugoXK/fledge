@@ -7,6 +7,7 @@ import { FlyBotRunner } from '../src/jobs/flybot.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner, RunnerContext, RunnerResult } from '../src/jobs/runner.js'
 import { log } from '../src/lib/log.js'
+import { jobTraceId } from '../src/lib/otel.js'
 import { randomToken, sha256Hex } from '../src/lib/secrets.js'
 import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
 
@@ -230,5 +231,67 @@ test('the bridge handoff, the gateway usage and the follow-up enqueue reuse the 
     capture.restore()
     jobs.stop()
     await bridge.close()
+  }
+})
+
+test('a dispatched job records the trace id its span uses, including a dispatch that fails, and none without tracing', async () => {
+  // #1441: the job page had no trace id to link with. The dispatch is the only
+  // place the span exists, so the id is recorded there — on the failure path too,
+  // which is where a reader is most likely to want the trace.
+  const traced = testConfig({ otel: { endpoint: 'http://collector:4318/v1/traces', serviceName: 'fledge', traceUiBaseUrl: '' } })
+  const runner: Runner = {
+    name: 'record-trace',
+    async run(context: RunnerContext): Promise<RunnerResult> {
+      if (context.repo.name === 'trace-fails') throw new Error('bridge is down')
+      return { status: 'succeeded', summary: 'ok' }
+    },
+  }
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, traced, runner, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'record-trace', status: 'approved' })
+    const okRepo = newRepo(store, user, 'repo_record_trace_ok', 'trace-ok')
+    const passed = await jobs.enqueue(okRepo, 'manual')
+    assert.equal(passed.ok, true)
+    const passedRow = store.getJob(passed.job?.id ?? '')
+    assert.ok(passedRow !== undefined)
+    assert.equal(
+      (passedRow as unknown as { otel_trace_id?: string | null }).otel_trace_id,
+      jobTraceId(passedRow.id),
+      'the row names the span the dispatch opened',
+    )
+
+    // A dispatch that throws before the bridge answers still has a span.
+    const failed = await jobs.enqueue(store.createRepo({
+      id: 'repo_record_trace_failed', userId: user.id, owner: 'o', name: 'trace-fails', defaultBranch: 'main',
+      tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440,
+    }), 'manual')
+    assert.equal(failed.ok, false, 'the dispatch failed as the fixture intends')
+    const failedRow = store.getJob(failed.job?.id ?? '')
+    assert.ok(failedRow !== undefined)
+    assert.equal(
+      (failedRow as unknown as { otel_trace_id?: string | null }).otel_trace_id,
+      jobTraceId(failedRow.id),
+      'a failed dispatch still records the trace id, so its trace can be found',
+    )
+  } finally {
+    jobs.stop()
+  }
+
+  // The same dispatch with tracing off records nothing: a link to a backend the
+  // instance does not export to would be a dead end.
+  const untraced = testConfig()
+  const quietStore = new Store(':memory:')
+  const quiet = new Jobs(quietStore, untraced, runner, new MemoryMailer())
+  try {
+    const user = makeUser(quietStore, { login: 'record-trace-off', status: 'approved' })
+    const repo = newRepo(quietStore, user, 'repo_record_trace_off', 'trace-off')
+    const result = await quiet.enqueue(repo, 'manual')
+    assert.equal(result.ok, true)
+    const row = quietStore.getJob(result.job?.id ?? '')
+    assert.ok(row !== undefined)
+    assert.equal((row as unknown as { otel_trace_id?: string | null }).otel_trace_id, null, 'no tracing, no recorded id')
+  } finally {
+    quiet.stop()
   }
 })

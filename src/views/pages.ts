@@ -8,6 +8,7 @@ import { redactCommand, type DriftAssessment, type EnvironmentCurrent, type Rele
 import { agreementContent } from '../users/agreements.js'
 import { quotaView } from '../gateway/quota.js'
 import { humanTimeShort } from '../lib/time.js'
+import { jobTraceLink } from './traceLink.js'
 import { nextRun, type NextRun, type NextRunState } from '../lib/nextRun.js'
 import type { ClockState } from '../repos/app.js'
 import { aheadOfViewer, queueRanks, rankQueued, type QueueRank } from '../lib/queueRank.js'
@@ -2367,7 +2368,11 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
         ${policyOff
           ? `<p class="fine">${escapeHtml(t('策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。', 'Policy documents are off (POLICY_DOCUMENTS=off); an administrator enables them, and this page writes no row meanwhile.'))}</p>`
           : `<p class="fine" data-policy-resolved-line="1">${escapeHtml(t('策略文档解析值（任务守卫按此执行）', 'Policy documents resolve to (the job guard enforces this)'))} <code data-policy-resolved="allowPaths">${escapeHtml(policyResolved.allowPaths ?? t('不限制', 'no restriction'))}</code> · <code data-policy-resolved="denyPaths">${escapeHtml(policyResolved.denyPaths ?? t('不限制', 'no restriction'))}</code></p>
-          <div class="row"><button class="btn" type="submit">${escapeHtml(t('保存仓库策略', 'Save repository policy'))}</button></div>`}
+          <div class="row">${input.canMaintain === true
+            ? `<button class="btn" type="submit">${escapeHtml(t('保存仓库策略', 'Save repository policy'))}</button>`
+            : `<button class="btn" type="submit" disabled data-policy-save-denied="1">${escapeHtml(t('保存仓库策略', 'Save repository policy'))}</button>`}</div>${input.canMaintain === true
+            ? ''
+            : `<p class="fine" data-policy-save-denied="note">${escapeHtml(t('只有 maintainer 可以保存仓库策略；developer 与 viewer 只读。', 'Only a maintainer can save the repository policy; a developer or viewer reads it.'))}</p>`}`}
       </form>
     </div>`
   const settingsCards = `  <section class="cols">
@@ -4763,6 +4768,7 @@ function readAdherence(json: string | null): AdherenceRecord | null {
   <section class="card">
     <h2>${escapeHtml(t('时间线', 'Timeline'))}</h2>
     <p class="fine" data-trace-token="${escapeHtml(job.id)}">${escapeHtml(t('日志检索令牌', 'Log search token'))}: <code>${escapeHtml(job.id)}</code> — ${escapeHtml(t('这个任务的每条日志都用 trace 记着它；在日志里检索这个值，就能一次拿到整个任务的全部行。', 'every line this job writes carries it under trace; search the logs for it and the whole job comes back in one pass.'))}</p>
+    ${jobTraceLink(t, config, job)}
     ${events.length === 0
       ? renderState({ kind: 'empty', title: t('还没有任务事件。', 'No job events yet.'), body: t('任务开始后，每一次状态变化都会记录在这里。', 'Every state change is recorded here once the job starts.'), action: job.status === 'failed' ? { formAction: `/repos/${repo.id}/jobs/${job.id}/retry`, label: t('重试这个任务', 'Retry this job'), csrf: csrf(viewer), fields: input.retry === undefined ? undefined : [{ name: 'expected_revision', value: String(input.retry.revision) }, { name: 'idempotency_key', value: input.retry.idempotencyKey }] } : { href: `/repos/${repo.id}`, label: t('返回仓库', 'Back to repository') } })
       : `<div class="table-scroll"><table><thead><tr><th>${escapeHtml(t('时间', 'Time'))}</th><th>${escapeHtml(t('事件', 'Event'))}</th><th>${escapeHtml(t('角色/步骤', 'Role/step'))}</th><th>${escapeHtml(t('详情', 'Detail'))}</th></tr></thead><tbody>${events.map((entry) => `<tr><td>${escapeHtml(humanTimeShort(entry.at))}</td><td><code>${escapeHtml(entry.kind)}</code></td><td>${escapeHtml([entry.role, entry.step].filter((value) => value !== null && value !== '').join(' · ') || '—')}</td><td>${escapeHtml(jobEventDetail(t, entry))}</td></tr>`).join('')}</tbody></table></div>`}

@@ -33,6 +33,13 @@ export interface RepoRef {
 
 export interface RunnerContext {
   job: JobRow
+  /**
+   * #1441: the trace id the dispatch span must carry, already derived from the
+   * job id and recorded on the row. Absent means the caller does not know it
+   * (tracing is off, or a test built a context by hand) and the runner derives
+   * its own, which is the value every other span of the job uses.
+   */
+  traceId?: string | null
   // #100: the job's own logger, already bound to `trace`. A runner writes its
   // lines through this one instead of the module logger, so the job id is on
   // every line of the handoff without each call site naming it.

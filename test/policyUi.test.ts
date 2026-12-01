@@ -239,3 +239,52 @@ test('saving a user default then a repository override yields exactly the pair t
     assert.match(page.body, /data-policy-enforced="denyPaths">repo-secret\/\*/)
   })
 })
+
+test('a developer member sees no usable policy save control, and the page says why', async () => {
+  // #1426: the button rendered for everyone while the route answered 403. The
+  // page must refuse before the submit, in the same place the auto-merge switch
+  // already refuses.
+  await withApp(testConfig({ policyDocuments: 'on' }), async (built, store) => {
+    const { repo } = owner(store, 'policy-save-role')
+    const developer = makeUser(store, { login: 'policy-save-developer', status: 'approved' })
+    store.addRepoMember({ repoId: repo.id, userId: developer.id, role: 'developer', grantedBy: null })
+    const { cookie } = sessionFor(built, developer)
+
+    const page = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}`, headers: { cookie, 'accept-language': 'en' } })
+    assert.equal(page.statusCode, 200)
+    assert.match(page.body, /data-policy-save-denied/, 'the page must mark the refused save')
+    assert.doesNotMatch(page.body, /<button class="btn" type="submit">Save repository policy<\/button>/, 'a developer gets no enabled save button')
+    assert.match(page.body, /maintainer/, 'and the note names who can save')
+
+    // The maintainer still gets the control.
+    const maintainer = store.userById(repo.user_id)!
+    const asOwner = sessionFor(built, maintainer)
+    const maintainerPage = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}`, headers: { cookie: asOwner.cookie, 'accept-language': 'en' } })
+    assert.match(maintainerPage.body, /<button class="btn" type="submit">Save repository policy<\/button>/, 'a maintainer keeps the save button')
+    assert.doesNotMatch(maintainerPage.body, /data-policy-save-denied/)
+  })
+})
+
+test('a path field over the 2000 character ceiling is refused and writes no truncated row', async () => {
+  // #1426: `field()` silently sliced the value at 2000 and saved it, so the
+  // operator saw a success banner for a path table with its tail cut off.
+  await withApp(testConfig({ policyDocuments: 'on' }), async (built, store) => {
+    const { user, repo } = owner(store, 'policy-too-long')
+    const { cookie, csrf } = sessionFor(built, user)
+    const tooLong = 'a'.repeat(2001)
+
+    const response = await post(built, `/repos/${repo.id}/policy`, cookie, formBody({ csrf, denyPaths: tooLong }))
+    assert.ok(response.statusCode === 302 || response.statusCode === 403 || response.statusCode === 400, `the over-long write must be refused, got ${response.statusCode}`)
+    assert.equal(store.getPolicy(user.id, repo.id), undefined, 'the refused write stored a row')
+
+    const refused = flashOf(response)?.error
+    const text = typeof refused === 'string' ? refused : refused?.text ?? ''
+    assert.match(text, /denyPaths/, 'the refusal names the field')
+    assert.match(text, /2000/, 'and the ceiling it broke')
+
+    // The boundary itself is accepted: exactly 2000 characters is a legal value.
+    const atLimit = await post(built, `/repos/${repo.id}/policy`, cookie, formBody({ csrf, denyPaths: 'b'.repeat(2000) }))
+    assert.equal(atLimit.statusCode, 302)
+    assert.equal(store.getPolicy(user.id, repo.id)?.denyPaths?.length, 2000, 'the limit itself is saved whole')
+  })
+})

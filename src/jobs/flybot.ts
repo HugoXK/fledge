@@ -166,7 +166,9 @@ export class FlyBotRunner implements Runner {
   constructor(private readonly config: Config) {}
 
   async run(context: RunnerContext): Promise<RunnerResult> {
-    const span = startSpan('bridge.dispatch', { kind: context.kind, job: context.job.id }, { kind: 3, traceId: jobTraceId(context.job.id) })
+    // #1441: the dispatch uses the id the service recorded on the row, so the
+    // link on the job page and the span it points at are the same value.
+    const span = startSpan('bridge.dispatch', { kind: context.kind, job: context.job.id }, { kind: 3, traceId: context.traceId ?? jobTraceId(context.job.id) })
     const startedAt = Date.now()
     const bridgeUrl = context.flybot?.url ?? this.config.runner.bridgeUrl
     const bridgeToken = context.flybot?.token ?? this.config.runner.bridgeToken

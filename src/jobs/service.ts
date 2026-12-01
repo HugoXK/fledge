@@ -10,6 +10,7 @@ import { notifyEmail, replyAddressFor } from '../email/recipient.js'
 import { deliverOutbox, OUTBOX_LEASE_MS } from '../notifications/outbox.js'
 import { emailTransport, webhookTransport } from '../notifications/transports.js'
 import { log } from '../lib/log.js'
+import { jobTraceId } from '../lib/otel.js'
 import { cachedRouterProbe } from '../lib/routerHealth.js'
 import { errorClass, errorMessage } from '../lib/errorText.js'
 import { redact } from '../lib/secrets.js'
@@ -1181,6 +1182,19 @@ export class Jobs {
     return (this.carryOverReaderOverride ?? ((target: RepoRow) => this.carryOverReader(target)))(repo)
   }
 
+  // #1441: the dispatch span is the only place a job's trace exists, so the id is
+  // recorded here rather than at creation. The span's trace id derives from the
+  // job id (#1406), which is why an id can be written before the runner opens it:
+  // the runner is handed the same value (`RunnerContext.traceId`), so the row and
+  // the span cannot disagree. Returning null means tracing is off and the job page
+  // renders no link.
+  private recordDispatchTrace(job: JobRow): string | null {
+    if (this.config.otel.endpoint === '') return null
+    const traceId = jobTraceId(job.id)
+    this.store.updateJob(job.id, { otel_trace_id: traceId })
+    return traceId
+  }
+
   async enqueue(repo: RepoRow, trigger: 'manual' | 'schedule' | 'followup', goalOverride?: string, kind: JobKind = 'iterate', options: { branch?: string; prUrl?: string; baseBranch?: string; workItemId?: string; priority?: number; retryAttempt?: number; retryOf?: string; ownerStarted?: boolean; workType?: string; actorRole?: string } = {}): Promise<EnqueueResult> {
     // #283: the platform stop outranks every other refusal. It is checked first,
     // above the work-type resolution and the per-repository and per-role gates, so
@@ -1577,8 +1591,10 @@ export class Jobs {
       this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: user.id, kind: 'job.running', step: kind })
       if (kind === 'review') this.store.updateRepo(repo.id, { last_review_status: 'running' })
       else this.store.updateRepo(repo.id, { last_status: 'running' })
+      const dispatchTraceId = this.recordDispatchTrace(job)
       const result = await this.runner.run({
         job,
+        traceId: dispatchTraceId,
         log: jobLog,
         repo,
         user,
@@ -4812,6 +4828,7 @@ export class Jobs {
     try {
       const result = await this.runner.run({
         job: dispatchJob,
+        traceId: this.recordDispatchTrace(dispatchJob),
         log: jobLog,
         repo,
         user,
