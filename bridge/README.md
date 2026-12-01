@@ -181,8 +181,10 @@ bridge:
 
 `tracestate` is not read: the bridge neither forwards nor answers it, so a
 dispatch that needs anything beyond the trace id gets nothing back. Fledge sends
-the header of its `bridge.dispatch` span, which carries its own trace id, so the
-trace the bridge joins is that span's and not yet the job's.
+the header of its `bridge.dispatch` span, and that span runs in the job's trace
+(`jobTraceId(job.id)`), so a line that carries the trace id joins the job's other
+spans. The span id in the header is the dispatch's own and is the parent of the
+child the bridge answers with.
 
 The header is optional in both directions. A dispatch without it, or with a
 value that is not `00-<32 hex>-<16 hex>-<2 hex>` (an all-zero trace or span id,

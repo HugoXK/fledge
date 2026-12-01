@@ -1,6 +1,6 @@
 import type { Config } from '../config.js'
 import { incCounter, observeHistogram } from '../lib/metrics.js'
-import { endSpan, parseTraceparent, startSpan, traceparentOf } from '../lib/otel.js'
+import { endSpan, jobTraceId, parseTraceparent, startSpan, traceparentOf } from '../lib/otel.js'
 import type { Runner, RunnerContext, RunnerResult } from './runner.js'
 
 interface BridgePayload {
@@ -166,7 +166,7 @@ export class FlyBotRunner implements Runner {
   constructor(private readonly config: Config) {}
 
   async run(context: RunnerContext): Promise<RunnerResult> {
-    const span = startSpan('bridge.dispatch', { kind: context.kind, job: context.job.id })
+    const span = startSpan('bridge.dispatch', { kind: context.kind, job: context.job.id }, { kind: 3, traceId: jobTraceId(context.job.id) })
     const startedAt = Date.now()
     const bridgeUrl = context.flybot?.url ?? this.config.runner.bridgeUrl
     const bridgeToken = context.flybot?.token ?? this.config.runner.bridgeToken

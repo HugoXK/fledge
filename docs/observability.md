@@ -292,7 +292,7 @@ list — an attribute that is not on this page is not part of the contract.
 | stage | `job.stage` | `fledge.job.id`, `fledge.stage` |
 | model call | `<gen_ai.operation.name> <gen_ai.request.model>` (`chat <model>`) | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` |
 | tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` (`execute_tool <tool>`) | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `fledge.job.id`, `fledge.stage` |
-| bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind` |
+| bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind`, `fledge.bridge.span_id` (when the bridge answers a child context) |
 
 Each attribute comes from one of two places, and its prefix says which:
 
@@ -326,7 +326,8 @@ What an operator can rely on:
   recorded as text.
 ### What ships today (#1406)
 
-The model-call row of the table above is emitted; the job, stage, tool and bridge
+The model-call and bridge-call rows of the table above are emitted (the bridge
+row with its two legacy attribute names still in place); the job, stage and tool
 rows are not yet, and the gaps are named rather than approximated:
 
 - **Model call.** One `chat <model>` CLIENT span per gateway request, in the
@@ -351,15 +352,15 @@ rows are not yet, and the gaps are named rather than approximated:
   equal the `quota_ledger` row the same call wrote, so a trace and the console
   never disagree; a call with no row carries `fledge.cost.known=false` and no
   token counts.
-- **The trace is the dispatch's trace, and the bridge joins it.** The dispatch
-  POST carries the W3C `traceparent` header, and a bridge that parses it answers
-  `202` with a `traceparent` of its own in the same trace — same trace id, new
-  span id — which the dispatch keeps when the trace id matches and records as
-  `fledge.bridge.span_id`. The dispatch's own `kind` and `job` attributes are
-  still bare until the span migration reaches the call. Because each span still
-  mints its own trace id, that trace is `bridge.dispatch`'s and not the job's yet. A bridge that
-  ignores the header, or answers none, is a working bridge and the dispatch stays
-  a success.
+- **The dispatch runs in the job's trace, and the bridge joins it.** The
+  dispatch span takes `traceId: jobTraceId(job.id)` (`fledge.job.id` derives the
+  trace id, as on the model span), and its POST carries the W3C `traceparent`
+  header; a bridge that parses it answers `202` with a `traceparent` of its own in
+  the same trace — same trace id, new span id — which the dispatch keeps when the
+  trace id matches and records as `fledge.bridge.span_id`. The dispatch's own
+  `kind` and `job` attributes are still bare until the span migration reaches the
+  call. A bridge that ignores the header, or answers none, is a working bridge and
+  the dispatch stays a success.
 - **Volume is a setting.** `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`
   control it beside the endpoint; a sampled-out job is still counted, still
   billed and still on the job page. A broken exporter is logged and dropped, and

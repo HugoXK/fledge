@@ -10,7 +10,7 @@ import { PLAYBOOK_VERSION, playbookFingerprint } from '../src/flybot/playbook.js
 import { FlyBotRunner } from '../src/jobs/flybot.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner, RunnerContext } from '../src/jobs/runner.js'
-import { configureOtel, flushOtel, parseTraceparent, traceparentOf, startSpan } from '../src/lib/otel.js'
+import { configureOtel, flushOtel, jobTraceId, parseTraceparent, traceparentOf, startSpan } from '../src/lib/otel.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import { BRIDGE_TOKEN, makeUser, MemoryMailer, readBody, startBridge, startFakeServer, testConfig, writeDshLog } from './helpers.js'
 
@@ -84,7 +84,7 @@ test('a traceparent is built from a span and refused when any field is not one',
   assert.equal(parseTraceparent(undefined), null)
 })
 
-test('the dispatch carries the job span trace id and a context-less answer still ends OK', async () => {
+test('the dispatch carries the job trace id and a context-less answer still ends OK', async () => {
   const seen: Array<string | undefined> = []
   const bridge = await startFakeServer((request, response) => {
     seen.push(typeof request.headers.traceparent === 'string' ? request.headers.traceparent : undefined)
@@ -115,6 +115,7 @@ test('the dispatch carries the job span trace id and a context-less answer still
     const dispatch = spans.find((span) => span.name === 'bridge.dispatch')
     assert.ok(dispatch, `the dispatch span was exported: ${JSON.stringify(spans.map((span) => span.name))}`)
     assert.equal(parsed.traceId, dispatch.traceId, 'the header names the same trace as the span it belongs to')
+    assert.equal(parsed.traceId, jobTraceId(context.job.id), 'the trace id is the one the job id derives')
     assert.equal(dispatch.status.code, 1, 'a bridge that answers no context is not a failure')
     assert.equal(attributeOf(dispatch, 'fledge.bridge.span_id'), undefined, 'no bridge span is invented when none came back')
   } finally {
