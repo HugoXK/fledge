@@ -40,8 +40,8 @@ const greenChecks = ['ci-ok', 'review-gate', 'pr-lint'].map((name) => ({
   started_at: '2026-11-30T03:00:00Z',
 }))
 
-// #1410: `#1372` merged three minutes after a `state:hold` because native
-// auto-merge does not read labels. A hold that only skips leaves the arm in place.
+// #1410: native auto-merge does not read labels, so a hold that only skips
+// leaves the arm in place.
 test('#1410: a held, armed pull request is disarmed, not skipped', async () => {
   const { planMergeClean } = await import('../scripts/lib/merge-clean.mjs')
   const plan = planMergeClean({

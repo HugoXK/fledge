@@ -127,8 +127,9 @@ issue → claim → worktree/branch → red test → fix → gates → PR
    squash pinned to the head SHA it read, which skips a `review:changes`, a
    `hold`/`state:hold`/`needs-owner` label, a fork head, a non-default base and a
    newer pending run of a required check, and clears the arm on a held pull
-   request that still carries `auto_merge`. Auto-merge (or the merge queue when available) performs the
-   squash merge for everything else. Never use `--admin`, never force-push
+   request that still carries `auto_merge`. Auto-merge (or the merge queue when
+   available) performs the squash merge for everything else. Never use
+   `--admin`, never force-push
    `main`.
 9. **Release.** The release routine owns `CHANGELOG.md` and the version. It
    assembles `changelog.d/` fragments and creates the tag.

@@ -17,9 +17,13 @@
 //   - a `review:changes` label, or any `CHANGES_REQUESTED` review, blocks. The
 //     gate returns `ok` for a T0/T1 tip before it reads verdicts, so a green
 //     `review-gate` is not evidence that no change was requested.
-//   - `hold`, `state:hold` and `needs-owner` block — the same three the operator
-//     drain reads. This is the label alone, stricter than the documented
-//     label-plus-comment pair, so a forgotten comment cannot let a veto through.
+//   - `hold`, `state:hold` and `needs-owner` block. This is the label alone,
+//     stricter than the documented label-plus-comment pair, so a forgotten
+//     comment cannot let a veto through. It is not the operator drain's set:
+//     that one reads `state:hold`, `needs-owner` and `security-block`, so an
+//     armed `security-block` pull request is skipped here with its arm still
+//     set — a known parity gap recorded in
+//     `docs/design/merge-drain-authority.md`, not a veto this drain enforces.
 //     On an armed PR the hold disarms instead of skipping (#1410): GitHub's
 //     native auto-merge does not read labels, so a skip alone leaves the merge
 //     armed and the hold decorative.
