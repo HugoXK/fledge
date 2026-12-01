@@ -142,14 +142,56 @@ function newestCompletedAt(checks) {
 // belongs to one of these runs is the one that has to be repainted; when the
 // payload does not name suites (a fixture, or an older shape) the newest run in
 // the set stands in for it.
-function blockingRun(reds, runs, jobsFor, currentRunId) {
-  const above = (runs ?? []).filter((run) => isGateRun(run)
+//
+// #341 generalised: the set is read for whichever context is being judged, so an
+// above-cap `pr-lint` red is repainted from the run behind it exactly like an
+// above-cap `review-gate` one. The default keeps mapping-only callers on the gate
+// context, as #1427 did for `isGateRun`.
+function blockingRun(reds, runs, jobsFor, currentRunId, spec = REPAIRABLE_CONTEXTS[0]) {
+  const above = (runs ?? []).filter((run) => isGateRun(run, spec)
     && String(run.id) !== String(currentRunId ?? '')
     && Number(run.run_attempt ?? 0) > MAX_REPAIR_ATTEMPT)
-  const failed = above.filter((run) => (jobsFor(run.id) ?? []).some((job) => job.name === REQUIRED_CONTEXT && job.conclusion === 'failure'))
+  const failed = above.filter((run) => (jobsFor(run.id) ?? []).some((job) => job.name === spec.context && job.conclusion === 'failure'))
   const pool = failed.length > 0 ? failed : above
   const owning = pool.filter((run) => redOfSuite(reds, run?.check_suite_id).length > 0)
   return [...(owning.length > 0 ? owning : pool)].sort(newestFirst)[0]
+}
+
+// Above the cap the attempt count cannot decide, because it cannot tell "this red
+// is older than the standing verdict" from "this run failed after the verdict".
+// The blocking red check's own `completed_at` can, and it is the field that only
+// moves when the gate job itself re-runs. Equality is repaint on purpose: repaint
+// is the harmless branch and blocked the costly one, so the boundary must never
+// resolve to blocked.
+//
+// #341 scoped that comparison to REQUIRED_CONTEXT, so a `pr-lint` red above the
+// cap was refused a repaint that is legal and effective: #770/#822 generalised the
+// below-cap re-run path to every REPAIRABLE_CONTEXT and left this one behind. Both
+// contexts now reach this single implementation; the caller supplies the sentences
+// it wants when there is nothing to compare against, because those are the ones its
+// callers already read (#1356's cancelled `pr-lint` at the cap).
+function aboveCapPlan({ spec, reds, runs, jobsFor, currentRunId, verdictAt, noRunReason, uncomparableReason }) {
+  const blocking = blockingRun(reds, runs, jobsFor, currentRunId, spec)
+  if (blocking === undefined) return { action: 'blocked', ids: [], reason: noRunReason }
+  if (blocking.status !== 'completed') {
+    // `POST /actions/runs/<id>/rerun` is refused while the run is live, and "a
+    // new commit is needed" would be false: the attempt still has to publish its
+    // own conclusion. Empty ids keep the caller's rerun loop out of reach.
+    return { action: 'wait', ids: [], reason: `run ${blocking.id} (attempt ${blocking.run_attempt}) is still ${String(blocking.status)}; the trigger after it settles decides again` }
+  }
+  const verdictMs = Date.parse(String(verdictAt ?? ''))
+  const suiteReds = redOfSuite(reds, blocking?.check_suite_id)
+  const red = newestCompletedAt(suiteReds.length > 0 ? suiteReds : reds)
+  const redMs = Date.parse(String(red?.completed_at ?? ''))
+  if (!Number.isFinite(verdictMs) || !Number.isFinite(redMs)) {
+    // Fail closed: comparing against `undefined` would repaint on a belief.
+    const missing = Number.isFinite(verdictMs) ? 'the standing red has no completed_at' : 'no verdict timestamp was supplied'
+    return { action: 'blocked', ids: [], reason: uncomparableReason ?? `cannot compare the standing red to the newest verdict (${missing}); not repainting run ${blocking.id}` }
+  }
+  if (redMs <= verdictMs) {
+    return { action: 'repaint', ids: [blocking.id], runId: blocking.id, attempt: Number(blocking.run_attempt ?? 0), reason: `run ${blocking.id} is above attempt ${MAX_REPAIR_ATTEMPT} and its red completed at ${String(red.completed_at)}, at or before the newest verdict (${String(verdictAt)})` }
+  }
+  return { action: 'blocked', ids: [], reason: `run ${blocking.id} at attempt ${blocking.run_attempt} failed after the newest verdict (${String(red.completed_at)} > ${String(verdictAt)}); a new commit is needed` }
 }
 
 // #1143: the run that will paint a non-gate context next. Queued or in progress
@@ -297,37 +339,33 @@ export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, v
           reason: `run ${live.id} of ${spec.workflowName} is still ${String(live.status)} and was created after the standing ${String(red?.conclusion ?? 'failed')} ${spec.context} (${String(red?.started_at ?? red?.completed_at ?? 'unknown time')}); the result of that run decides again`,
         }
       }
-      return { action: 'blocked', ids: [], reason: `a ${String(red?.conclusion ?? 'failed')} ${spec.context} still stands at this SHA and no completed ${spec.workflowName} run below attempt ${MAX_REPAIR_ATTEMPT + 1} can be re-run; a new commit is needed` }
+      // One refusal sentence for both dead ends: no run left to re-run inside the
+      // cap, or no verdict timestamp to compare the red against. That is the
+      // sentence this path answered with before it could repaint at all.
+      const refusal = `a ${String(red?.conclusion ?? 'failed')} ${spec.context} still stands at this SHA and no completed ${spec.workflowName} run below attempt ${MAX_REPAIR_ATTEMPT + 1} can be re-run; a new commit is needed`
+      return aboveCapPlan({
+        spec,
+        reds: contextReds,
+        runs,
+        jobsFor,
+        currentRunId,
+        verdictAt,
+        noRunReason: refusal,
+        uncomparableReason: refusal,
+      })
     }
     return { action: 'none', ids: [], reason: 'no failed required check at this SHA' }
   }
 
-  // #341: above the cap the attempt count cannot decide, because it cannot tell
-  // "this red is older than the standing PASS" from "this run failed after the
-  // PASS". The blocking red check's own `completed_at` can, and it is the field
-  // that only moves when the gate job itself re-runs. Equality is repaint on
-  // purpose: repaint is the harmless branch and blocked is the costly one, so
-  // the boundary must never resolve to blocked.
-  const blocking = blockingRun(reds, runs, jobsFor, currentRunId)
-  if (blocking === undefined) {
-    return { action: 'blocked', ids: [], reason: 'a failed review-gate still stands at this SHA and no gate run behind it can be re-run; a new commit is needed' }
-  }
-  if (blocking.status !== 'completed') {
-    // `POST /actions/runs/<id>/rerun` is refused while the run is live, and "a
-    // new commit is needed" would be false: the attempt still has to publish its
-    // own conclusion. Empty ids keep the caller's rerun loop out of reach.
-    return { action: 'wait', ids: [], reason: `run ${blocking.id} (attempt ${blocking.run_attempt}) is still ${String(blocking.status)}; the trigger after it settles decides again` }
-  }
-  const verdictMs = Date.parse(String(verdictAt ?? ''))
-  const red = newestCompletedAt(redOfSuite(reds, blocking?.check_suite_id).length > 0 ? redOfSuite(reds, blocking?.check_suite_id) : reds)
-  const redMs = Date.parse(String(red?.completed_at ?? ''))
-  if (!Number.isFinite(verdictMs) || !Number.isFinite(redMs)) {
-    // Fail closed: comparing against `undefined` would repaint on a belief.
-    const missing = Number.isFinite(verdictMs) ? 'the standing red has no completed_at' : 'no verdict timestamp was supplied'
-    return { action: 'blocked', ids: [], reason: `cannot compare the standing red to the newest verdict (${missing}); not repainting run ${blocking.id}` }
-  }
-  if (redMs <= verdictMs) {
-    return { action: 'repaint', ids: [blocking.id], runId: blocking.id, attempt: Number(blocking.run_attempt ?? 0), reason: `run ${blocking.id} is above attempt ${MAX_REPAIR_ATTEMPT} and its red completed at ${String(red.completed_at)}, at or before the newest verdict (${String(verdictAt)})` }
-  }
-  return { action: 'blocked', ids: [], reason: `run ${blocking.id} at attempt ${blocking.run_attempt} failed after the newest verdict (${String(red.completed_at)} > ${String(verdictAt)}); a new commit is needed` }
+  // The same above-cap boundary for the required context: #341's original shape,
+  // now the shared implementation.
+  return aboveCapPlan({
+    spec: REPAIRABLE_CONTEXTS.find((candidate) => candidate.context === REQUIRED_CONTEXT),
+    reds,
+    runs,
+    jobsFor,
+    currentRunId,
+    verdictAt,
+    noRunReason: 'a failed review-gate still stands at this SHA and no gate run behind it can be re-run; a new commit is needed',
+  })
 }
