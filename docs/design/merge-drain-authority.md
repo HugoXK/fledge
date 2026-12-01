@@ -17,14 +17,19 @@ changes no code.
 
 | | repo-owned `merge-clean` | operator `auto-merge.sh` |
 |---|---|---|
-| trigger | `.github/workflows/merge-clean.yml:16-21` — every ten minutes and on `workflow_dispatch` | host timer, five-minute cadence in `logs/auto-merge.log`; loops five repos at `teams/bin/auto-merge.sh:43` |
-| tier source | `tierForChanges` over the pull-request file list, `scripts/merge-clean.mjs:131-138` | a `risk:T*` label: `auto-merge.sh:141`; `:60` for the owner line; `check-verdict.sh:63` for the seat count |
-| may merge | T0/T1 only; T2/T3 reads `skip:tierT2` / `skip:tierT3` (`scripts/lib/merge-clean.mjs:103-107`) | T0/T1/T2 on one bot PASS; T3 on a PASS plus an `Owner approval — <sha>` line (`auto-merge.sh:58-65`) |
-| PASS floor | none for T0/T1 (`scripts/lib/review-gate.mjs:326` returns before verdicts) | a full verdict object for every tier (`check-verdict.sh:43-100`) |
-| `hold` | `hold` and `state:hold` (`scripts/lib/merge-clean.mjs:38`, `:121`) | `state:hold` only (`auto-merge.sh:137`) |
-| `review:changes` | the label or any `CHANGES_REQUESTED` review (`scripts/lib/merge-clean.mjs:98`, `scripts/merge-clean.mjs:160`) | the newest bot review's state (`check-verdict.sh:44`); the label is not read |
-| unconfirmed tier | holds: `skip:files-truncated` (`scripts/lib/merge-clean.mjs:99`), `skip:tier-unknown` (`:104-107`) | drops the pull request inside the filter at `auto-merge.sh:130-144` with no output |
-| size | none | skips when `additions+deletions` exceeds 800 (`auto-merge.sh:142`, PLAYBOOK §7.4) |
+| trigger | `.github/workflows/merge-clean.yml:16-21` — every ten minutes and on `workflow_dispatch` | host timer, five-minute cadence in `logs/auto-merge.log`; loops five repos (`for repo in fledge janus daythread latent lares`) in `teams/bin/auto-merge.sh` |
+| tier source | `tierForChanges` over the pull-request file list, `scripts/merge-clean.mjs:131-138` | a `risk:T*` label, read by the row parser in `auto-merge.sh` (`if not (labels & {"risk:T0",…})`); the owner line is that script's `grep -q 'risk:T3'` branch; `check-verdict.sh` reads the same label with `index("risk:T3")` |
+| may merge | T0/T1 only; T2/T3 reads `skip:tierT2` / `skip:tierT3` (`scripts/lib/merge-clean.mjs:103-107`) | T0/T1/T2 on one bot PASS; T3 on a PASS plus an `Owner approval — <sha>` line (`grep -q 'risk:T3'` plus its `owner_line_present` helper) |
+| PASS floor | none for T0/T1 (`scripts/lib/review-gate.mjs:326` returns before verdicts) | a full verdict object for every tier (all of `check-verdict.sh`) |
+| `hold` | `hold` and `state:hold` (`scripts/lib/merge-clean.mjs:38`, `:121`) | `state:hold` only (row parser in `auto-merge.sh`: `labels & {"security-block","needs-owner","state:hold"}`) |
+| `review:changes` | the label or any `CHANGES_REQUESTED` review (`scripts/lib/merge-clean.mjs:98`, `scripts/merge-clean.mjs:160`) | the newest bot review's state (`newest bot review state is … not APPROVED`); the label is not read |
+| unconfirmed tier | holds: `skip:files-truncated` (`scripts/lib/merge-clean.mjs:99`), `skip:tier-unknown` (`:104-107`) | drops the pull request inside the row parser's filter in `auto-merge.sh` with no output |
+| size | none | skips when `additions+deletions` exceeds 800 (row parser in `auto-merge.sh`, PLAYBOOK §7.4) |
+
+`teams/bin/*` is not in any repository and changes without one, so the
+operator column cites a function or a literal string, never a line number: the
+first draft of this record used line numbers and six of them were wrong within
+the hour, because `auto-merge.sh` was edited after its cited base.
 
 **Which is authoritative today.** Neither, in the sense this record needs. The
 requirement side (`review-gate`, `pr-lint`, `merge-clean`) computes the tier;
@@ -64,18 +69,21 @@ Commands are in §8. The 2026-11-29 case is the same class before the current
 guard: `logs/auto-merge.log:1064-1065` records
 `run 2026-11-29T16:10:01Z apply` then `MERGED fledge#1371 at 236dd1c9`, while
 the `risk:T3` label landed at `16:10:14Z`, after the merge. The guard that now
-prevents a repeat (`auto-merge.sh:138-141`) requires an explicit `risk:*` label
-before a pull request is considered; a pull request without one is dropped by
-the filter at `:130-144` with no line. The protection is real and the refusal is
-silent: only two refusals print today — the T3 owner-line skip at `:62` and the
-head-moved skip at `:55`; a failed `check-verdict` is a bare `continue`
-(`:50-52`), and a filter drop prints nothing at all. On 2026-12-01 every one of
-the eight open pull requests was dropped by that filter, and the run's only
-output was `auto-merge done: 0 merged, 0 queued`.
+prevents a repeat requires an explicit `risk:*` label before a pull request is
+considered: `auto-merge.sh`'s row parser drops any row without
+one (`if not (labels & {"risk:T0","risk:T1","risk:T2","risk:T3"}): continue`),
+and a filter drop prints no line. The protection is real and the refusal is
+silent: only two refusals print today — the T3 owner-line skip
+(`SKIP … T3 without 'Owner approval' line`) and the head-moved skip
+(`SKIP … head moved`); a failed `check-verdict` is a bare `continue`, and a
+filter drop prints nothing at all. On 2026-12-01 every one of the eight open
+pull requests was dropped by that filter, and the run's only output was
+`auto-merge done: 0 merged, 0 queued`.
 
-`#1444` shows why the silent half still matters. `check-verdict.sh:63` reads the
-tier from the same label, so with the label absent it never applies the T3
-two-seat rule at `:87` and answers `MERGE OK` on one APPROVED object. A silent
+`#1444` shows why the silent half still matters. `check-verdict.sh` reads the
+tier from the same label (`index("risk:T3")`), so with the label absent it never
+applies the T3 two-seat rule (`[ "$seats" -ge 2 ]`) and answers `MERGE OK` on one
+APPROVED object. A silent
 skip protects only until someone reads the run as "nothing to do" and adds the
 label; a loud skip is a record.
 
@@ -92,8 +100,9 @@ skip <pr> at <sha>: no confirmed tier at head <sha>
 `<pr>` is the pull-request number, both `<sha>` fields are the 40-character head
 the drain re-read immediately before the decision, and the line goes to the
 drain log (`logs/auto-merge.log`), not to a bare `continue`. It is evaluated in
-the operator drain where the label gate stands today (`auto-merge.sh:141`),
-after the head re-read at `:53-57`, under any of three conditions:
+the operator drain where the label gate stands today (the `risk:*` test in
+`auto-merge.sh`'s row parser), after the head re-read
+(`now=$(gh pr view … --json headRefOid)`), under any of three conditions:
 
 1. the repo-owned read has no line for the pull request;
 2. its line says `tier=-` with `action=skip:files-truncated` — the list the tier
@@ -120,7 +129,7 @@ line — `PR <n> head=<sha> tier=<T> action=<...>` — and is documented at
 - **T2/T3** — the operator drain may press, but only with the computed tier in
   hand: the tier is passed to `check-verdict.sh` so the two-seat rule and the
   §11.16 owner line are keyed on the computed tier, never on the label
-  (`check-verdict.sh:63` becomes an argument, not a lookup).
+  (`check-verdict.sh`'s `index("risk:T3")` lookup becomes an argument).
 - **No tier at the head** — the contract line from §4, and hold.
 
 For a repository with no repo-owned read, the same rule makes the operator drain
@@ -128,7 +137,7 @@ hold every pull request it cannot confirm. That is the invariant's cost, stated
 in §6, and it is the reason this is a recommendation and not a decision.
 
 The alternative — retire the operator drain for fledge — is one line
-(`auto-merge.sh:43`) and would also close the hole for this repository, but it
+(the five-repo loop in `auto-merge.sh`) and would also close the hole for this repository, but it
 drops automatic T2 merges and leaves the other four repositories on the label
 gate. It is recorded here as the rejected alternative, not as the recommendation.
 
@@ -155,7 +164,7 @@ Blast radius:
   `scripts/merge-clean.mjs:166-171` changes what the ops parser reads; its
   contract is `docs/autonomous-dev.md:162`.
 - no repository code changes, no changelog fragment, no new card. The §7.4
-  ceiling stays where it is (`auto-merge.sh:142`); its known gap — the
+  ceiling stays where it is (`auto-merge.sh`'s 800-line row filter); its known gap — the
   repo-owned drain has no size guard — is pre-existing, not created here.
 
 Rollback: one environment switch back to the label read, or a revert of the two
