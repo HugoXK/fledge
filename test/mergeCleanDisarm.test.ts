@@ -58,6 +58,18 @@ test('#1410: a held, armed pull request is disarmed, not skipped', async () => {
   assert.deepEqual(plan.candidates, [], 'a disarm is never a merge candidate')
 })
 
+test('a security-block veto is disarmed when armed, because native auto-merge does not read labels', async () => {
+  const { planMergeClean } = await import('../scripts/lib/merge-clean.mjs')
+  const plan = planMergeClean({
+    defaultBranch: 'main',
+    entries: [{ pr: pr({ labels: [{ name: 'security-block' }], auto_merge: ARMED }), labels: ['security-block'], tier: 'T0', checks: greenChecks }],
+  })
+  const decision = only(plan)
+  assert.equal(decision.action, 'disarm', 'an armed veto left armed is a veto GitHub will merge through')
+  assert.equal(decision.reason, 'hold')
+  assert.deepEqual(plan.candidates, [], 'a disarm is never a merge candidate')
+})
+
 test('#1410: a hold that is not armed still only skips, and an armed hold that is not held still queues', async () => {
   const { planMergeClean } = await import('../scripts/lib/merge-clean.mjs')
   const unarmed = planMergeClean({

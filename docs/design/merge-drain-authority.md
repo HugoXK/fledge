@@ -18,12 +18,12 @@ changes no code.
 | | repo-owned `merge-clean` | operator `auto-merge.sh` |
 |---|---|---|
 | trigger | `.github/workflows/merge-clean.yml:16-21` — every ten minutes and on `workflow_dispatch` | host timer, five-minute cadence in `logs/auto-merge.log`; loops five repos (`for repo in fledge janus daythread latent lares`) in `teams/bin/auto-merge.sh` |
-| tier source | `tierForChanges` over the pull-request file list, `scripts/merge-clean.mjs:136-143` | a `risk:T*` label, read by the row parser in `auto-merge.sh` (`if not (labels & {"risk:T0",…})`); the owner line is that script's `grep -q 'risk:T3'` branch; `check-verdict.sh` reads the same label with `index("risk:T3")` |
-| may merge | T0/T1 only; T2/T3 reads `skip:tierT2` / `skip:tierT3` (`scripts/lib/merge-clean.mjs:120-123`) | T0/T1/T2 on one bot PASS; T3 on a PASS plus an `Owner approval — <sha>` line (`grep -q 'risk:T3'` plus its `owner_line_present` helper) |
+| tier source | `tierForChanges` over the pull-request file list, `scripts/merge-clean.mjs:137-145` | a `risk:T*` label, read by the row parser in `auto-merge.sh` (`if not (labels & {"risk:T0",…})`); the owner line is that script's `grep -q 'risk:T3'` branch; `check-verdict.sh` reads the same label with `index("risk:T3")` |
+| may merge | T0/T1 only; T2/T3 reads `skip:tierT2` / `skip:tierT3` (`scripts/lib/merge-clean.mjs:121-124`) | T0/T1/T2 on one bot PASS; T3 on a PASS plus an `Owner approval — <sha>` line (`grep -q 'risk:T3'` plus its `owner_line_present` helper) |
 | PASS floor | none for T0/T1 (`scripts/lib/review-gate.mjs:326` returns before verdicts) | a full verdict object for every tier (all of `check-verdict.sh`) |
-| `hold` | `hold`, `state:hold` and `needs-owner` (`scripts/lib/merge-clean.mjs:45`); an armed head is disarmed rather than skipped (`:107`), an unarmed one reads `skip:hold` (`:114`) | `state:hold`, `needs-owner` and `security-block` (row parser in `auto-merge.sh`: `labels & {"security-block","needs-owner","state:hold"}`) |
-| `review:changes` | the label or any `CHANGES_REQUESTED` review (`scripts/lib/merge-clean.mjs:115`, `scripts/merge-clean.mjs:164`) | the newest bot review's state (`newest bot review state is … not APPROVED`); the label is not read |
-| unconfirmed tier | holds: `skip:files-truncated` (`scripts/lib/merge-clean.mjs:116`), `skip:tier-unknown` (`:121-123`) | drops the pull request inside the row parser's filter in `auto-merge.sh` with no output |
+| veto labels | `VETO_LABELS`: `security-block`, `needs-owner`, `hold`, `state:hold` (`scripts/lib/merge-clean.mjs:46`); an armed head is disarmed rather than skipped (`:108`), an unarmed one reads `skip:hold` (`:115`) | `state:hold`, `needs-owner` and `security-block` (row parser in `auto-merge.sh`: `labels & {"security-block","needs-owner","state:hold"}`) |
+| `review:changes` | the label or any `CHANGES_REQUESTED` review (`scripts/lib/merge-clean.mjs:116`, `scripts/merge-clean.mjs:166`) | the newest bot review's state (`newest bot review state is … not APPROVED`); the label is not read |
+| unconfirmed tier | holds: `skip:files-truncated` (`scripts/lib/merge-clean.mjs:117`), `skip:tier-unknown` (`:121-124`) | drops the pull request inside the row parser's filter in `auto-merge.sh` with no output |
 | size | none | skips when `additions+deletions` exceeds 800 (row parser in `auto-merge.sh`, PLAYBOOK §7.4) |
 
 `teams/bin/*` is not in any repository and changes without one, so the
@@ -40,13 +40,13 @@ the authority for T0/T1. The disagreement is not academic: the two paths also di
 on the PASS floor, on `hold`, on `review:changes`, and on what an unconfirmed
 tier means.
 
-`AGENTS.md:137` is unambiguous — "The tier is **computed from the diff**, never
-from a label" — and `AGENTS.md:154` adds that a path no rule names is T2, "never
-silently T0/T1". `docs/autonomous-dev.md:358-360` goes further and claims the
+`AGENTS.md:139` is unambiguous — "The tier is **computed from the diff**, never
+from a label" — and `AGENTS.md:156` adds that a path no rule names is T2, "never
+silently T0/T1". `docs/autonomous-dev.md:371-374` goes further and claims the
 computed tier, the `risk:T*` label and the PASS "cannot disagree". That is true
 of the three repo gates that classify through `tierForChanges`
 (`scripts/lib/review-gate.mjs:322`, `scripts/pr-lint.mjs:169`,
-`scripts/merge-clean.mjs:138`) and false of the two operator readers, which live
+`scripts/merge-clean.mjs:144`) and false of the two operator readers, which live
 outside the repository and outside that guarantee.
 
 ## 3. Where they disagree, measured
@@ -106,13 +106,13 @@ the operator drain where the label gate stands today (the `risk:*` test in
 
 1. the repo-owned read has no line for the pull request;
 2. its line says `tier=-` with `action=skip:files-truncated` — the list the tier
-   would be computed from is incomplete (`scripts/lib/merge-clean.mjs:99`);
+   would be computed from is incomplete (`scripts/lib/merge-clean.mjs:117`);
 3. the head in that line is not the head the drain just re-read.
 
 Cheap refusals (`skip:draft`, `skip:hold`, `skip:changes`, `skip:fork`,
 `skip:base`, `skip:queued`) keep their own reason; they are not unconfirmed
 tiers. The repo-owned drain already refuses the same class at
-`scripts/lib/merge-clean.mjs:99` and `:104-107`, so it needs no change — the
+`scripts/lib/merge-clean.mjs:109` and `:112-116`, so it needs no change — the
 operator path does.
 
 ## 5. Recommendation (one)
@@ -120,7 +120,7 @@ operator path does.
 The operator drain stops deciding the tier and calls the repo-owned read. It
 keeps the press, the 800-line ceiling and the break-glass path, but the tier it
 acts on comes from `node scripts/merge-clean.mjs --dry-run` at the default
-branch (`scripts/merge-clean.mjs:195`). The line format is already the machine
+branch (`scripts/merge-clean.mjs:218-227`). The line format is already the machine
 line — `PR <n> head=<sha> tier=<T> action=<...>` — and is documented at
 `docs/autonomous-dev.md:162`. Per class:
 
@@ -161,7 +161,7 @@ Blast radius:
   each ships `scripts/merge-clean.mjs` or an equivalent read. Manual presses
   (`gh pr merge --auto --squash --match-head-commit <sha>`) keep working.
 - the dry-run line becomes an interface: a repo PR that changes
-  `scripts/merge-clean.mjs:166-171` changes what the ops parser reads; its
+  `scripts/merge-clean.mjs:172-179` changes what the ops parser reads; its
   contract is `docs/autonomous-dev.md:162`.
 - no repository code changes, no changelog fragment, no new card. The §7.4
   ceiling stays where it is (`auto-merge.sh`'s 800-line row filter); its known gap — the
