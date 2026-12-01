@@ -55,13 +55,31 @@ function isRedRunConclusion(conclusion) {
 }
 
 // A run belongs to a context's workflow, by name or by path: both are what the
-// runs API reports, and a renamed workflow keeps its path.
+// runs API reports, and a renamed workflow keeps its path. A missing spec is a
+// caller bug, and it answers `false` rather than throwing on `spec.workflowName`:
+// a plan that cannot name the context it judges must not claim any run.
 function ownsContext(run, spec) {
+  if (spec === undefined || spec === null) return false
   return run?.name === spec.workflowName || run?.path === spec.workflowPath
 }
 
-export function isGateRun(run) {
-  return ownsContext(run, REPAIRABLE_CONTEXTS[0])
+// #1427: the default keeps every existing caller on the required context, while a
+// plan that judges another context passes its own spec instead of an index.
+export function isGateRun(run, spec = REPAIRABLE_CONTEXTS[0]) {
+  return ownsContext(run, spec)
+}
+
+// #1427: a workflow run that has not published a conclusion yet. `queued` and
+// `in_progress` are what this planner used to know; the API also reports
+// `pending` (waiting for a runner or a concurrency slot) and `waiting` (waiting on
+// an environment rule), and re-running either is refused with a 409 for the same
+// reason a live run is. `requested` is left out on purpose: it is the queue entry
+// before GitHub creates the run object this planner reads, so treating it as
+// active would wait on a run that may never appear.
+const LIVE_RUN_STATUSES = new Set(['queued', 'in_progress', 'pending', 'waiting'])
+
+function isLiveRun(run) {
+  return LIVE_RUN_STATUSES.has(String(run?.status ?? ''))
 }
 
 function newestFirst(a, b) {
@@ -141,7 +159,7 @@ function liveRunBehindRed(runs, spec, red, currentRunId) {
   if (!Number.isFinite(redAt)) return undefined
   const live = (runs ?? []).filter((run) => ownsContext(run, spec)
     && String(run.id) !== String(currentRunId ?? '')
-    && (run?.status === 'queued' || run?.status === 'in_progress')
+    && isLiveRun(run)
     && Date.parse(String(run?.created_at ?? '')) > redAt)
   return [...live].sort(newestFirst)[0]
 }
@@ -156,10 +174,10 @@ function liveRunBehindRed(runs, spec, red, currentRunId) {
 // `run_attempt`, and its own conclusion either stands as the red (next plan:
 // `none`) or is a PASS (nothing to repaint). The one way to stay here is a run
 // that never leaves `queued`, which is a GitHub-side stall, not a plan loop.
-function liveGateRun(runs, currentRunId) {
-  const live = (runs ?? []).filter((run) => ownsContext(run, REPAIRABLE_CONTEXTS[0])
+function liveGateRun(runs, spec, currentRunId) {
+  const live = (runs ?? []).filter((run) => isGateRun(run, spec)
     && String(run.id) !== String(currentRunId ?? '')
-    && (run?.status === 'queued' || run?.status === 'in_progress'))
+    && isLiveRun(run))
   return [...live].sort(newestFirst)[0]
 }
 
@@ -228,8 +246,11 @@ export function repairPlan({ expected, checkRuns, runs, jobsFor, currentRunId, v
     const newest = [...repairable(runs, currentRunId)].sort(newestFirst)[0]
     if (newest === undefined) {
       // #1415: before saying the tip cannot be repainted, check whether the run
-      // that will answer it is already in flight at this SHA.
-      const live = liveGateRun(runs, currentRunId)
+      // that will answer it is already in flight at this SHA. #1427: the context
+      // is looked up by name, so the wait cannot drift to whichever spec sits at
+      // index 0 when the table is reordered.
+      const gateSpec = REPAIRABLE_CONTEXTS.find((spec) => spec.context === REQUIRED_CONTEXT)
+      const live = liveGateRun(runs, gateSpec, currentRunId)
       if (live !== undefined) {
         return {
           action: 'wait',
