@@ -679,6 +679,17 @@ tag — a 403 or a 5xx is never read as "no release yet". The publish run also n
 edits a release it did not create: a release that appears between this lookup and
 the final write is a refusal, not a notes rewrite.
 
+A half-made release also has to say so by itself (#1318). `refs/tags/v0.5.1` named
+commit `9343a5d9`, its publish run failed at the gate step, and no GitHub Release
+exists for that tag — and the whole record of it was a red run nobody watches.
+`release.yml` now ends in a job that runs only when the publish failed (`record
+the failed publish`, `if: failure()`): it reads the commit the tag points at, the
+step that failed in its own run and the records already on `#80`, and posts one
+line naming those three. The text and the replay answer come from
+`scripts/lib/release-failure.mjs`, so a second failed attempt for a tag that was
+already recorded posts nothing — one tag, one record, however many attempts fail.
+The record names the failure; the repair is still the scheduled run below.
+
 The job still runs on the `push` that merges the release pull request, and it now
 also runs on the scheduled slot: a tag without its release, or a merged release
 pull request without a tag, is repaired by the next daily run instead of waiting
