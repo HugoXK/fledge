@@ -540,6 +540,12 @@ export interface JobRow {
   // #1392: the digest of the effective guard policy the job was enqueued under;
   // NULL with the switch off and for every row that predates the column.
   policy_hash: string | null
+  /**
+   * #1441: the trace id the dispatch span carries, recorded when the job is
+   * dispatched (never at creation, where no span exists). NULL means tracing was
+   * not configured, and the job page then renders no trace link.
+   */
+  otel_trace_id: string | null
   // #366: one run's delta against the previous run's base, as JSON. Additive;
   // NULL for every run that predates it and for a first run on a repository.
   temporal_json: string | null
@@ -1545,6 +1551,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   -- when POLICY_DOCUMENTS is off — a job that resolved no document records none,
   -- and a backfilled digest would claim one it never read.
   policy_hash TEXT,
+  otel_trace_id TEXT,
   temporal_json TEXT,
   callback_fingerprint TEXT,
   path_guard_json TEXT,
@@ -3237,6 +3244,7 @@ export class Store {
     if (!jobColumns.has('work_item_id')) this.run('ALTER TABLE jobs ADD COLUMN work_item_id TEXT')
     if (!jobColumns.has('principal_id')) this.run('ALTER TABLE jobs ADD COLUMN principal_id TEXT')
     if (!jobColumns.has('principal_revision')) this.run('ALTER TABLE jobs ADD COLUMN principal_revision INTEGER')
+    if (!jobColumns.has('otel_trace_id')) this.run('ALTER TABLE jobs ADD COLUMN otel_trace_id TEXT')
     if (!jobColumns.has('priority')) this.run('ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0')
     if (!jobColumns.has('queue_seq')) this.run('ALTER TABLE jobs ADD COLUMN queue_seq INTEGER NOT NULL DEFAULT 0')
     // Backfill the ticket in arrival order, which is the order those rows were
@@ -7740,7 +7748,7 @@ export class Store {
     })
   }
 
-  updateJob(id: string, patch: Partial<Pick<JobRow, 'status' | 'branch' | 'pr_url' | 'issue_url' | 'pr_state' | 'review_score' | 'attribution_json' | 'attribution_ground_json' | 'evidence_json' | 'checkpoint' | 'team_stats_json' | 'summary' | 'error' | 'error_code' | 'cost_usd' | 'started_at' | 'last_callback_at' | 'finished_at' | 'base_branch' | 'work_item_id' | 'priority' | 'plan_approved_at' | 'plan_approved_by' | 'plan_rejected_at' | 'plan_hash' | 'plan_reject_reason' | 'plan_allow_paths' | 'plan_deny_paths' | 'base_sha' | 'policy_hash' | 'temporal_json' | 'path_guard_json' | 'verification_json' | 'decision_json' | 'continuity_json' | 'model_json' | 'provider_model' | 'provider_region' | 'provider_label' | 'provider_id' | 'output_kind' | 'work_type' | 'triage_json' | 'continuity_used' | 'carry_over_json' | 'retry_attempt' | 'retry_of' | 'lease_owner' | 'lease_until' | 'lease_epoch' | 'callback_secret_enc' | 'platform_token_enc' | 'skill_bundle_hash' | 'skill_bundle_json' | 'skill_state' | 'context_bundle_hash' | 'context_bundle_json' | 'context_bundle_state' | 'adherence_status' | 'adherence_json'>>): void {
+  updateJob(id: string, patch: Partial<Pick<JobRow, 'status' | 'branch' | 'pr_url' | 'issue_url' | 'pr_state' | 'review_score' | 'attribution_json' | 'attribution_ground_json' | 'evidence_json' | 'checkpoint' | 'team_stats_json' | 'summary' | 'error' | 'error_code' | 'cost_usd' | 'started_at' | 'last_callback_at' | 'finished_at' | 'base_branch' | 'work_item_id' | 'priority' | 'plan_approved_at' | 'plan_approved_by' | 'plan_rejected_at' | 'plan_hash' | 'plan_reject_reason' | 'plan_allow_paths' | 'plan_deny_paths' | 'base_sha' | 'policy_hash' | 'otel_trace_id' | 'temporal_json' | 'path_guard_json' | 'verification_json' | 'decision_json' | 'continuity_json' | 'model_json' | 'provider_model' | 'provider_region' | 'provider_label' | 'provider_id' | 'output_kind' | 'work_type' | 'triage_json' | 'continuity_used' | 'carry_over_json' | 'retry_attempt' | 'retry_of' | 'lease_owner' | 'lease_until' | 'lease_epoch' | 'callback_secret_enc' | 'platform_token_enc' | 'skill_bundle_hash' | 'skill_bundle_json' | 'skill_state' | 'context_bundle_hash' | 'context_bundle_json' | 'context_bundle_state' | 'adherence_status' | 'adherence_json'>>): void {
     const entries = Object.entries(redactJobText(patch as Record<string, unknown>)).filter(([, value]) => value !== undefined)
     if (entries.length === 0) return
     const sets: string[] = []

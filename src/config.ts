@@ -181,6 +181,12 @@ export interface Config {
   otel: {
     endpoint: string
     serviceName: string
+    /**
+     * #1441: the instance's own trace UI, as a prefix the job page appends the
+     * job's trace id to. Empty means this deployment exports no page a reader can
+     * open, so the page renders no link rather than a dead one.
+     */
+    traceUiBaseUrl: string
   }
   shutdown: {
     graceSeconds: number
@@ -636,6 +642,9 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     otel: {
       endpoint: text('OTEL_EXPORTER_OTLP_ENDPOINT').replace(/\/$/, ''),
       serviceName: text('OTEL_SERVICE_NAME', 'fledge'),
+      // #1441: one trailing slash, so the page joins base + id without guessing
+      // the separator; blank stays blank and no link is rendered.
+      traceUiBaseUrl: withTrailingSlash(text('OTEL_TRACE_UI_BASE_URL').trim()),
     },
     shutdown: {
       graceSeconds: Math.max(0, number('SHUTDOWN_GRACE_SECONDS', 20)),

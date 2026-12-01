@@ -22,9 +22,13 @@ export interface SpanOptions {
 }
 
 // #1406: ADR 0034 fixes one trace per job. A job's id is already stable and
-// unique, so its trace id is derived from it instead of being stored: every
-// process that knows the job id (the gateway, the bridge, the callback) joins
-// the same trace without a schema change. 32 hex characters is the W3C width.
+// unique, so its trace id stays derived from it: every process that knows the
+// job id (the gateway, the bridge, the callback) computes the same value and
+// joins the same trace. #1441 also records one copy on `jobs.otel_trace_id` at
+// dispatch, so the job page can link to the trace without re-deriving it; the
+// column is additive and arrives through the schema's open-time ALTER loop, so
+// an existing database gains it on the next open. 32 hex characters is the W3C
+// width.
 // The digest goes through sha256Hex rather than an inline createHash on purpose:
 // a job id is not a secret, and `codeql-required` keys the false positive it
 // reports for the helper to src/lib/secrets.ts:99, an accepted entry in

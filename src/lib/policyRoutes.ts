@@ -49,6 +49,22 @@ function field(value: string | undefined): string {
   return (value ?? '').trim().slice(0, MAX_FIELD)
 }
 
+// #1426: `field()` used to slice the value at 2000 and save the head, so an
+// over-long path table was stored truncated while the page answered "saved".
+// The ceiling itself stays legal; only the bytes past it are refused, and the
+// message names the field and the limit instead of saying "save failed".
+function overLong(body: Record<string, string>, t: (zh: string, en: string) => string): string | null {
+  for (const name of ['allowPaths', 'denyPaths']) {
+    if ((body[name] ?? '').trim().length > MAX_FIELD) {
+      return t(
+        `${name} 超过 ${String(MAX_FIELD)} 字符上限，未保存。请缩短或分行后再试。`,
+        `${name} is longer than the ${String(MAX_FIELD)} character limit and was not saved; shorten it or split it and try again.`,
+      )
+    }
+  }
+  return null
+}
+
 function switchOff(request: FastifyRequest): string {
   return translator(request.locale ?? 'zh')(
     '策略文档功能未启用（POLICY_DOCUMENTS=off），未保存。请让管理员开启后再试。',
@@ -67,6 +83,8 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       const t = translator(request.locale ?? 'zh')
       if (!enabled) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', switchOff(request)))
       const body = deps.form(request)
+      const refused = overLong(body, t)
+      if (refused !== null) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', refused))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
       deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths })
@@ -85,6 +103,8 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       if (named !== '' && named !== viewer.user.id) {
         return reply.code(403).send({ error: t('只能修改自己的默认策略。', 'You can only change your own default policy.') })
       }
+      const refused = overLong(body, t)
+      if (refused !== null) return reply.redirect(deps.banner('/settings#user-policy', 'error', refused))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
       deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths })
