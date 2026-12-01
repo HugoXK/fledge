@@ -9,6 +9,7 @@ import type { Config } from './config.js'
 import { assertProductionConfig } from './config.js'
 import { openStore, type GateSessionRow, type JobRow, type ProjectMemoryVersionRow, type RepoRow, type ScheduleRow, type UserRow, type WorkflowFailureStatus } from './db.js'
 import type { Store } from './db.js'
+import { setUserDensity, setUserTheme } from './users/appearance.js'
 import type { JobsStore, ModelProvidersStore, ReleasesStore, SettingsStore } from './store.js'
 import { RETENTION_IDLE_TABLES } from '../scripts/lib/retention.mjs'
 import { createAnnotatedTag, parseVersion, releasePreflight, releaseRefusals } from './releases/release.js'
@@ -1221,7 +1222,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // #1238: a signed-in choice follows the person to their other devices. The
     // cookie keeps this browser right even before the row is read; a signed-out
     // visitor writes nothing, exactly as before.
-    if (request.viewer !== undefined) store.setUserDensity(request.viewer.user.id, requested)
+    if (request.viewer !== undefined) setUserDensity(store, request.viewer.user.id, requested)
     return reply.redirect(safeLocalPath(queryText(request, 'next'), '/'))
   })
 
@@ -1241,7 +1242,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     })
     // #1238: a signed-in choice follows the person to their other devices; the
     // cookie keeps this browser right, and a signed-out visitor writes no row.
-    if (request.viewer !== undefined) store.setUserTheme(request.viewer.user.id, requested)
+    if (request.viewer !== undefined) setUserTheme(store, request.viewer.user.id, requested)
     return reply.redirect(safeLocalPath(queryText(request, 'next'), '/'))
   })
 

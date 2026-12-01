@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
+import { setUserDensity, setUserTheme } from '../src/users/appearance.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { MemoryMailer, makeUser, sessionFor, testConfig } from './helpers.js'
 
@@ -100,14 +101,14 @@ test('the stored preference wins over the cookie, and the cookie wins over the d
       return response.body
     }
 
-    store.setUserTheme(user.id, 'dark')
-    store.setUserDensity(user.id, 'compact')
+    setUserTheme(store, user.id, 'dark')
+    setUserDensity(store, user.id, 'compact')
     const storedWins = await render('fledge_theme=light; fledge_density=comfortable')
     assert.match(storedWins, /data-theme="dark"/, 'stored dark beats cookie light')
     assert.match(storedWins, /data-density="compact"/, 'stored compact beats cookie comfortable')
 
-    store.setUserTheme(user.id, null)
-    store.setUserDensity(user.id, null)
+    setUserTheme(store, user.id, null)
+    setUserDensity(store, user.id, null)
     const cookieWins = await render('fledge_theme=light; fledge_density=comfortable')
     assert.match(cookieWins, /data-theme="light"/, 'stored NULL falls back to the cookie')
     assert.match(cookieWins, /data-density="comfortable"/, 'and the density does the same')
@@ -153,7 +154,7 @@ test('a signed-in choice is stored, and a cookie-less request on another device 
     assert.match(second.body, /data-density="compact"/, 'and so does the density')
 
     // An unknown mode is still refused, and it writes no row.
-    store.setUserTheme(user.id, null)
+    setUserTheme(store, user.id, null)
     const unknown = await built.app.inject({ method: 'GET', url: '/theme/sepia', headers: { cookie: session.cookie } })
     assert.equal(unknown.statusCode, 404, 'an unknown theme is still a 404')
     assert.equal(store.userById(user.id)?.theme, null, 'and a refused mode persists nothing')
