@@ -116,7 +116,7 @@ test('the dispatch carries the job span trace id and a context-less answer still
     assert.ok(dispatch, `the dispatch span was exported: ${JSON.stringify(spans.map((span) => span.name))}`)
     assert.equal(parsed.traceId, dispatch.traceId, 'the header names the same trace as the span it belongs to')
     assert.equal(dispatch.status.code, 1, 'a bridge that answers no context is not a failure')
-    assert.equal(attributeOf(dispatch, 'bridge.span_id'), undefined, 'no bridge span is invented when none came back')
+    assert.equal(attributeOf(dispatch, 'fledge.bridge.span_id'), undefined, 'no bridge span is invented when none came back')
   } finally {
     configureOtel({ endpoint: '' })
     await bridge.close()
@@ -162,7 +162,7 @@ test('a returned context joins the trace, and one that does not parse is dropped
     assert.equal(dispatch.length, 2)
     for (const span of dispatch) {
       assert.equal(span.status.code, 1, 'a bridge answer that cannot be trusted may not fail the dispatch')
-      assert.equal(attributeOf(span, 'bridge.span_id'), undefined, 'a context naming another trace is not joined')
+      assert.equal(attributeOf(span, 'fledge.bridge.span_id'), undefined, 'a context naming another trace is not joined')
     }
   } finally {
     configureOtel({ endpoint: '' })
@@ -218,5 +218,39 @@ test('the real bridge echoes a child of the context it received, and answers a m
   } finally {
     bridge.child.kill('SIGKILL')
     await dsh.close()
+  }
+})
+
+test('the dispatch records the echoed span id under the contract name', async () => {
+  const bridge = await startFakeServer((request, response) => {
+    const inbound = parseTraceparent(typeof request.headers.traceparent === 'string' ? request.headers.traceparent : undefined)
+    void readBody(request).then(() => {
+      response.writeHead(202, {
+        'content-type': 'application/json',
+        ...(inbound === null ? {} : { traceparent: `00-${inbound.traceId}-${'e'.repeat(16)}-01` }),
+      }).end('{"ok":true,"accepted":true}')
+    })
+  })
+  const exported: string[] = []
+  const collector = await startFakeServer((request, response) => {
+    void readBody(request).then((body) => {
+      exported.push(body.toString('utf8'))
+      response.writeHead(200).end('{}')
+    })
+  })
+  configureOtel({ endpoint: collector.url })
+  try {
+    const context = await capturedDispatchContext()
+    const url = `${bridge.url}/run`
+    await new FlyBotRunner(testConfig({ runner: { ...testConfig().runner, bridgeUrl: url, bridgeToken: 'test' } })).run(withUrl(context, url))
+    await flushOtel()
+    const spans = exported.flatMap((text) => (JSON.parse(text) as { resourceSpans: Array<{ scopeSpans: Array<{ spans: OtlpSpan[] }> }> }).resourceSpans[0]!.scopeSpans[0]!.spans)
+    const dispatch = spans.find((span) => span.name === 'bridge.dispatch')
+    assert.ok(dispatch, 'the dispatch span was exported')
+    assert.equal(attributeOf(dispatch, 'fledge.bridge.span_id'), 'e'.repeat(16), 'the echoed span id is recorded under the contract name')
+  } finally {
+    configureOtel({ endpoint: '' })
+    await bridge.close()
+    await collector.close()
   }
 })

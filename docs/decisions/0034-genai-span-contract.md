@@ -61,11 +61,11 @@ contract, and adding one is a change to this file first and to the code second.
 The table names the contract; the tree reaches it unevenly, and this file says so
 rather than pretending otherwise. The dispatch builds its span as
 `startSpan('bridge.dispatch', { kind, job })` (`src/jobs/flybot.ts:169`) — both
-keys bare, the job's id under `job` — and closes it with `bridge.span_id` when
-the bridge answers a child context. The prefixed names above are what those three
-keys become when the span migration reaches this call; that rename is its own
-card, and a reader comparing the table with the code today should expect the
-difference.
+keys bare, the job's id under `job` — and closes it with `fledge.bridge.span_id`
+when the bridge answers a child context. Those two bare keys are what
+`fledge.bridge.kind` and `fledge.job.id` become when the span migration reaches
+this call; that rename is its own card, and a reader comparing the table with the
+code today should expect the difference.
 
 **Which names come from outside Fledge, and which do not.** The eight `gen_ai.*`
 names are the OpenTelemetry GenAI semantic conventions, adopted as spelled:
@@ -109,8 +109,8 @@ trace.** The dispatch POST carries the W3C `traceparent` of the `bridge.dispatch
 span. A bridge that parses it answers `202` with a `traceparent` of its own — the
 same trace id, a new span id, the same flags — and writes the trace id on its
 `job-forwarded` log line. Fledge keeps that answer only when its trace id is the
-one it sent, and then records the returned span id as `bridge.span_id` on the
-dispatch span; an answer naming another trace is dropped. The header is optional
+one it sent, and then records the returned span id as `fledge.bridge.span_id` on
+the dispatch span; an answer naming another trace is dropped. The header is optional
 in both directions: a dispatch without one, and a bridge that ignores it or
 answers none, are both a working dispatch, and nothing about the header can
 refuse a job. A value that does not parse is dropped without a word on either

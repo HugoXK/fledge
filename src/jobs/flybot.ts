@@ -280,7 +280,7 @@ export class FlyBotRunner implements Runner {
       // Keep that text: it is the only provider signal Fledge ever receives.
       throw new Error(`FlyBot bridge ${response.status}: ${bridgeFailureText(text).slice(0, 400)}`)
     }
-    endSpan(span, 'OK', undefined, { status: response.status, ...(bridgeSpan === null ? {} : { 'bridge.span_id': bridgeSpan.spanId }) })
+    endSpan(span, 'OK', undefined, { status: response.status, ...(bridgeSpan === null ? {} : { 'fledge.bridge.span_id': bridgeSpan.spanId }) })
     context.log.info('job handed to FlyBot bridge', { kind: context.kind, status: response.status, ...(bridgeSpan === null ? {} : { trace: bridgeSpan.traceId }) })
     return { status: 'running' }
   }

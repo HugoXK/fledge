@@ -355,9 +355,9 @@ rows are not yet, and the gaps are named rather than approximated:
   POST carries the W3C `traceparent` header, and a bridge that parses it answers
   `202` with a `traceparent` of its own in the same trace — same trace id, new
   span id — which the dispatch keeps when the trace id matches and records as
-  `bridge.span_id` (bare keys until the span migration reaches the call; the
-  `fledge.` names above are the contract). Because each span still mints its own
-  trace id, that trace is `bridge.dispatch`'s and not the job's yet. A bridge that
+  `fledge.bridge.span_id`. The dispatch's own `kind` and `job` attributes are
+  still bare until the span migration reaches the call. Because each span still
+  mints its own trace id, that trace is `bridge.dispatch`'s and not the job's yet. A bridge that
   ignores the header, or answers none, is a working bridge and the dispatch stays
   a success.
 - **Volume is a setting.** `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`

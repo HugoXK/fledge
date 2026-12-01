@@ -91,9 +91,9 @@ export interface TraceContext {
 const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/
 const ZERO = /^0+$/
 
-/** The `traceparent` header for this span, or for a span the caller names. */
-export function traceparentOf(span: SpanHandle, spanId: string = span.spanId): string {
-  return `00-${span.traceId}-${spanId}-${span.sampled ? '01' : '00'}`
+/** The `traceparent` header for this span. */
+export function traceparentOf(span: SpanHandle): string {
+  return `00-${span.traceId}-${span.spanId}-${span.sampled ? '01' : '00'}`
 }
 
 /** A parsed `traceparent`, or null when the value is not one we can trust. */
