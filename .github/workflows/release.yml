@@ -528,3 +528,114 @@ jobs:
             "\`${RELEASE_TAG}\` shipped changes its notes were assembled too early to name; the [published notes](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}) now list them: ${STRANDED} (#1207).")"
           gh issue comment 80 --body "$BODY"
           echo "commented ${MARKER} on #80" >> "$GITHUB_STEP_SUMMARY"
+
+  release-failure:
+    # #1318: `refs/tags/v0.5.1` named commit `9343a5d9`, its publish run failed
+    # at the gate step, and no GitHub Release exists for that tag — and the whole
+    # record was a red run nobody watches. A tag with nothing published behind it
+    # is a release nobody finished, so the publish job now ends in a record of it.
+    #
+    # This is a separate job for the reason `stranded-log` is one: the publish job
+    # holds `contents: write`, `packages: write`, `id-token: write` and
+    # `attestations: write`, and a comment needs none of them. `actions: read` is
+    # what lets this job name the step that failed in its own run; `contents: read`
+    # is the checkout of the planner, and that checkout is the run's ref rather
+    # than the tag — a re-dispatch at an older tag must still run today's planner.
+    name: record the failed publish
+    needs: release
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # The record goes on `#80`, the release log both release workflows already
+      # write to; the issue number stays out of the step name so YAML does not
+      # read it as a comment.
+      - name: Record the failed publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # #1318 / #909: the record asserts that the tag has no GitHub Release, so
+          # this job reads that fact through the one tested rule the guard above
+          # uses (scripts/lib/release-lookup.mjs) instead of inferring it from a
+          # failed publish. The publish job creates the release before it attaches
+          # the SBOM and verifies the chain, so a later failure would make the
+          # claim false permanently: the marker dedupes by tag and no record is
+          # ever corrected.
+          RELEASE_PATH="$(node --input-type=module -e '
+            import { releaseLookupPath } from "./scripts/lib/release-lookup.mjs"
+            process.stdout.write(releaseLookupPath(process.env.REPO ?? "", process.env.RELEASE_TAG ?? ""))
+          ')"
+          status=0
+          gh api "$RELEASE_PATH" >/dev/null 2> "${RUNNER_TEMP}/release-lookup.err" || status=$?
+          RELEASE_STATE="$(STATUS="$status" node --input-type=module -e '
+            import { readFileSync } from "node:fs"
+            import { classifyReleaseLookup } from "./scripts/lib/release-lookup.mjs"
+            const result = classifyReleaseLookup({
+              status: Number(process.env.STATUS),
+              stderr: readFileSync(`${process.env.RUNNER_TEMP}/release-lookup.err`, "utf8"),
+            })
+            console.error(`release lookup: ${result.state} — ${result.reason}`)
+            process.stdout.write(result.state)
+          ')"
+          # The commit the tag names, in one path segment so a slash tag stays one
+          # segment (#918). The commits endpoint resolves a tag ref to its commit,
+          # so an annotated tag reports the commit it points at rather than the tag
+          # object's own sha — and this step reads a ref through the API instead of
+          # writing one, so the tag write stays in the tag job. A present release
+          # needs no commit, so this read is not allowed to fail the skip.
+          TAGGED_COMMIT="$(gh api "repos/${REPO}/commits/$(node -e 'process.stdout.write(encodeURIComponent(process.env.RELEASE_TAG ?? ""))')" --jq .sha || true)"
+          # The step that failed in this run. `(.steps // [])[]` keeps a failed job
+          # whose `steps` is null answering empty instead of making jq exit 5 under
+          # `pipefail`, which would kill the record with no line and no summary.
+          FAILING_STEP="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "failure") | (.steps // [])[] | select(.conclusion == "failure") | .name] | first // ""')"
+          # Every record already on #80, so a replay of one tag writes nothing.
+          gh api --paginate "repos/${REPO}/issues/80/comments?per_page=100" \
+            | jq -s -c 'flatten' > "${RUNNER_TEMP}/release-failure-comments.json"
+          DECISION="$(TAGGED_COMMIT="$TAGGED_COMMIT" FAILING_STEP="$FAILING_STEP" RELEASE_STATE="$RELEASE_STATE" node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs"
+            import { planReleaseFailure } from "./scripts/lib/release-failure.mjs"
+            const plan = planReleaseFailure({
+              tag: process.env.RELEASE_TAG,
+              commit: process.env.TAGGED_COMMIT,
+              failingStep: process.env.FAILING_STEP,
+              releaseState: process.env.RELEASE_STATE,
+              runUrl: `${process.env.GITHUB_SERVER_URL ?? "https://github.com"}/${process.env.REPO}/actions/runs/${process.env.RUN_ID}`,
+              comments: JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/release-failure-comments.json`, "utf8")),
+            })
+            console.error(`release failure record: ${plan.reason}`)
+            if (plan.decision === "post") writeFileSync(`${process.env.RUNNER_TEMP}/release-failure.md`, plan.body)
+            process.stdout.write(`${plan.decision} ${plan.reason}`)
+          ')"
+          case "$DECISION" in
+            post*)
+              gh issue comment 80 --body-file "${RUNNER_TEMP}/release-failure.md"
+              echo "recorded the failed publish of ${RELEASE_TAG} on #80" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            skip*)
+              echo "no record posted: ${DECISION#skip }" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            refuse*)
+              echo "::error::no release failure record was written: ${DECISION#refuse }"
+              exit 1
+              ;;
+            *)
+              echo "::error::the release-failure planner answered ${DECISION:-nothing}"
+              exit 1
+              ;;
+          esac
