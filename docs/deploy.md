@@ -340,6 +340,15 @@ release PR, `ci-ok`, `review-gate`, tag job and `release.yml` publish chain stay
 in charge, and a person merges the release PR: the workflow no longer opts it
 into auto-merge (#1127).
 
+A cut has two writes with one owner each: `daily-release.yml`'s tag job writes the
+annotated tag and dispatches the publish run, and `release.yml` writes the GitHub
+Release. When the scheduled tag job finds a cut already in flight — an open
+`release/v<version>` pull request, or a `release.yml` run at the tag that has not
+concluded — it yields instead of racing: no tag, no dispatch, exit 0, and the
+reason in the run summary (#1361). It never writes and then refuses; a concluded
+failure is not "in flight", so the `publish` recovery still re-dispatches a
+half-made release (#866).
+
 The dispatch credential is `RELEASE_DISPATCH_TOKEN` in the server `.env`, scoped
 to the Fledge repository with `Actions: write` to dispatch the workflow and
 `Contents: read`, `Checks: read` and `Pull requests: read` to read the preview;

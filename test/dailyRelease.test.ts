@@ -216,6 +216,28 @@ test('the release job runs on a push too, and the trigger predicate decides whet
   assert.equal(step.includes('gh api'), false, 'the trigger step reads the state the run already collected')
 })
 
+test('the tag job yields to a manual cut in flight, and only create/publish reach a write (#1361)', () => {
+  // One cut, two paths. The tag job used to decide from the tag and the GitHub
+  // Release alone, and the tag is written last — so an open release pull request
+  // or a live publish run was invisible and the scheduled path wrote a tag on a
+  // cut a human had authorised.
+  const collect = between('      - name: Collect the pushed commit', '      - name: Decide the tag')
+  assert.match(collect, /gh pr list --repo "\$REPO" --state open --limit \d+/, 'the open pull requests are read whole')
+  assert.match(collect, /--json number,title,state,headRefName/, 'with the title and the branch the matching rule reads, so the rule is not re-implemented in the pipeline')
+  assert.match(collect, /gh run list --repo "\$REPO" --workflow release\.yml/, 'a live publish run at the tag is read from the run list')
+  const decideStep = between('      - name: Decide the tag', '      - name: Create the annotated tag on the merge commit')
+  assert.match(decideStep, /openReleasePrs: JSON\.parse/, 'the decision receives the open pull requests')
+  assert.match(decideStep, /publishRuns: JSON\.parse/, 'the decision receives the publish runs')
+  // `yield` is a non-writing action: the two write steps below it fire only on
+  // `create`, or on `create`/`publish` for the dispatch. A guard that admitted
+  // every other action would dispatch from a yield.
+  const createStep = between('      - name: Create the annotated tag on the merge commit', '      - name: Dispatch release.yml at the tag')
+  const dispatchStep = between('      - name: Dispatch release.yml at the tag', '')
+  assert.match(createStep, /action == 'create' \}\}/, 'a yield writes no tag')
+  assert.match(dispatchStep, /action == 'create' \|\| steps\.decide\.outputs\.action == 'publish'/, 'a yield dispatches no publish')
+  assert.doesNotMatch(dispatchStep, /action != 'skip'|action != 'skip'|else/, 'the dispatch condition names its two actions, never a fallthrough')
+})
+
 test('a failed collect step is the single report: plan and decide never dereference a state file it did not write', () => {
   // #548: only Trigger was guarded before this change; Plan and Decide still
   // read `$RUNNER_TEMP/state.json` under `set -euo pipefail`, so a collect

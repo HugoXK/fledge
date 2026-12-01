@@ -663,6 +663,27 @@ jobs:
           gh api "repos/${REPO}/commits/${TARGET}/pulls" > "$RUNNER_TEMP/pulls.json"
           gh api --paginate "repos/${REPO}/git/matching-refs/tags/v" \
             | jq -s 'flatten | map(.ref) | map(ltrimstr("refs/tags/"))' > "$RUNNER_TEMP/tags.json"
+          # #1361: the tag and the Release say nothing about a cut that is still
+          # being assembled — the tag is written last. Two facts name it: an open
+          # `release/v<version>` pull request, and a `release.yml` run at the tag
+          # that has not concluded. Both are read here and answered by the tested
+          # rule in scripts/lib/release-tag.mjs (`yield`), because the scheduled
+          # path raced exactly this shape on 2026-11-29: it wrote a tag on a cut a
+          # human had authorised and dispatched a second publish.
+          #
+          # The whole open list, one query: the matching rule (mechanical title or
+          # mechanical branch, because a human cut may keep only one of the two)
+          # lives in scripts/lib/release-tag.mjs with its tests, not in a pipeline
+          # here — `test/releaseState.test.ts` refuses an inline aggregation of API
+          # pages, and this change does not reintroduce one.
+          gh pr list --repo "$REPO" --state open --limit 200 \
+            --json number,title,state,headRefName > "$RUNNER_TEMP/open-prs.json"
+          # The run list is read whole as well; "live" and "at this tag" are the
+          # module's rule. `headBranch` is the tag for the dispatch this workflow
+          # makes, which is the run that raced on 2026-11-29.
+          gh run list --repo "$REPO" --workflow release.yml --limit 30 \
+            --json databaseId,status,conclusion,event,displayTitle,headBranch,createdAt \
+            > "$RUNNER_TEMP/release-runs.json"
           # #866/#909: the tag and the GitHub Release are two different writes,
           # and the decision has to tell "tag exists, release missing" from "both
           # exist". The answer comes from the same tested rule release.yml uses
@@ -718,7 +739,10 @@ jobs:
           # Whether this commit is the squash of the mechanical release is a pure
           # decision with a test per refusal, in scripts/lib/release-tag.mjs. It
           # answers `create` (tag missing), `publish` (tag exists, its GitHub
-          # Release does not) or `skip` (both exist, or this is not the release).
+          # Release does not), `yield` (a manual cut at this version is in flight,
+          # #1361) or `skip` (both exist, or this is not the release). Only
+          # `create` and `publish` reach a write below, so `yield` logs its reason
+          # and exits 0.
           node --input-type=module -e '
             import { readFileSync, appendFileSync } from "node:fs"
             import { plan } from "./scripts/lib/release-tag.mjs"
@@ -729,6 +753,8 @@ jobs:
               release: JSON.parse(readFileSync(TMP + "/release.json", "utf8")),
               packageVersion: process.env.VERSION,
               sha: process.env.SHA,
+              openReleasePrs: JSON.parse(readFileSync(TMP + "/open-prs.json", "utf8")),
+              publishRuns: JSON.parse(readFileSync(TMP + "/release-runs.json", "utf8")),
             })
             appendFileSync(process.env.GITHUB_OUTPUT, `action=${result.action}\ntag=${result.tag ?? ""}\nsha=${result.sha ?? ""}\nreason=${result.reason}\n`)
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- tag decision: **${result.action}** — ${result.reason}\n`)
