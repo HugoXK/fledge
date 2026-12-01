@@ -121,6 +121,46 @@ test('the stored preference wins over the cookie, and the cookie wins over the d
   }
 })
 
+// R1 on #1463, non-blocking and taken while the tip is open: the two columns are
+// plain `TEXT` with no `CHECK`, so a row can hold a value this enum does not know
+// — a hand edit, a downgrade, or a value a newer build wrote. The resolver has to
+// treat it as "nothing stored" rather than render an attribute it cannot paint;
+// the cookie then decides, and with no cookie the default does. This pins the
+// guard, not the column, so the test keeps its meaning if the column ever gains a
+// constraint.
+test('a stored value outside the enum is ignored, and the cookie decides', async () => {
+  const store = new Store(':memory:')
+  const built = await buildApp({ config: testConfig(), store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'appearance-outside-enum', status: 'approved' })
+    const session = sessionFor(built, user)
+    store.run('UPDATE users SET theme = ?, density = ? WHERE id = ?', 'solarized', 'dense', user.id)
+    const row = store.get<{ theme: string | null; density: string | null }>('SELECT theme, density FROM users WHERE id = ?', user.id)
+    assert.deepEqual({ ...row }, { theme: 'solarized', density: 'dense' }, 'the row really holds a value outside the enum')
+
+    const render = async (cookie: string): Promise<string> => {
+      const response = await built.app.inject({
+        method: 'GET',
+        url: '/dashboard',
+        headers: { cookie: `${session.cookie}${cookie === '' ? '' : `; ${cookie}`}` },
+      })
+      assert.equal(response.statusCode, 200)
+      return response.body
+    }
+
+    const cookieWins = await render('fledge_theme=dark; fledge_density=compact')
+    assert.match(cookieWins, /data-theme="dark"/, 'an unknown stored theme falls back to the cookie')
+    assert.match(cookieWins, /data-density="compact"/, 'an unknown stored density falls back to the cookie')
+
+    const defaultWins = await render('')
+    assert.match(defaultWins, /data-theme="system"/, 'and with no cookie the OS preference is what renders')
+    assert.match(defaultWins, /data-density="comfortable"/, 'the comfortable layout is the density default')
+    assert.doesNotMatch(defaultWins, /solarized|dense/, 'no value outside the enum reaches the document')
+  } finally {
+    await built.close()
+  }
+})
+
 test('a signed-in choice is stored, and a cookie-less request on another device renders it', async () => {
   const store = new Store(':memory:')
   const built = await buildApp({ config: testConfig(), store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
