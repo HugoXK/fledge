@@ -1137,7 +1137,10 @@ while the merge gate kept refusing.
   workflow at the same SHA is never a target, and a red `pr-lint` does not count
   as the rejection being visible: re-running another workflow paints no
   `review-gate` check. When no repairable run is left but a `Review gate` run at
-  the SHA is still `queued` or `in_progress`, the plan answers `STATE=wait` instead
+  the SHA is still live — `queued`, `in_progress`, `pending` (waiting for a runner
+  or a concurrency slot), `waiting` (waiting on an environment rule) or
+  `requested` (accepted, not started), the five GitHub reports as unpublished —
+  the plan answers `STATE=wait` instead
   of `cannot be repainted`: that run evaluates the rejected tree, the API refuses a
   re-run of a live run with a 409, and "a new commit is needed" would be false
   (#1415 — five `Review gate retrigger` runs exited 1 as `blocked` on `main` heads
@@ -1147,7 +1150,11 @@ while the merge gate kept refusing.
   whatever its `created_at` says. It cannot loop — `wait` writes nothing, the
   caller exits before the rerun loop, and the run consumes no `run_attempt`; the
   only way to stay there is a run that never leaves `queued`, a GitHub-side stall
-  the next push or trigger re-evaluates;
+  the next push or trigger re-evaluates. The run that decides it is the one the
+  `review-gate` context names, looked up by context rather than by position in the
+  repaintable table (#1427), and the live set is the one `ci-watchdog` and
+  `ci-ok-run` already use, `requested` included: a run object in that state exists,
+  so leaving it out made this the only path that called such a run finished;
 - a run is repairable while its `run_attempt` is at most 2
   (`MAX_REPAIR_ATTEMPT`), so a run that a person already re-ran by hand is still
   reachable — the state a PASS usually arrives into. The cap is the loop bound:
@@ -1164,18 +1171,19 @@ while the merge gate kept refusing.
   `completed_at` does (#341). A red at or before the newest verdict was already
   there when the PASS arrived and is repainted once (`STATE=repainted run=<id>
   attempt=<n>`); a red after it is a genuine failure after the verdict and is
-  reported as blocked on a new commit; an attempt still `queued` or `in_progress`
-  is `STATE=wait` with no ids, because the API refuses a re-run of a live run. The
+  reported as blocked on a new commit; an attempt that has not concluded is
+  `STATE=wait` with no ids, because the API refuses a re-run of a live run. The
   comparison uses the check's timestamp, never the run's `updated_at`, which moves
   when any sibling job finishes. Without a verdict timestamp the plan fails closed.
 
   `#1143` applies the same rule to the non-gate contexts. A standing `pr-lint` red
-  is not "cannot be repainted" while a run of `pr-lint`'s workflow is `queued` or
-  `in_progress` at that SHA and was created after the red started: the plan answers
-  `STATE=wait`, names that run in the reason and keeps `ids` empty, so nothing can
-  be posted against a live run. The repair job also reports the standing check's
-  actual conclusion (`cancelled` vs `failure`) instead of a fixed word, because a
-  suite whose newest check is `cancelled` was being described as a failed run.
+  is not "cannot be repainted" while a run of `pr-lint`'s workflow is in one of the
+  five unpublished statuses at that SHA and was created after the red started: the
+  plan answers `STATE=wait`, names that run in the reason and keeps `ids` empty, so
+  nothing can be posted against a live run. The repair job also reports the
+  standing check's actual conclusion (`cancelled` vs `failure`) instead of a fixed
+  word, because a suite whose newest check is `cancelled` was being described as a
+  failed run.
   `cannot be repainted` stays for the case where no run is coming. This tip ships
   the plan decision; re-triggering the repair when the awaited run settles is a
   separate workflow-trigger change, so until that lands the human action after a

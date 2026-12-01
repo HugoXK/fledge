@@ -28,6 +28,13 @@ export interface GateWorkflowRun {
   status?: string
   conclusion: string | null
   created_at?: string
+  // What `ownsContext` reads: the runs API reports both, and a renamed workflow
+  // keeps its path.
+  name?: string
+  path?: string
+  // Read by the above-cap fallback, which matches a standing red to the run whose
+  // suite painted it.
+  check_suite_id?: number | string
 }
 
 export interface GateJob {
@@ -35,11 +42,30 @@ export interface GateJob {
   conclusion: string | null
 }
 
-export interface RepairPlan {
-  action: 'rerun' | 'none' | 'blocked' | 'repaint' | 'wait'
-  ids: Array<number | string>
-  reason: string
-}
+// #1427: a discriminated union, so `repaint`'s own fields are readable after the
+// action narrows instead of being invisible to the TypeScript caller that the
+// runtime already hands them to. `scripts/gate-repair.mjs` reads `plan.attempt`
+// only inside the `repaint` branch, which is exactly the shape encoded here.
+export type RepairPlan =
+  | { action: 'rerun'; ids: Array<number | string>; reason: string }
+  | { action: 'none'; ids: Array<number | string>; reason: string }
+  | { action: 'blocked'; ids: Array<number | string>; reason: string }
+  | { action: 'wait'; ids: Array<number | string>; reason: string }
+  | {
+    action: 'repaint'
+    ids: Array<number | string>
+    /** The run above the attempt cap that the plan repaints. */
+    runId: number | string
+    /** That run's `run_attempt`, so the log names the attempt it repaints. */
+    attempt: number
+    reason: string
+  }
+
+export type RepairPlanAction = RepairPlan['action']
+
+// #1427: the spec is optional so the existing callers stay on the required
+// context; a caller judging another context passes its own spec.
+export declare function isGateRun(run: GateWorkflowRun, spec?: RepairableContext): boolean
 
 export declare function isRepairCandidate(run: GateWorkflowRun, currentRunId?: string): boolean
 
