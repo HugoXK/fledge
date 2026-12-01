@@ -160,8 +160,8 @@ request with every required check green sits in `CLEAN`, and
 green T0/T1 tip waited for a person to press squash (#1272).
 
 - `node scripts/merge-clean.mjs --dry-run` prints one line per open pull request
-  as `PR <n> head=<sha> tier=<T0|T1> action=<enqueue|skip:reason>` and performs
-  no write.
+  as `PR <n> head=<sha> tier=<T0|T1> action=<enqueue|disarm|skip:reason>` and
+  performs no write.
 - It merges only an open, non-draft pull request whose head repository is the
   base repository, whose base ref is the default branch, whose computed tier is
   T0/T1, whose `ci-ok`, `review-gate` and `pr-lint` checks are successful at the
@@ -172,6 +172,14 @@ green T0/T1 tip waited for a person to press squash (#1272).
   `ok` for a T0/T1 tip before it reads verdicts, so the drain reads both labels
   and reviews itself; the hold label alone blocks, stricter than the documented
   label-plus-comment pair.
+- A held pull request whose `auto_merge` is still set is **disarmed**, not merely
+  skipped (#1410): `DELETE /repos/{owner}/{repo}/pulls/{n}/auto-merge`, logged as
+  `merge-clean: disarmed #<n> at <sha> (hold)`. Native auto-merge does not read
+  labels — `#1372` merged three minutes after a `state:hold` and its stale
+  `ci-ok` poisoned a live pull request's head — so a skip alone leaves the hold
+  decorative. The disarm never merges, never removes the label and never touches
+  a pull request without `auto_merge` set; once it has run the same pull request
+  reads `skip:hold`, so a second pass writes nothing.
 - A fork head reads `skip:fork` and a base that is not the default branch reads
   `skip:base`; the merge targets nothing else.
 - The tier is computed from the diff with `tierForChanges`; a `risk:T*` label is

@@ -19,7 +19,9 @@
 //     `review-gate` is not evidence that no change was requested.
 //   - `hold` and `state:hold` block. This is the label alone, stricter than the
 //     documented label-plus-comment pair, so a forgotten comment cannot let a
-//     veto through.
+//     veto through. On an armed PR the hold disarms instead of skipping (#1410):
+//     GitHub's native auto-merge does not read labels, so a skip alone leaves the
+//     merge armed and the hold decorative.
 //   - an already queued or auto-merging pull request is skipped, never queued
 //     twice.
 //   - a truncated file list is not a tier: the list is capped, so a page that
@@ -93,7 +95,17 @@ export function classifyMergeCandidate({
   const baseRepo = repoOf(pr, 'base')
   if (headRepo === '' || baseRepo === '' || headRepo !== baseRepo) return decision(pr, 'skip', 'fork', { tier })
   if (defaultBranch !== '' && String(pr?.base?.ref ?? '') !== defaultBranch) return decision(pr, 'skip', 'base', { tier })
-  if (pr?.auto_merge !== undefined && pr?.auto_merge !== null) return decision(pr, 'skip', 'queued', { tier })
+  // #1410: an armed pull request on hold is disarmed, not merely skipped. GitHub's
+  // native auto-merge does not read labels (#1372 merged three minutes after a
+  // `state:hold`, and its stale check poisoned a live PR's head), so a hold that
+  // only skips is decoration. This branch runs before the `queued` skip on
+  // purpose: that skip is what made the hold unreadable in the first place. It
+  // also runs before the tier gate and before the `changes` skip, because
+  // disarming is a safety action that must not depend on what the PR would
+  // otherwise be allowed to do.
+  const armed = pr?.auto_merge !== undefined && pr?.auto_merge !== null
+  if (armed && hold) return decision(pr, 'disarm', 'hold', { tier })
+  if (armed) return decision(pr, 'skip', 'queued', { tier })
   if (hold) return decision(pr, 'skip', 'hold', { tier })
   if (changesRequested) return decision(pr, 'skip', 'changes', { tier })
   if (filesTruncated) return decision(pr, 'skip', 'files-truncated', { tier })
@@ -131,5 +143,11 @@ export function planMergeClean({ entries = [], defaultBranch = '' } = {}) {
       filesTruncated: entry?.filesTruncated === true,
     })
   })
-  return { decisions, candidates: decisions.filter((entry) => entry.action === 'enqueue') }
+  return {
+    decisions,
+    candidates: decisions.filter((entry) => entry.action === 'enqueue'),
+    // #1410: a separate list, so the caller cannot merge what it also disarms and
+    // a loop that clears `auto_merge` never has to filter the merge list.
+    disarms: decisions.filter((entry) => entry.action === 'disarm'),
+  }
 }

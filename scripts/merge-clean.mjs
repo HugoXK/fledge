@@ -9,14 +9,18 @@
 //
 // One pass reads the open pull requests, computes each tier with the same
 // `tierForChanges` the gates read, then checks the three required contexts at
-// the head SHA. It re-reads the head immediately before deciding, so a push
+// the head SHA. Before any of that it disarms a held pull request whose
+// `auto_merge` is still set (#1410), because a hold that only skips leaves the
+// native auto-merge armed and the label decorative. It re-reads the head immediately before deciding, so a push
 // that lands while the tier and the checks are read cannot be merged on a stale
 // verdict. A T2/T3 tip is never merged here: it still needs a PASS.
 //
 // The token is read from the environment and used only as a request header; it
 // is never printed. A merge is a direct squash merge pinned to the head SHA the
 // decision names; when the queue or the API refuses, the run prints one reason
-// and ends, it does not retry in a loop.
+// and ends, it does not retry in a loop. A disarm writes only to
+// `DELETE /pulls/<n>/auto-merge`: it never merges, never removes the hold label,
+// and never touches a pull request without `auto_merge` set.
 
 import { loadRules, tierForChanges } from './lib/risk.mjs'
 import { CHANGES_LABEL, HOLD_LABELS, classifyMergeCandidate } from './lib/merge-clean.mjs'
@@ -166,8 +170,22 @@ async function decide(pr, defaultBranch) {
 function line(decision) {
   const head = decision.head === '' ? '-' : decision.head
   const tier = decision.tier === '' ? '-' : decision.tier
-  const action = decision.action === 'enqueue' ? 'enqueue' : `skip:${decision.reason}`
+  const action = decision.action === 'enqueue'
+    ? 'enqueue'
+    : decision.action === 'disarm' ? 'disarm' : `skip:${decision.reason}`
   return `PR ${decision.number} head=${head} tier=${tier} action=${action}`
+}
+
+// #1410: clear an auto-merge a hold has made unsafe. GitHub's native auto-merge
+// does not read labels — `#1372` merged three minutes after a `state:hold` — so
+// the hold is only real once the arm is gone. `204 No Content` is success.
+async function disarm(number) {
+  const answer = await request(`/repos/${REPO}/pulls/${number}/auto-merge`, { method: 'DELETE' })
+  if (answer.ok) return { ok: true, message: 'disarmed' }
+  if (answer.status === 401 || answer.status === 403) {
+    return { ok: false, fatal: true, message: `GitHub ${answer.status}: ${answer.text.slice(0, 160)}` }
+  }
+  return { ok: false, fatal: false, message: `GitHub ${answer.status}: ${answer.text.slice(0, 160)}` }
 }
 
 async function merge(number, sha) {
@@ -194,10 +212,27 @@ async function main() {
   for (const pr of pullRequests) decisions.push(await decide(pr, repo.defaultBranch))
   for (const decision of decisions) console.log(`merge-clean: ${line(decision)}`)
 
+  const disarms = decisions.filter((entry) => entry.action === 'disarm')
   if (DRY_RUN) {
     const candidates = decisions.filter((entry) => entry.action === 'enqueue')
-    console.log(`merge-clean: dry run, ${candidates.length} candidate(s), no write`)
+    // The dry run prints exactly the line the real pass would, with the head it
+    // was armed on, and sends no request at all.
+    for (const decision of disarms) {
+      console.log(`merge-clean: dry run: disarmed #${decision.number} at ${decision.head} (hold)`)
+    }
+    console.log(`merge-clean: dry run, ${candidates.length} candidate(s), ${disarms.length} disarm(s), no write`)
     return
+  }
+
+  // Disarm first: a live merge never shares a tick with an arm the hold withdrew.
+  for (const decision of disarms) {
+    const result = await disarm(decision.number)
+    if (result.ok) {
+      console.log(`merge-clean: disarmed #${decision.number} at ${decision.head} (hold)`)
+      continue
+    }
+    if (result.fatal === true) fail(result.message)
+    console.log(`merge-clean: PR ${decision.number} could not be disarmed (${result.message}); the next tick re-reads it`)
   }
 
   for (const decision of decisions) {
