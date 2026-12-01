@@ -53,10 +53,19 @@ that job's `traceId`, and a stage's children are the calls it caused.
 | stage | `job.stage` | `fledge.job.id` (Fledge-specific), `fledge.stage` (Fledge-specific) |
 | model call | `<gen_ai.operation.name> <gen_ai.request.model>` — for a chat completion, `chat <model>` | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (all six OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` (all Fledge-specific) |
 | tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` — for a tool execution, `execute_tool <tool>` | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id` (OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage` (Fledge-specific) |
-| bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind` (all Fledge-specific) |
+| bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind`, and `fledge.bridge.span_id` when the bridge answers a child context (all Fledge-specific) |
 
 The attribute set is closed: an attribute not in that table is not part of the
 contract, and adding one is a change to this file first and to the code second.
+
+The table names the contract; the tree reaches it unevenly, and this file says so
+rather than pretending otherwise. The dispatch builds its span as
+`startSpan('bridge.dispatch', { kind, job })` (`src/jobs/flybot.ts:169`) — both
+keys bare, the job's id under `job` — and closes it with `bridge.span_id` when
+the bridge answers a child context. The prefixed names above are what those three
+keys become when the span migration reaches this call; that rename is its own
+card, and a reader comparing the table with the code today should expect the
+difference.
 
 **Which names come from outside Fledge, and which do not.** The eight `gen_ai.*`
 names are the OpenTelemetry GenAI semantic conventions, adopted as spelled:
@@ -95,12 +104,24 @@ closes gets the row's values, not an estimate. A call with no ledger row — a
 refused request, an unpriced model — carries `fledge.cost.known=false` and no
 token attributes rather than zeros that read as a real measurement.
 
-**Trace context propagates Fledge → bridge → return.** The dispatch POST carries
-the W3C `traceparent` (and `tracestate` when non-empty) of the `bridge.dispatch`
-span; the bridge forwards the header to the agent it starts and echoes it on
-every callback POST to `callbackUrl`, so the callback's spans join the job's
-trace rather than starting a second one. A missing header starts a new trace; a
-malformed one starts a new trace and is logged once, never fails the job.
+**Trace context propagates Fledge → bridge, and the bridge answers in the same
+trace.** The dispatch POST carries the W3C `traceparent` of the `bridge.dispatch`
+span. A bridge that parses it answers `202` with a `traceparent` of its own — the
+same trace id, a new span id, the same flags — and writes the trace id on its
+`job-forwarded` log line. Fledge keeps that answer only when its trace id is the
+one it sent, and then records the returned span id as `bridge.span_id` on the
+dispatch span; an answer naming another trace is dropped. The header is optional
+in both directions: a dispatch without one, and a bridge that ignores it or
+answers none, are both a working dispatch, and nothing about the header can
+refuse a job. A value that does not parse is dropped without a word on either
+side — no log line, no header, no failure.
+
+The trace the bridge joins is the dispatch span's own, because `startSpan` mints
+one `traceId` per call (`src/lib/otel.ts:48`): `bridge.dispatch` does not yet run
+in the job's trace, and a reader should not expect a bridge-side failure to
+appear beside the job's other spans. Giving every span the job's trace id is the
+`#394` migration; until it lands, this contract says the bridge shares the
+dispatch's trace, not the job's.
 
 **Sampling is a setting, and it is the standard one.** Volume is controlled by
 `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` — for example
@@ -128,10 +149,11 @@ fails a job.
   wrong: a per-span `traceId` (`src/lib/otel.ts:48`) must become a shared one, a
   hard-coded `kind: 1` (`:94`) must become the direction, and a cost must be read
   from the ledger row instead of computed in the span.
-- Two surfaces now say the same thing: this file and the section in
-  `docs/observability.md`. The section is a reader's entry point and names the
-  same attribute set; a change to one without the other is an error, and the
-  card's acceptance criteria check both directions.
+- Three surfaces now say the same thing: this file, the section in
+  `docs/observability.md` and the `Trace context` section of
+  `bridge/README.md`. The two sections are a reader's entry point and name the
+  same attribute set and the same header behaviour; a change to one without the
+  others is an error, and the card's acceptance criteria check both directions.
 - The existing exporter, the OTLP JSON shape and `/metrics` stay compatible: no
   attribute here replaces an existing one, and nothing in this decision requires
   a collector, a vendor backend or a dashboard.

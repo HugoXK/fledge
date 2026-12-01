@@ -168,18 +168,25 @@ maintainer role and enabled the repository switch; the agent never merges.
 
 ## Trace context
 
-`POST /run` may carry the W3C `traceparent` header. `tracestate` is passed
-through untouched and not interpreted. When the value parses, the bridge:
+`POST /run` may carry the W3C `traceparent` header. When the value parses, the
+bridge:
 
-- writes the trace id on its own JSON log lines (`"trace": "<32 hex>"`), so a
-  bridge-side failure can be joined to the job that dispatched it;
+- writes the trace id on its `job-forwarded` JSON log line
+  (`"trace": "<32 hex>"`), so a bridge-side failure can be joined to the dispatch
+  that caused it. The `job-failed` line does not carry it yet;
 - answers `202` with a `traceparent` of its own: the same trace id, a new span
   id, the same flags.
+
+`tracestate` is not read: the bridge neither forwards nor answers it, so a
+dispatch that needs anything beyond the trace id gets nothing back. Fledge sends
+the header of its `bridge.dispatch` span, which carries its own trace id, so the
+trace the bridge joins is that span's and not yet the job's.
 
 The header is optional in both directions. A dispatch without it, or with a
 value that is not `00-<32 hex>-<16 hex>-<2 hex>` (an all-zero trace or span id,
 or version `ff`, is refused), is forwarded exactly as before and answers no
-`traceparent`: nothing about the header can refuse a job.
+`traceparent`: an unparseable value is dropped silently and nothing about the
+header can refuse a job.
 
 ## Security
 

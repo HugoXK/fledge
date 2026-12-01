@@ -310,6 +310,7 @@ Each attribute comes from one of two places, and its prefix says which:
 | `fledge.repo.id` | Fledge-specific |
 | `fledge.stage` | Fledge-specific |
 | `fledge.bridge.kind` | Fledge-specific |
+| `fledge.bridge.span_id` | Fledge-specific |
 | `fledge.cost.usd` | Fledge-specific |
 | `fledge.cost.currency` | Fledge-specific |
 | `fledge.cost.known` | Fledge-specific |
@@ -350,9 +351,15 @@ rows are not yet, and the gaps are named rather than approximated:
   equal the `quota_ledger` row the same call wrote, so a trace and the console
   never disagree; a call with no row carries `fledge.cost.known=false` and no
   token counts.
-- **The trace is one trace.** The dispatch POST carries the W3C `traceparent`
-  header and the bridge echoes it on every callback, so Fledge → bridge → return
-  is a single trace.
+- **The trace is the dispatch's trace, and the bridge joins it.** The dispatch
+  POST carries the W3C `traceparent` header, and a bridge that parses it answers
+  `202` with a `traceparent` of its own in the same trace — same trace id, new
+  span id — which the dispatch keeps when the trace id matches and records as
+  `bridge.span_id` (bare keys until the span migration reaches the call; the
+  `fledge.` names above are the contract). Because each span still mints its own
+  trace id, that trace is `bridge.dispatch`'s and not the job's yet. A bridge that
+  ignores the header, or answers none, is a working bridge and the dispatch stays
+  a success.
 - **Volume is a setting.** `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`
   control it beside the endpoint; a sampled-out job is still counted, still
   billed and still on the job page. A broken exporter is logged and dropped, and
