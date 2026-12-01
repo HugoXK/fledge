@@ -88,11 +88,19 @@ function tempDir(t: TestContext): string {
   return dir
 }
 
+// #1318: every CLI spawn in this file is a pull-request run. Inheriting the
+// runner's `GITHUB_EVENT_NAME` made the fixtures fail closed under
+// `workflow_dispatch` — the guard behaving correctly. A test that wants another
+// event passes `--event`, and a caller's `env` overrides this default.
+function cliEnv(env: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return { ...process.env, GITHUB_EVENT_NAME: 'pull_request', ...env }
+}
+
 function runGate(diffFile: string, reportFile: string, extra: string[] = [], env: Record<string, string> = {}) {
   const result = spawnSync(
     process.execPath,
     ['scripts/coverage-diff.mjs', '--diff', diffFile, '--report', reportFile, ...extra],
-    { encoding: 'utf8', env: { ...process.env, ...env } },
+    { encoding: 'utf8', env: cliEnv(env) },
   )
   return { code: result.status, stdout: result.stdout, stderr: result.stderr }
 }
@@ -399,7 +407,7 @@ test('the CLI takes the diff from git when it is given a base and a head', (t) =
   const result = spawnSync(
     process.execPath,
     [fileURLToPath(new URL('../scripts/coverage-diff.mjs', import.meta.url)), '--base', base, '--head', head, '--report', reportFile],
-    { cwd: dir, encoding: 'utf8' },
+    { cwd: dir, encoding: 'utf8', env: cliEnv() },
   )
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /src\/lib\/uncovered\.ts:11 — added line is not covered/)
@@ -464,7 +472,7 @@ test('a base that gained lines in the same file is measured in the merge tree', 
     spawnSync(
       process.execPath,
       [fileURLToPath(new URL('../scripts/coverage-diff.mjs', import.meta.url)), '--base', baseTip, '--head', head, '--report', reportFile],
-      { cwd: dir, encoding: 'utf8' },
+      { cwd: dir, encoding: 'utf8', env: cliEnv() },
     )
 
   const checkedOut = run(merge)
@@ -624,7 +632,7 @@ test('the CLI measures a non-ASCII path instead of skipping it', (context: TestC
   const result = spawnSync(
     process.execPath,
     [fileURLToPath(new URL('../scripts/coverage-diff.mjs', import.meta.url)), '--base', base, '--head', head, '--report', reportFile],
-    { cwd: dir, encoding: 'utf8' },
+    { cwd: dir, encoding: 'utf8', env: cliEnv() },
   )
   assert.equal(result.status, 1, `${result.stdout}${result.stderr}`)
   assert.doesNotMatch(result.stdout, /skip/)
