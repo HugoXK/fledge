@@ -7,27 +7,45 @@
 // commit — but the whole record was a red run nobody watches, so a release that
 // was never finished read as an ordinary bad night.
 //
-// This module is pure: the caller reads the tagged commit, the step that failed
-// in the run and the records already on `#80`, and passes them in. Everything the
-// suite can check — the text, the marker and the replay answer — is decided
-// here, so the workflow step has no branch of its own to drift from:
+// This module is pure: the caller reads the GitHub Release state for the tag, the
+// tagged commit, the step that failed in the run and the records already on
+// `#80`, and passes them in. Everything the suite can check — the text, the
+// marker and the replay answer — is decided here, so the workflow step has no
+// branch of its own to drift from. The answer is three-way, because the release
+// state is the one fact the record asserts:
 //
-//   post             no record for this tag yet: post the one line naming it;
-//   already-reported the tag already has a record, so a second failed attempt
-//                    for it posts nothing. One tag, one record, however many
-//                    attempts fail — the record is about the tag, not the run.
+//   post   the lookup answered *absent* and no record exists for this tag: post
+//          the one line naming it, the commit and the step;
+//   skip   the lookup answered *present*, so the release exists and the record
+//          would be false (the publish creates the release before it attaches the
+//          SBOM and verifies the chain, and either can fail afterwards); or the
+//          tag already has a record, so a second failed attempt posts nothing.
+//          One tag, one record, however many attempts fail.
+//   refuse the lookup answered *unreadable* (403, 5xx, no HTTP status): the
+//          caller writes nothing and exits non-zero, because "no release" is the
+//          one answer a failed read does not carry.
 //
-// A tag that is missing, a commit that is missing and a step that is missing are
-// caller bugs and throw: the record exists to name those three things, so a
-// record that cannot is not quietly written with a blank where a fact belongs.
+// A tag that is missing, a commit that is missing and a release state that is not
+// one of the three names are caller bugs and throw. A *step* that is missing does
+// not: the run's own job list can be unreadable, and a tag with no release is
+// worth a line either way, so the record names the gap instead of going silent.
 
 export const RELEASE_FAILURE_MARKER_PREFIX = 'release-failure'
 
 // The step name is read from the run's jobs API. An empty answer is not a reason
 // to stay silent — a tag with no release is worth a record even when the run's
 // own job list could not be read — but the record must say which fact is missing
-// rather than leave the sentence looking complete.
+// rather than leave the sentence looking complete. The planner owns this sentence
+// so the step has no copy of it to drift from.
 export const RELEASE_FAILURE_UNKNOWN_STEP = 'unknown (the run did not report a failed step)'
+
+// The step whose failure means the tag itself was refused rather than that the
+// publish broke halfway. `Run npm run check` is the gate: the commit's own checks
+// say this tag must not be published from it. Every other failing step may have
+// run after the release existed, so the record must not claim the gate refused it.
+export const RELEASE_FAILURE_GATE_STEPS = ['Run npm run check']
+
+const RELEASE_STATES = ['present', 'absent', 'unreadable']
 
 function requireText(value, name) {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -57,27 +75,54 @@ export function reportedReleaseFailureTags(comments = []) {
   return tags
 }
 
-function failureRecordBody({ tag, commit, failingStep }) {
-  return [
+// The gate sentence is only true when the gate is the step that failed; every
+// other failure is worded neutrally, because the publish job creates the release
+// before `Attach the SBOM` and `Verify the release chain`, and both can fail after
+// publication.
+function failureOpening(failingStep) {
+  if (RELEASE_FAILURE_GATE_STEPS.includes(failingStep)) {
+    return 'The tag gate is right to refuse that commit, but a red run was the whole record'
+  }
+  return 'The publish did not complete, but a red run was the whole record'
+}
+
+function failureRecordBody({ tag, commit, failingStep, runUrl }) {
+  const lines = [
     releaseFailureMarker(tag),
     'Written-by: HugoXK',
     '',
     `\`${tag}\` is a tag with no GitHub Release: \`refs/tags/${tag}\` names commit \`${commit}\`, and the publish run failed at step \`${failingStep}\`.`,
     '',
-    `The tag gate is right to refuse that commit, but a red run was the whole record, and a tag that exists with nothing published behind it is a release nobody finished. This line is posted once per tag by the \`if: failure()\` job in \`.github/workflows/release.yml\`; a second failed attempt for \`${tag}\` posts nothing (#1318).`,
+    `${failureOpening(failingStep)}, and a tag that exists with nothing published behind it is a release nobody finished. This line is posted once per tag by the \`if: failure()\` job in \`.github/workflows/release.yml\`, after that job read \`GET /releases/tags/${tag}\` and got 404 — a release that exists is never recorded here; a second failed attempt for \`${tag}\` posts nothing (#1318).`,
+  ]
+  if (typeof runUrl === 'string' && runUrl.trim() !== '') {
+    lines.push('', `The failed run: ${runUrl.trim()}`)
+  }
+  lines.push(
     '',
     `Recovery is the one the release path already has: fix what \`${failingStep}\` names, and the next \`daily-release\` run finds the tag with no release and publishes at the existing tag — the tag is not deleted and not re-pointed (docs/deploy.md, "Finishing a half-made release").`,
-  ].join('\n')
+  )
+  return lines.join('\n')
 }
 
-export function planReleaseFailure({ tag, commit, failingStep, comments = [] } = {}) {
+export function planReleaseFailure({ tag, commit, failingStep, releaseState, runUrl, comments = [] } = {}) {
   const cleanTag = requireText(tag, 'tag')
-  const cleanCommit = requireText(commit, 'commit')
-  const cleanStep = requireText(failingStep, 'failingStep')
   const marker = releaseFailureMarker(cleanTag)
-  if (reportedReleaseFailureTags(comments).includes(cleanTag)) {
-    return { post: false, marker, body: '', reason: `already-reported ${cleanTag}` }
+  if (!RELEASE_STATES.includes(releaseState)) {
+    throw new TypeError('planReleaseFailure needs a releaseState of present, absent or unreadable')
   }
-  const body = failureRecordBody({ tag: cleanTag, commit: cleanCommit, failingStep: cleanStep })
-  return { post: true, marker, body, reason: `no record for ${cleanTag} yet` }
+  if (releaseState === 'unreadable') {
+    return { decision: 'refuse', marker, body: '', reason: `release-unreadable ${cleanTag}` }
+  }
+  if (releaseState === 'present') {
+    return { decision: 'skip', marker, body: '', reason: `release-exists ${cleanTag}` }
+  }
+  const cleanCommit = requireText(commit, 'commit')
+  const requestedStep = typeof failingStep === 'string' ? failingStep.trim() : ''
+  const cleanStep = requestedStep === '' ? RELEASE_FAILURE_UNKNOWN_STEP : requestedStep
+  if (reportedReleaseFailureTags(comments).includes(cleanTag)) {
+    return { decision: 'skip', marker, body: '', reason: `already-reported ${cleanTag}` }
+  }
+  const body = failureRecordBody({ tag: cleanTag, commit: cleanCommit, failingStep: cleanStep, runUrl })
+  return { decision: 'post', marker, body, reason: `no record for ${cleanTag} yet` }
 }

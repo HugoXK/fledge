@@ -569,42 +569,70 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          # The commit the tag names. The commits endpoint resolves a tag ref to
-          # its commit, so an annotated tag reports the commit it points at rather
-          # than the tag object's own sha — and this step reads a ref through the
-          # API instead of writing one, so the tag write stays in the tag job.
-          TAGGED_COMMIT="$(gh api "repos/${REPO}/commits/${RELEASE_TAG}" --jq .sha)"
-          # The step that failed in this run. An empty answer is not a reason to
-          # stay silent: the record still posts and says the step could not be
-          # read, because a tag with no release is worth a line either way.
+          # #1318 / #909: the record asserts that the tag has no GitHub Release, so
+          # this job reads that fact through the one tested rule the guard above
+          # uses (scripts/lib/release-lookup.mjs) instead of inferring it from a
+          # failed publish. The publish job creates the release before it attaches
+          # the SBOM and verifies the chain, so a later failure would make the
+          # claim false permanently: the marker dedupes by tag and no record is
+          # ever corrected.
+          RELEASE_PATH="$(node --input-type=module -e '
+            import { releaseLookupPath } from "./scripts/lib/release-lookup.mjs"
+            process.stdout.write(releaseLookupPath(process.env.REPO ?? "", process.env.RELEASE_TAG ?? ""))
+          ')"
+          status=0
+          gh api "$RELEASE_PATH" >/dev/null 2> "${RUNNER_TEMP}/release-lookup.err" || status=$?
+          RELEASE_STATE="$(STATUS="$status" node --input-type=module -e '
+            import { readFileSync } from "node:fs"
+            import { classifyReleaseLookup } from "./scripts/lib/release-lookup.mjs"
+            const result = classifyReleaseLookup({
+              status: Number(process.env.STATUS),
+              stderr: readFileSync(`${process.env.RUNNER_TEMP}/release-lookup.err`, "utf8"),
+            })
+            console.error(`release lookup: ${result.state} — ${result.reason}`)
+            process.stdout.write(result.state)
+          ')"
+          # The commit the tag names, in one path segment so a slash tag stays one
+          # segment (#918). The commits endpoint resolves a tag ref to its commit,
+          # so an annotated tag reports the commit it points at rather than the tag
+          # object's own sha — and this step reads a ref through the API instead of
+          # writing one, so the tag write stays in the tag job. A present release
+          # needs no commit, so this read is not allowed to fail the skip.
+          TAGGED_COMMIT="$(gh api "repos/${REPO}/commits/$(node -e 'process.stdout.write(encodeURIComponent(process.env.RELEASE_TAG ?? ""))')" --jq .sha || true)"
+          # The step that failed in this run. `(.steps // [])[]` keeps a failed job
+          # whose `steps` is null answering empty instead of making jq exit 5 under
+          # `pipefail`, which would kill the record with no line and no summary.
           FAILING_STEP="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
-            --jq '[.jobs[] | select(.conclusion == "failure") | .steps[] | select(.conclusion == "failure") | .name] | first // ""')"
-          if [ -z "$FAILING_STEP" ]; then
-            FAILING_STEP="unknown (the run did not report a failed step)"
-          fi
+            --jq '[.jobs[] | select(.conclusion == "failure") | (.steps // [])[] | select(.conclusion == "failure") | .name] | first // ""')"
           # Every record already on #80, so a replay of one tag writes nothing.
           gh api --paginate "repos/${REPO}/issues/80/comments?per_page=100" \
             | jq -s -c 'flatten' > "${RUNNER_TEMP}/release-failure-comments.json"
-          DECISION="$(TAGGED_COMMIT="$TAGGED_COMMIT" FAILING_STEP="$FAILING_STEP" node --input-type=module -e '
+          DECISION="$(TAGGED_COMMIT="$TAGGED_COMMIT" FAILING_STEP="$FAILING_STEP" RELEASE_STATE="$RELEASE_STATE" node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs"
             import { planReleaseFailure } from "./scripts/lib/release-failure.mjs"
             const plan = planReleaseFailure({
               tag: process.env.RELEASE_TAG,
               commit: process.env.TAGGED_COMMIT,
               failingStep: process.env.FAILING_STEP,
+              releaseState: process.env.RELEASE_STATE,
+              runUrl: `${process.env.GITHUB_SERVER_URL ?? "https://github.com"}/${process.env.REPO}/actions/runs/${process.env.RUN_ID}`,
               comments: JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/release-failure-comments.json`, "utf8")),
             })
             console.error(`release failure record: ${plan.reason}`)
-            if (plan.post) writeFileSync(`${process.env.RUNNER_TEMP}/release-failure.md`, plan.body)
-            process.stdout.write(plan.post ? "post" : `skip: ${plan.reason}`)
+            if (plan.decision === "post") writeFileSync(`${process.env.RUNNER_TEMP}/release-failure.md`, plan.body)
+            process.stdout.write(`${plan.decision} ${plan.reason}`)
           ')"
           case "$DECISION" in
-            post)
+            post*)
               gh issue comment 80 --body-file "${RUNNER_TEMP}/release-failure.md"
               echo "recorded the failed publish of ${RELEASE_TAG} on #80" >> "$GITHUB_STEP_SUMMARY"
               ;;
-            skip:*)
-              echo "no record posted: ${DECISION#skip: }" >> "$GITHUB_STEP_SUMMARY"
+            skip*)
+              echo "no record posted: ${DECISION#skip }" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            refuse*)
+              echo "::error::no release failure record was written: ${DECISION#refuse }"
+              exit 1
               ;;
             *)
               echo "::error::the release-failure planner answered ${DECISION:-nothing}"

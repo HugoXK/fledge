@@ -683,9 +683,17 @@ A half-made release also has to say so by itself (#1318). `refs/tags/v0.5.1` nam
 commit `9343a5d9`, its publish run failed at the gate step, and no GitHub Release
 exists for that tag — and the whole record of it was a red run nobody watches.
 `release.yml` now ends in a job that runs only when the publish failed (`record
-the failed publish`, `if: failure()`): it reads the commit the tag points at, the
-step that failed in its own run and the records already on `#80`, and posts one
-line naming those three. The text and the replay answer come from
+the failed publish`, `if: failure()`). It asserts that the tag has no GitHub
+Release, so it reads that fact before it writes, through the same
+`scripts/lib/release-lookup.mjs` rule as the guard above, and answers three ways:
+`absent` posts one line naming the tag, the commit the tag points at, the step
+that failed in its own run and a link to that run; `present` writes a summary line
+and posts nothing, because the publish job creates the release before it attaches
+the SBOM and verifies the chain, and either can fail afterwards; `unreadable` (a
+403 or a 5xx) is a non-zero exit with nothing written — the same rule as the guard,
+and for the same reason. The commit and release reads keep a slash tag in one path
+segment (#918), and a failed job that reports no `steps` array still records the
+failure instead of leaving it silent. The text and the replay answer come from
 `scripts/lib/release-failure.mjs`, so a second failed attempt for a tag that was
 already recorded posts nothing — one tag, one record, however many attempts fail.
 The record names the failure; the repair is still the scheduled run below.
