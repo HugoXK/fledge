@@ -344,11 +344,16 @@ How it is selected:
   light and `0 8px 24px rgba(0, 0, 0, 0.28)` in dark; only menus, popovers and
   dialogs consume it, and a card keeps its 1px border instead. It is a shadow,
   not text, so it carries no contrast requirement.
-- **The reader can choose** (#657). The preference is the `fledge_theme` cookie,
-  saved by `GET /theme/system|light|dark` (an unknown mode is a 404 and `next` is
+- **The reader can choose** (#657). The preference is saved by
+  `GET /theme/system|light|dark` (an unknown mode is a 404 and `next` is
   same-origin only), so the server renders the palette on the first frame — no
   class is added after load and there is no flash. `data-theme` on `<html>` is
   always present: `system` inherits, `light` and `dark` override.
+- **The choice follows the person** (#1238). A signed-in request to that route
+  stores the choice in `users.theme` as well as the `fledge_theme` cookie, and the
+  renderer reads stored → cookie → OS default; `NULL` means "nothing stored", so
+  an existing row keeps answering from the cookie. A signed-out visitor writes no
+  row and gets exactly the cookie-only behaviour the page had before.
 - `system` is announced as **two** `<meta name="theme-color">` tags, one per
   `(prefers-color-scheme: …)` value, plus `color-scheme: light dark`; an explicit
   choice pins one colour and its scheme. A media query cannot read a custom
@@ -694,7 +699,9 @@ header under it; `test/density.test.ts` asserts both.
 Density is a saved preference, not a client-side class flip: `/density/compact`
 and `/density/comfortable` set the `fledge_density` cookie and redirect through
 `safeLocalPath`, an unknown mode is a 404, and `<html data-density>` carries the
-value (comfortable when nothing is saved). Compact trims only the cell padding —
+value (comfortable when nothing is saved). A signed-in choice also lands in
+`users.density` (#1238) and is read before the cookie, so a second device that
+never chose gets the stored value; a signed-out request writes no row. Compact trims only the cell padding —
 a control inside a cell keeps its box. Below 641px the tables are the card stack
 (#130), the `thead` is hidden and the 44px touch floor is untouched, so neither
 the bound nor the density rules apply in that band.

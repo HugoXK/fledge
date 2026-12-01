@@ -56,7 +56,7 @@ function usdBilled(prefix = ''): string {
 // restore check (#652) has to prove a fixture written by an older build still
 // migrates to exactly this number, and a literal in two places would let the
 // check and the migration disagree.
-export const SCHEMA_VERSION = 49
+export const SCHEMA_VERSION = 50
 
 export type UserStatus = 'onboarding' | 'pending' | 'approved' | 'rejected'
 export type UserRole = 'user' | 'admin' | 'superadmin'
@@ -126,6 +126,9 @@ export interface UserRow {
   name: string | null
   email: string | null
   avatar_url: string | null
+  /** #1238: the appearance preference a signed-in person chose on any device. */
+  theme: string | null
+  density: string | null
   status: UserStatus
   role: UserRole
   quota_cny: number
@@ -1353,6 +1356,8 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   email TEXT,
   avatar_url TEXT,
+  theme TEXT,
+  density TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   role TEXT NOT NULL DEFAULT 'user',
   quota_cny REAL NOT NULL DEFAULT 1,
@@ -3168,6 +3173,11 @@ export class Store {
       ['notify_email', 'TEXT'],
       ['allow_private_models', 'INTEGER NOT NULL DEFAULT 0'],
       ['github_token_scopes', 'TEXT'],
+      // #1238: appearance is a per-user preference, so an older database gains
+      // the two columns in place. NULL means "no stored choice" — the cookie and
+      // then the default apply, which is what every existing row already did.
+      ['theme', 'TEXT'],
+      ['density', 'TEXT'],
     ]
     for (const [name, type] of additions) {
       if (!columns.has(name)) this.run(`ALTER TABLE users ADD COLUMN ${name} ${type}`)
@@ -3928,6 +3938,16 @@ export class Store {
 
   setEmailJobSuccess(id: string, enabled: boolean): void {
     this.run('UPDATE users SET email_job_success = ? WHERE id = ?', enabled ? 1 : 0, id)
+  }
+
+  // #1238: the preference the resolver reads before the cookie. A null clears the
+  // stored choice rather than storing "the default", so the cookie applies again.
+  setUserTheme(id: string, theme: string | null): void {
+    this.run('UPDATE users SET theme = ? WHERE id = ?', theme, id)
+  }
+
+  setUserDensity(id: string, density: string | null): void {
+    this.run('UPDATE users SET density = ? WHERE id = ?', density, id)
   }
 
   // #1069: both nil/empty is the off state, and a half window never persists.

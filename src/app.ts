@@ -1218,6 +1218,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       secure: config.baseUrl.startsWith('https://'),
       maxAge: 365 * 86_400,
     })
+    // #1238: a signed-in choice follows the person to their other devices. The
+    // cookie keeps this browser right even before the row is read; a signed-out
+    // visitor writes nothing, exactly as before.
+    if (request.viewer !== undefined) store.setUserDensity(request.viewer.user.id, requested)
     return reply.redirect(safeLocalPath(queryText(request, 'next'), '/'))
   })
 
@@ -1235,6 +1239,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       secure: config.baseUrl.startsWith('https://'),
       maxAge: 365 * 86_400,
     })
+    // #1238: a signed-in choice follows the person to their other devices; the
+    // cookie keeps this browser right, and a signed-out visitor writes no row.
+    if (request.viewer !== undefined) store.setUserTheme(request.viewer.user.id, requested)
     return reply.redirect(safeLocalPath(queryText(request, 'next'), '/'))
   })
 

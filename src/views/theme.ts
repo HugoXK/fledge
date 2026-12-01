@@ -24,9 +24,12 @@ export function isTheme(value: unknown): value is Theme {
   return value === 'system' || value === 'light' || value === 'dark'
 }
 
-// An unknown or missing cookie is the system preference: before this card the
-// document followed the OS, so that is the honest default to inherit.
+// #1238: a signed-in person carries the choice to their other devices, so a
+// stored value is read before the cookie. NULL is "nothing stored", which is the
+// same answer as a missing cookie — the cookie, then the OS preference.
 export function resolveTheme(request: FastifyRequest): Theme {
+  const stored = request.viewer?.user.theme
+  if (isTheme(stored)) return stored
   const saved = request.cookies?.[THEME_COOKIE]
   return isTheme(saved) ? saved : 'system'
 }
