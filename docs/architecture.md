@@ -61,18 +61,57 @@ token `{field:"events",reason:"truncated"}` — older events are not included. A
 decision answers `409 JOB_NOT_FINISHED`; the route is behind the same `ownedRepo`
 gate as the page, and it writes nothing.
 
-Guardrail policy documents (`#1391`, behind `POLICY_DOCUMENTS`, **off by
-default**) add a user-level default next to the repository row. The resolver
-precedence is per field, not per document: a repository's own `allow_paths` or
-`deny_paths` wins, then the user default, then the compiled-in default, so a
-repository that overrides only `deny_paths` still inherits the user's
-`allow_paths`. An empty value counts as absent and inherits. With the switch off
-the resolver returns the *repository argument it is handed* unchanged, which is
-why the feature lands with no call-site change and no observable difference: the
-one caller that matters, the job guard, still passes the repository row's
-columns, so `off` describes the guard's behaviour rather than rewriting it. The
-opt-out for a repository that wants *everything* allowed is `#1392`, because
-"empty inherits" removes the only way to say that today.
+Guardrail policy documents (`#1391`, `#1392`, `#1393`, behind `POLICY_DOCUMENTS`,
+**off by default**) add a user-level default next to the repository's own
+document. Two stores can name a repository's paths, and `#1392` fixes which one
+wins: the document the settings card saves in `policies(repo_id)` is
+authoritative when that row exists; the operator columns
+`repos.allow_paths`/`deny_paths` are the repository value only while no document
+row exists. That decision lives in one function, `repositoryPolicy()` in
+`src/lib/policy.ts`, and all three readers call it — the job guard through
+`guardPolicy` in `src/jobs/service.ts`, the repository page through
+`src/app.ts` into `src/views/pages.ts`, and the context bundle's `paths` at
+enqueue (`src/jobs/service.ts`) — so the pair the page prints, the pair the guard
+enforces and the pair the sealed contract hands the agent cannot drift apart;
+giving any of them a different source than the page is the defect `#1428`
+closed. Above the repository half the resolver precedence is per field, not per
+document: repository, else the user default,
+else the compiled default, so a repository that overrides only `deny_paths`
+still inherits the user's `allow_paths`. An empty value counts as absent and
+inherits, which also means a document row that leaves a field empty replaces the
+column's value for that field — an operator moving a restriction out of the
+columns and into the card must carry it over before switching on, and the page
+prints the merged pair beside the card for exactly that check. With the switch
+off the resolver returns the *repository argument it is handed* unchanged — the
+columns — so the off path is the same values, not a lookalike; the columns are
+also what the guard reads when the switch is off, byte for byte. The rollout
+hazard is stated rather than inferred: with the switch off a repository whose
+`allow_paths` is an empty string yields an empty allow list, and the guard reads
+that as *no restriction*; the same empty value with the switch on counts as
+absent, inherits the user default and narrows. A repository that never wrote a
+policy therefore enforces a different pair after the switch is turned on — that
+is the intended cutover, and it is why the page prints the merged pair beside
+the card and why the card must be filled from the columns before switching on.
+
+The same slice makes a refusal explainable after the fact. The job row gains
+`jobs.policy_hash TEXT`, nullable and written at enqueue from the plan-less
+resolved pair, and the canonical form is stated rather than described:
+`policy-v1:` followed by `JSON.stringify({ allow, deny })` with the pattern
+arrays in **stored order**, never sorted, hashed with sha256 to lowercase hex,
+full 64 characters. Order is part of the document because the resolver returns
+it: two operators who wrote the same patterns in a different order wrote two
+documents, and the digest has to say which one a job ran under. A guard refusal
+carries the digest of the pair the guard actually enforced into the same row's
+`evidence_json`, computed in `pathGuardFor` where an approved plan's narrowing is
+in hand. The two values can differ — a plan may narrow a field after enqueue, or the
+policy documents may move between the two reads — so the refusal names the
+guard-time document and never copies the row's enqueue value; "why was this path
+refused" is answered by the digest the decision used.
+With the switch off nothing is written and a refusal claims no digest: a job that
+resolved no document records none, and no backfill invents one for a row that
+predates the column. The digest covers the resolved pair only — there is no
+history table, so an operator verifying an old decision recomputes the hash from
+the two policy documents as they read today, and no dry-run surface exists.
 
 The settings surface (`#1393`) edits those two documents and makes the level
 visible instead of pre-filling a value: the repository page marks each field as
@@ -86,19 +125,17 @@ takes the user from the session (a body naming another user is refused) and
 validates CSRF. With the switch off both controls render disabled with the
 reason, and both routes refuse the write rather than only hiding the form.
 
-**Do not set `POLICY_DOCUMENTS=on` before `#1392` merges.** Nothing reads the
-`policies` rows it saves: the job guard still builds its path set from the
-repository row's own `allow_paths`/`deny_paths` (`src/jobs/service.ts`, the plan
-override beside it), and `#1392` is the slice that moves those call sites onto
-`resolvePolicy`. The page therefore states two different things on purpose,
-because they are two different values: the *in force for the job guard right
-now* line prints the repository columns — the ones the guard reads — and the
-resolver's pair is labelled a preview that no one reads yet. The two path fields
-under *Advanced: operator settings* keep their labels marked *in force today*,
-so the page carries one authoritative editor of a value that already has an
-effect instead of two equal ones. This is the same rule the queue and the
-scheduler follow: a switch that turns on a reader is written by the slice that
-adds the reader.
+Switched on, the repository page's *in force for the job guard right now* line
+prints the resolved pair — the values the guard is handed — and says a job's own
+plan can narrow it further; switched off it keeps printing the repository
+columns, which are then exactly what the guard reads. The two path fields under
+*Advanced: operator settings* are labelled honestly in both states: switched off
+they say *in force today*, because the guard reads them; switched on they say
+they are a fallback used only while the repository has saved no document, and a
+field whose value comes from there is marked as falling back rather than as the
+compiled default. This is the same rule the queue and the scheduler follow: a
+switch that turns on a reader is written by the slice that adds the reader, and
+the line that names the enforced value moves with it.
 
 `events` is the decision sequence (#1380): ascending `id`, at most the newest
 200 rows, each as `{id, kind, at, meta}`. Older events are not included and the

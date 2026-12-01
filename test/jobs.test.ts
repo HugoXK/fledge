@@ -14,6 +14,7 @@ import { metricsSnapshot } from '../src/lib/metrics.js'
 import { REVIEW_INSTRUCTION_MAX, REVIEW_INSTRUCTION_LABEL } from '../src/lib/followUpInstruction.js'
 import { nextTime } from '../src/schedules/next.js'
 import { scheduleFromRow } from '../src/schedules/tick.js'
+import { effectivePolicyHash } from '../src/lib/policy.js'
 import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
 
 test('iterate dispatches to the Chief and review to the Reviewer', async () => {
@@ -1685,6 +1686,243 @@ test('manual merge is blocked when the PR changes a forbidden path', async () =>
   } finally {
     store.close()
     await github.close()
+  }
+})
+
+test('a switch-on refusal records the guard-time digest, not the enqueue one', async () => {
+  const github = await startFakeServer((request, response) => {
+    const path = request.url ?? ''
+    if (path.includes('/pulls/8/files')) {
+      json(response, 200, [
+        { filename: 'src/ok.ts', status: 'modified', additions: 1, deletions: 0 },
+        { filename: '.github/workflows/ci.yml', status: 'modified', additions: 1, deletions: 0 },
+      ])
+      return
+    }
+    if (path.includes('/pulls/8')) {
+      json(response, 200, { number: 8, html_url: 'https://github.com/owner/documented/pull/8', title: 'Fix', state: 'open', head: { ref: 'fledge/y', sha: 'sha8' }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean', draft: false, merged: false })
+      return
+    }
+    json(response, 404, { message: 'not found' })
+  })
+  const config = testConfig({ policyDocuments: 'on', github: { ...testConfig().github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'policy-guard-user', status: 'approved' })
+    // The columns say something else on purpose: with the switch on, the saved
+    // document is the repository half the guard reads (#1428, Security).
+    const repo = store.createRepo({ id: 'repo_policy_guard', userId: user.id, owner: 'owner', name: 'documented', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, allowPaths: 'cols/', denyPaths: 'cols-secret/', upstreamHtmlUrl: 'https://github.com' })
+    store.updateRepo(repo.id, { role_checked_at: new Date().toISOString() })
+    store.setPolicy({ userId: user.id, repoId: repo.id, allowPaths: 'src/', denyPaths: null })
+    const job = store.createJob({ id: 'job_policy_guard', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    const enqueued = effectivePolicyHash({ allow: ['src/'], deny: [] })
+    store.updateJob(job.id, { pr_url: 'https://github.com/owner/documented/pull/8', branch: 'fledge/y', status: 'succeeded', plan_allow_paths: 'src/', plan_deny_paths: 'docs/', policy_hash: enqueued })
+    const result = await jobs.manualMerge(store.getRepo(repo.id)!, store.getJob(job.id)!)
+    assert.equal(result.ok, false, 'the pull request touches a path the document forbids')
+    const guard = JSON.parse(store.getJob(job.id)?.path_guard_json ?? '{}') as { ok?: boolean; violations?: unknown[] }
+    assert.equal(guard.ok, false)
+    assert.equal(guard.violations?.length, 1)
+    const evidence = JSON.parse(store.getJob(job.id)?.evidence_json ?? '{}') as { policyHash?: string }
+    // The plan widened deny after enqueue, so the two digests are different
+    // documents and the refusal must name the one the guard enforced.
+    assert.equal(evidence.policyHash, effectivePolicyHash({ allow: ['src/'], deny: ['docs/'] }))
+    assert.notEqual(evidence.policyHash, enqueued, 'the row keeps the enqueue digest; the refusal carries the guard-time one')
+  } finally {
+    store.close()
+    await github.close()
+  }
+})
+
+// #1392 / Security `7273501551`: a switch-on merge fixture whose fake server
+// answers one pull request, so the adversarial cases run against the real
+// `pathGuardFor` instead of a re-implementation of it.
+async function switchOnMergeFixture(input: {
+  id: string
+  files: string[]
+  changedFiles?: number
+  documentAllow: string | null
+  documentDeny: string | null
+  /** A second account's user-level default, for the cross-user isolation cases. */
+  otherUserAllow?: string
+  /** The owner's own user-level default, inherited by a document that leaves a field empty. */
+  ownerUserAllow?: string
+  /** The repository columns as the rollout left them; with the switch on the document wins. */
+  columnAllow?: string
+  columnDeny?: string
+  /** Record the job against the second account while the repository belongs to the first. */
+  foreignJobUser?: boolean
+  /** Seal the job the way a FlyBot dispatch does, so the context bundle exists. */
+  flybot?: boolean
+  enqueue?: boolean
+}): Promise<{ jobs: Jobs; store: Store; repo: RepoRow; job: JobRow; close: () => Promise<void> }> {
+  const github = await startFakeServer((request, response) => {
+    const path = request.url ?? ''
+    if (path.includes('/branches/main')) {
+      json(response, 200, { name: 'main', commit: { sha: 'sha-main' } })
+      return
+    }
+    if (path.includes('/contents/')) {
+      json(response, 200, [])
+      return
+    }
+    if (path.includes('/files')) {
+      json(response, 200, input.files.map((filename) => ({ filename, status: 'modified', additions: 1, deletions: 0 })))
+      return
+    }
+    if (path.includes('/pulls/')) {
+      json(response, 200, {
+        number: 7,
+        html_url: `https://github.com/owner/${input.id}/pull/7`,
+        title: 'Fix',
+        state: 'open',
+        head: { ref: 'fledge/z', sha: 'sha7' },
+        base: { ref: 'main' },
+        mergeable: true,
+        mergeable_state: 'clean',
+        draft: false,
+        merged: false,
+        changed_files: input.changedFiles ?? input.files.length,
+      })
+      return
+    }
+    json(response, 404, { message: 'not found' })
+  })
+  const config = testConfig({ policyDocuments: 'on', github: { ...testConfig().github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const runner = { name: input.flybot === true ? 'flybot' : 'noop', async run() { return { status: 'running' as const } } }
+  const jobs = new Jobs(store, config, runner, new MemoryMailer())
+  const user = makeUser(store, { login: `${input.id}-user`, status: 'approved' })
+  if (input.ownerUserAllow !== undefined) {
+    store.setPolicy({ userId: user.id, allowPaths: input.ownerUserAllow, denyPaths: null })
+  }
+  // #1428 N1: the isolation case needs a second account that owns nothing here,
+  // so the job's `user_id` can name it while the repository keeps its owner.
+  const other = input.otherUserAllow === undefined && input.foreignJobUser !== true
+    ? undefined
+    : makeUser(store, { login: `${input.id}-other`, status: 'approved' })
+  if (other !== undefined && input.otherUserAllow !== undefined) {
+    store.setPolicy({ userId: other.id, allowPaths: input.otherUserAllow, denyPaths: null })
+  }
+  const repo = store.createRepo({
+    id: `repo_${input.id}`,
+    userId: user.id,
+    owner: 'owner',
+    name: input.id,
+    defaultBranch: 'main',
+    tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey),
+    permission: 'admin',
+    repoRole: 'maintainer',
+    goal: '',
+    autoIterate: false,
+    intervalMinutes: 1440,
+    allowPaths: input.columnAllow ?? '',
+    denyPaths: input.columnDeny ?? '',
+    upstreamHtmlUrl: 'https://github.com',
+  })
+  store.updateRepo(repo.id, { role_checked_at: new Date().toISOString() })
+  store.setPolicy({ userId: user.id, repoId: repo.id, allowPaths: input.documentAllow, denyPaths: input.documentDeny })
+  let id: string
+  if (input.enqueue === true) {
+    const created = await jobs.enqueue(store.getRepo(repo.id)!, 'manual')
+    id = created.job!.id
+  } else {
+    id = store.createJob({ id: `job_${input.id}`, repoId: repo.id, userId: input.foreignJobUser === true ? other!.id : user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' }).id
+  }
+  store.updateJob(id, { pr_url: `https://github.com/owner/${input.id}/pull/7`, branch: 'fledge/z', status: 'succeeded' })
+  return {
+    jobs,
+    store,
+    repo: store.getRepo(repo.id)!,
+    get job() { return store.getJob(id)! },
+    close: async () => {
+      store.close()
+      await github.close()
+    },
+  }
+}
+
+test('the guard resolves the repository owner\'s default, not the job\'s user', async () => {
+  // #1428 N1: the job is recorded against a second account while the repository
+  // belongs to the first, so an implementation that joined `job.user_id` for the
+  // user half would read `docs/` instead of the owner's `src/`. The repository
+  // document leaves `allow` empty on purpose — that is the field inheritance
+  // fills, which is what makes the wrong join visible.
+  const f = await switchOnMergeFixture({
+    id: 'crossuser',
+    files: ['src/ok.ts'],
+    documentAllow: null,
+    documentDeny: 'deploy/',
+    ownerUserAllow: 'src/',
+    otherUserAllow: 'docs/',
+    foreignJobUser: true,
+  })
+  try {
+    await f.jobs.manualMerge(f.repo, f.job)
+    const guard = JSON.parse(f.store.getJob(f.job.id)?.path_guard_json ?? '{}') as { ok?: boolean; allow?: string[]; deny?: string[] }
+    assert.equal(guard.ok, true, `src/ok.ts is inside the owner's default: ${JSON.stringify(guard)}`)
+    assert.deepEqual(guard.allow, ['src/'], "the owner's user default, not the job user's")
+    assert.deepEqual(guard.deny, ['deploy/'], 'the repository document owns the field it fills')
+  } finally {
+    await f.close()
+  }
+})
+
+test('the sealed contract hands the agent the pair the guard enforces', async () => {
+  // #1428 B1: the context bundle is the third reader of the path slot. The
+  // columns are the rollout's `docs/`, the card is `src/`, the switch is on: the
+  // bundle used to seal the columns, so `adherenceFor` refused a change the
+  // guard itself had allowed and `manualMerge` named a policy nobody enforced.
+  const f = await switchOnMergeFixture({
+    id: 'bundlepair',
+    files: ['src/ok.ts'],
+    documentAllow: 'src/',
+    documentDeny: null,
+    columnAllow: 'docs/',
+    flybot: true,
+    enqueue: true,
+  })
+  try {
+    const sealedRow = f.store.getJob(f.job.id)
+    assert.ok(sealedRow?.context_bundle_json, 'the enqueue path sealed a bundle')
+    const sealed = JSON.parse(sealedRow.context_bundle_json) as { contract?: { paths?: { allow: string[]; deny: string[] } } }
+    assert.deepEqual(sealed.contract?.paths, { allow: ['src/'], deny: [] }, 'the bundle takes the resolved pair, not repos.allow_paths')
+
+    await f.jobs.manualMerge(f.repo, f.job)
+    const guard = JSON.parse(f.store.getJob(f.job.id)?.path_guard_json ?? '{}') as { ok?: boolean; allow?: string[]; deny?: string[] }
+    assert.equal(guard.ok, true, `the guard admits a path inside the resolved pair: ${JSON.stringify(guard)}`)
+    assert.deepEqual(sealed.contract?.paths, { allow: guard.allow, deny: guard.deny }, 'the bundle and the guard for one job cannot disagree')
+  } finally {
+    await f.close()
+  }
+})
+
+test('a policy row that moves after enqueue is named by the refusal, not by the enqueue digest', async () => {
+  const f = await switchOnMergeFixture({ id: 'rowmove', files: ['.github/workflows/ci.yml'], documentAllow: 'src/', documentDeny: null, enqueue: true })
+  try {
+    const enqueued = f.job.policy_hash
+    assert.equal(enqueued, effectivePolicyHash({ allow: ['src/'], deny: [] }))
+    f.store.setPolicy({ userId: f.job.user_id, repoId: f.repo.id, allowPaths: 'src/\ndocs/', denyPaths: null })
+    const result = await f.jobs.manualMerge(f.repo, f.job)
+    assert.equal(result.ok, false, 'the pull request still touches a path the widened document does not allow')
+    const evidence = JSON.parse(f.store.getJob(f.job.id)?.evidence_json ?? '{}') as { policyHash?: string }
+    assert.equal(evidence.policyHash, effectivePolicyHash({ allow: ['src/', 'docs/'], deny: [] }), 'the refusal names the pair the guard enforced')
+    assert.notEqual(evidence.policyHash, enqueued, 'the row keeps the enqueue digest and the two documents differ')
+  } finally {
+    await f.close()
+  }
+})
+
+test('a truncated file list still blocks under the resolver', async () => {
+  const f = await switchOnMergeFixture({ id: 'truncated', files: ['src/ok.ts'], changedFiles: 40, documentAllow: 'src/', documentDeny: null })
+  try {
+    const result = await f.jobs.manualMerge(f.repo, f.job)
+    assert.equal(result.ok, false, 'a file list the guard did not finish walking is not a clear change')
+    const guard = JSON.parse(f.store.getJob(f.job.id)?.path_guard_json ?? '{}') as { ok?: boolean; truncated?: boolean }
+    assert.equal(guard.ok, false)
+    assert.equal(guard.truncated, true)
+  } finally {
+    await f.close()
   }
 })
 
