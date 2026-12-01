@@ -1188,7 +1188,14 @@ while the merge gate kept refusing.
   reported as blocked on a new commit; an attempt that has not concluded is
   `STATE=wait` with no ids, because the API refuses a re-run of a live run. The
   comparison uses the check's timestamp, never the run's `updated_at`, which moves
-  when any sibling job finishes. Without a verdict timestamp the plan fails closed.
+  when any sibling job finishes. Without a verdict timestamp the plan fails closed,
+  and the reason has to name which absence it is (#1425): the gate answers `ok:
+  true` with no verdict for `T0`/`T1`, so a `verdictRequired: false` outcome is a
+  tier that *has* no standing decision rather than a caller that forgot one. That
+  plan still blocks the red — nothing can be ordered against a verdict that will
+  never exist — but it names the attempt, the red's `completed_at` and the new
+  commit that is the only way out, instead of asking for a timestamp nobody can
+  supply.
 
   `#1143` applies the same rule to the non-gate contexts. A standing `pr-lint` red
   is not "cannot be repainted" while a run of `pr-lint`'s workflow is in one of the

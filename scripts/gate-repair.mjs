@@ -111,7 +111,11 @@ for (const run of runs.filter((candidate) => isRepairCandidateForAny(candidate, 
   jobs.set(run.id, listed?.jobs ?? [])
 }
 
-const plan = repairPlan({ expected, checkRuns, runs, jobsFor: (id) => jobs.get(id) ?? [], currentRunId: CURRENT_RUN, verdictAt: outcome.verdictAt })
+// #1425: `verdictRequired` travels with the outcome so the planner can tell the
+// two sources of a missing timestamp apart — "the caller supplied none" and "this
+// tier has no verdict to supply". Absent means required, so a caller that only
+// forwards `verdictAt` keeps the fail-closed behaviour it had.
+const plan = repairPlan({ expected, checkRuns, runs, jobsFor: (id) => jobs.get(id) ?? [], currentRunId: CURRENT_RUN, verdictAt: outcome.verdictAt, verdictRequired: outcome.verdictRequired !== false })
 if (plan.action === 'none') stop(0, `nothing to do — ${plan.reason} (${expected} expected at ${headSha})`)
 if (plan.action === 'blocked') stop(1, `${headSha} cannot be repainted — ${plan.reason}`)
 // #341: a live attempt is not a failure and must not be re-run. Exit 0 before the

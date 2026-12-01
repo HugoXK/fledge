@@ -1640,7 +1640,7 @@ test('the gate still requires a Not run: line from a PASS that ran real commands
 // moves when the gate job itself re-runs.
 const REPAIR_VERDICT_AT = '2026-11-12T02:42:39Z'
 
-function blockingFixture(options: { redAt?: string; runStatus?: string; verdictAt?: string | undefined } = {}) {
+function blockingFixture(options: { redAt?: string; runStatus?: string; verdictAt?: string | undefined; verdictRequired?: boolean } = {}) {
   const redAt = options.redAt ?? '2026-11-12T01:28:08Z'
   const red = { id: 11, check_suite: { id: 501 }, name: 'review-gate', status: 'completed', conclusion: 'failure', started_at: redAt, completed_at: redAt }
   const green = { id: 12, check_suite: { id: 502 }, name: 'review-gate', status: 'completed', conclusion: 'success', started_at: '2026-11-12T02:43:11Z', completed_at: '2026-11-12T02:43:11Z' }
@@ -1661,6 +1661,7 @@ function blockingFixture(options: { redAt?: string; runStatus?: string; verdictA
     jobsFor: () => failedGateJob,
     currentRunId: '900',
     ...(options.verdictAt === undefined && 'verdictAt' in options ? {} : { verdictAt: options.verdictAt ?? REPAIR_VERDICT_AT }),
+    ...(options.verdictRequired === undefined ? {} : { verdictRequired: options.verdictRequired }),
   }
 }
 
@@ -1701,6 +1702,34 @@ test('#341: a plan without a verdict timestamp fails closed instead of comparing
   const plan = repairPlan(blockingFixture({ verdictAt: undefined }))
   assert.equal(plan.action, 'blocked')
   assert.deepEqual(plan.ids, [], 'no repaint may be posted on a comparison it cannot make')
+})
+
+// --- #1425: a tier with no PASS has no verdict, and that is not a missing input
+//
+// `review-gate.mjs` answers `ok: true` for T0/T1 without a `verdictAt`, and the
+// repair planner treated that legal shape as a caller error ("no verdict
+// timestamp was supplied"). The two sources have to be told apart: a caller who
+// forgot the timestamp still fails closed with that sentence, while a tier that
+// needs no verdict names the state and the one step that can clear it.
+test('#1425: a no-PASS tier names the absent verdict instead of a missing timestamp', async () => {
+  const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
+  const plan = repairPlan(blockingFixture({ verdictAt: undefined, verdictRequired: false }))
+  assert.equal(plan.action, 'blocked', 'the red is still not repainted')
+  assert.deepEqual(plan.ids, [], 'no run id reaches the caller\'s rerun loop')
+  assert.match(plan.reason, /needs no verdict/, 'the reason says this tier has no standing decision')
+  assert.match(plan.reason, /43127471719/, 'and names the run that is stuck')
+  assert.match(plan.reason, /attempt 3/)
+  assert.match(plan.reason, /a new commit/, 'with the one step that can clear it')
+  assert.doesNotMatch(plan.reason, /no verdict timestamp was supplied/, 'a timestamp nobody can supply is not the diagnosis')
+})
+
+test('#1425: the T0 gate outcome says no verdict is required, so the planner can read it', async () => {
+  const state = initialState()
+  state.files = ['docs/deploy.md']
+  const outcome = await evaluateGate({ api: fakeGateApi(state), threads: async () => state.threads, repo: 'o/r', policy: JSON.parse(state.policy), prNumber: 7, tier: 'T0' })
+  assert.equal(outcome.ok, true, 'a T0 tip still passes without a verdict')
+  assert.equal((outcome as { verdictRequired?: boolean }).verdictRequired, false, 'the outcome carries the reason the timestamp is absent')
+  assert.equal((outcome as { verdictAt?: string }).verdictAt, undefined, 'and still has no timestamp to compare against')
 })
 
 // --- #144: a PASS is not independent when a reviewer identity authored the tip
