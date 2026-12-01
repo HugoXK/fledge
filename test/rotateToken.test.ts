@@ -284,6 +284,66 @@ test('rotate-github-token deletes its backup only when the old value is 401 and 
   }
 })
 
+// #1359: the 401+200 pair proves *the old token is dead* only if an old token
+// ever existed. `previous` is read but never validated, so an entry whose value
+// is `""` — or blank spaces, which `String(...)` keeps — reaches `probe('')`.
+// GitHub answers an unauthenticated request with 401, the new value answers 200,
+// and the pair therefore "passes": the run deletes its only backup and prints
+// that the old token is dead, although there was no old token at all.
+for (const [label, blank] of [['empty', ''], ['blank', '   ']] as const) {
+  test(`rotate-github-token refuses a GITHUB_TOKEN entry with a ${label} old value and proves nothing`, async () => {
+    const secrets = secretsFile()
+    writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [{ name: 'GITHUB_TOKEN', value: blank, purpose: 'dev' }] }))
+    const before = readFileSync(secrets.path)
+    const github = await githubUser()
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, 1, 'a blank old value cannot prove anything, so this is not a rotation')
+      assert.match(result.stderr, /the GITHUB_TOKEN entry has no value; nothing was proven/)
+      assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+      assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+      assert.doesNotMatch(result.stdout, /old token is dead/, 'the run must not claim an old token died')
+      assert.doesNotMatch(result.stdout + result.stderr, /new-secret-token/, 'the new value stays out of the output')
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  })
+}
+
+// #1359: the disposition rests on the one fact the contract above proves, so no
+// value — old, new or blank — may leave the run through its output, and the run
+// starts no child that could carry one in argv or the environment.
+test('rotate-github-token prints no token value on any exit path and starts no child', async () => {
+  const cases: Array<{ label: string; answer: (token: string, call: number) => UserReply; code: number }> = [
+    { label: 'exit 0', answer: (token) => (token === NEW_TOKEN ? { status: 200, login: 'HugoXK' } : { status: 401 }), code: 0 },
+    { label: 'exit 1', answer: () => ({ status: 401 }), code: 1 },
+    { label: 'exit 2', answer: () => ({ status: 200, login: 'HugoXK' }), code: 2 },
+  ]
+  const script = readFileSync(SCRIPT, 'utf8')
+  // The token cannot reach a child's argv or environment because this script
+  // starts no child process at all; naming the import keeps that true if a later
+  // edit reaches for one.
+  assert.doesNotMatch(script, /node:child_process|spawn\(|execFile\(/, 'the script starts no child, so no value can reach an argv or an environment')
+  for (const item of cases) {
+    const secrets = secretsFile()
+    const github = await githubUser(item.answer)
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, item.code, `${item.label}: unexpected exit code (${result.stderr})`)
+      const output = result.stdout + result.stderr
+      assert.doesNotMatch(output, /old-token/, `${item.label}: the old value never reaches the output`)
+      assert.doesNotMatch(output, /new-secret-token/, `${item.label}: the new value never reaches the output`)
+      assert.doesNotMatch(output, /ghp_|github_pat_/, `${item.label}: no token-shaped fragment reaches the output`)
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  }
+})
+
 // A 401 for the old value on its own is not evidence of anything: a proxy, a
 // rate limit or a typo produces one too. When the new value does not answer 200
 // in this run the result says INCONCLUSIVE and the backup stays.
