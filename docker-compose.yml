@@ -24,5 +24,39 @@ services:
       timeout: 5s
       retries: 3
 
+  # #1388: optional, and off by default — no `DATABASE_URL` means the service
+  # above runs SQLite exactly as before, so a plain `docker compose up` starts
+  # one container. This service exists so an operator can run
+  # `npm run db:migrate -- --apply` against a server whose major version matches
+  # CI (`postgres:16`) instead of guessing at a hosted database. It is started
+  # explicitly: `docker compose --profile postgres up -d postgres`.
+  #
+  # The password has no default on purpose: a default is a published password.
+  postgres:
+    image: postgres:16
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_MIGRATION_USER:-fledge}
+      # Not `:?`: compose interpolates the whole file before it applies a
+      # profile, so a required variable here breaks the default `docker compose
+      # up` for a service it was never going to start. The empty default keeps
+      # the refusal where it belongs — the postgres image exits on an unset
+      # superuser password, so the profile still cannot come up by accident and
+      # no literal password is ever shipped.
+      POSTGRES_PASSWORD: ${POSTGRES_MIGRATION_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_MIGRATION_DB:-fledge}
+    ports:
+      # Loopback only: the migration port is for this host, never the internet.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - fledge-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_MIGRATION_USER:-fledge}", "-d", "${POSTGRES_MIGRATION_DB:-fledge}"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 volumes:
   fledge-data:
+  fledge-postgres:

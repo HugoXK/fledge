@@ -32,6 +32,9 @@ RUN npm ci --ignore-scripts --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY public ./public
 COPY scripts ./scripts
+# #1421 review: the boot guard resolves MIGRATIONS_DIR to db/postgres, so the
+# runtime image carries the schema it is supposed to name in a refusal.
+COPY db ./db
 COPY bridge ./bridge
 # The console reads these two to state which release it runs; without them the
 # admin release card would say "not available in this build".

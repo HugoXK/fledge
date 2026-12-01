@@ -397,6 +397,10 @@ counts, so the head's green cannot retire the publisher's red. See
 - `version` (`package.json`, lockfile, changelog, compose and tag agree)
 - `risk` (the tier report succeeds)
 - `restore-drill` (the SQLite backup restores into a throwaway path)
+- `postgres-migrations` (the Postgres DDL applies to a real `postgres:16` service
+  container, twice, and `db:migrate --status` then reports it current — the
+  SQLite restore drill cannot read this schema and no other job opens a server;
+  the job carries no `if:` and runs on every event, see below)
 - `dependency-review` (no new high-severity advisory in the pull request diff)
 - `action-pins` (every `uses:` is a 40-hex commit pin with its tag comment)
 - `workflow-lint` (actionlint over the workflow tree, plus the template-injection check)
@@ -433,6 +437,20 @@ is a cross-cutting reader: 60 of the 184 files under `test/` read `docs/`,
 workflow-only diff still turns the suite red. Skipping it for `source: false` let
 `ci-ok` go green over a red suite, and for `docs/` (T0) and `public/` (T1) no
 verdict reads it either.
+
+`postgres-migrations` is `test`/`coverage`'s sibling for the same reason, and it
+is the one required job that had to give up its path filter to say so. It owns a
+`postgres:16` service container, applies `db/postgres/*.sql` through the operator
+command (`npm run db:migrate -- --apply`) twice, checks `--status` reports it
+current, then runs the integration suite with `FLEDGE_TEST_PG_URL` pointing at
+that container. A tenth `postgres` flag would have had to be published from the
+`changes` job's `outputs:` — and `changes` is required, so
+`scripts/lib/gate-compare.mjs` refuses any of its keys that differs from the base
+tree: the flag makes the gate un-passable, not narrower. Binding the skip to `db`
+instead would accept a skip on a backup-script diff, which is exactly the diff
+that cannot tell whether the DDL still applies. So the job runs unconditionally:
+one throwaway container per pull request is the price of a gate that no
+classifier can switch off, and `mock-check` was decided the same way.
 
 `deploy` is its own flag because a deploy-only diff is not gate-free: `deploy/`
 ships the Cloudflare worker, the Prometheus rules and the nginx/systemd samples,

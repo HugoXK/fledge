@@ -239,6 +239,14 @@ export interface Config {
   }
   dataDir: string
   dbPath: string
+  /**
+   * #1388 b1: a PostgreSQL database named by `DATABASE_URL`, or null for the
+   * SQLite file above. The schema and the migration runner ship before the
+   * store adapter, so a process that names a Postgres database checks the
+   * schema and then refuses until the adapter lands (b2). Nothing reads this
+   * to *choose* a store yet, and nothing migrates on startup.
+   */
+  databaseUrl: string | null
   backup: {
     /** Where `npm run db:backup` writes: the same BACKUP_DIR ?? DATA_DIR/backups the script uses. */
     dir: string
@@ -677,6 +685,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     },
     dataDir,
     dbPath: resolve(text('DB_PATH', `${dataDir}/fledge.db`)),
+    databaseUrl: text('DATABASE_URL') === '' ? null : text('DATABASE_URL'),
     backup: {
       dir: resolve(text('BACKUP_DIR', `${dataDir}/backups`)),
       expectedIntervalHours: Math.max(1, number('BACKUP_EXPECTED_HOURS', DEFAULT_EXPECTED_HOURS)),

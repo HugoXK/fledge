@@ -559,6 +559,110 @@ jobs:
         run: node scripts/dist-manifest.mjs verify --dir dist --commit "$GITHUB_SHA"
       - run: node scripts/restore-drill-ci.mjs
 
+  # #1388: the second schema. `db/postgres/` is applied by
+  # `src/lib/pgMigrations.ts`, and until this job existed nothing in CI ever
+  # handed that SQL to a Postgres server: a statement the server rejects, an
+  # index a replay cannot create twice, or a migration the loader refuses would
+  # first surface as an operator's `npm run db:migrate -- --apply` against a real
+  # database. The service container is the point — no in-memory fake parses DDL.
+  #
+  # The job also drives the CLI an operator runs, in the order they run it:
+  # apply to an empty database, then ask whether anything is still pending.
+  #
+  # It runs on **every** pull request. A path filter here was the obvious shape
+  # and it is not available: `changes` is one of `REQUIRED_JOBS`, and
+  # `scripts/lib/gate-compare.mjs` refuses a required job whose keys differ from
+  # the base tree's, so publishing a `postgres:` output from the classifier is
+  # rejected by construction before any runner starts (measured on this pull
+  # request). A new job that the aggregate depends on is compared by nothing,
+  # while a *skipped* required job is red in `ci-ok` unless a flag accepts it —
+  # and a flag that must never be wrong is worse than a container that is
+  # sometimes unnecessary. `mock-check` took the same decision: a gate that can
+  # be skipped by a classifier is a gate that can be skipped by a bad classifier.
+  postgres-migrations:
+    name: postgres-migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fledge
+          POSTGRES_PASSWORD: fledge
+          POSTGRES_DB: fledge
+        ports:
+          - 5432:5432
+        # Without these the first statement races the entrypoint's initdb and
+        # fails with "the database system is starting up".
+        options: >-
+          --health-cmd "pg_isready -U fledge -d fledge"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    # No password in the URL: `pg` reads `PGPASSWORD` when the connection string
+    # has none, and a literal `user:pass@` here is what `scripts/secret-scan.mjs`
+    # refuses (`credential-url`). The throwaway container has no secret to keep.
+    env:
+      PGPASSWORD: fledge
+      DATABASE_URL: postgres://fledge@127.0.0.1:5432/fledge
+      # #1421 review: the integration test DROPs tables, so the throwaway
+      # container is named as throwaway and the reset is allowed only here.
+      FLEDGE_TEST_PG_ALLOW_DROP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # #1421 re-review: the exit codes are the operator contract, so they are
+      # asserted here rather than argued in a comment. `set +e` because GitHub's
+      # shell runs with `-e` and a documented non-zero code is not a failure.
+      - name: Status on an empty database is pending (exit 3) and creates nothing
+        run: |
+          set +e
+          npm run db:migrate -- --status
+          code=$?
+          set -e
+          test "$code" = 3 || { echo "expected exit 3, got $code"; exit 1; }
+      - name: Apply the schema to an empty database
+        run: npm run db:migrate -- --apply
+      - name: A second apply writes nothing
+        run: npm run db:migrate -- --apply
+      - name: Every migration is recorded and none is pending
+        run: npm run db:migrate -- --status
+      - name: A schema newer than this build is exit 3, never "current"
+        run: |
+          psql "$DATABASE_URL" -c "INSERT INTO fledge_migrations (version, name) VALUES (99, 'from-a-newer-build')"
+          set +e
+          npm run db:migrate -- --status
+          code=$?
+          set -e
+          psql "$DATABASE_URL" -c "DELETE FROM fledge_migrations WHERE version = 99"
+          test "$code" = 3 || { echo "expected exit 3, got $code"; exit 1; }
+      # Two operators at once is the one shape `IF NOT EXISTS` cannot make safe:
+      # PostgreSQL checks existence and inserts the type row separately. The
+      # command holds an advisory lock, so the second run waits and then finds
+      # nothing to do.
+      - name: Two applies at once converge on one ledger row
+        run: |
+          psql "$DATABASE_URL" -c 'DROP TABLE IF EXISTS jobs, events, fledge_migrations CASCADE'
+          npm run db:migrate -- --apply & first=$!
+          npm run db:migrate -- --apply & second=$!
+          wait $first
+          wait $second
+          rows=$(psql "$DATABASE_URL" -tAc 'SELECT count(*) FROM fledge_migrations')
+          test "$rows" = 1 || { echo "expected one ledger row, got $rows"; exit 1; }
+      - name: Reachability, the constraints and the migration contract on a real server
+        env:
+          FLEDGE_TEST_PG_URL: postgres://fledge@127.0.0.1:5432/fledge
+        # `npm run` puts `node_modules/.bin` on PATH, so this runs the tsx that
+        # `npm ci --ignore-scripts` just installed; an `npx` line here is an
+        # unguarded registry fetch to the gate that reads it (test/ciInstallScripts).
+        run: npm run test:postgres
+
   action-pins:
     name: action-pins
     needs: changes
@@ -878,7 +982,7 @@ jobs:
   ci-ok-head:
     name: ci-ok-head
     if: always()
-    needs: [changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check]
+    needs: [changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, postgres-migrations, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -928,7 +1032,7 @@ jobs:
   main-health:
     name: main-health
     if: always() && github.ref == 'refs/heads/main'
-    needs: [ci-ok-head, changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check]
+    needs: [ci-ok-head, changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, postgres-migrations, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

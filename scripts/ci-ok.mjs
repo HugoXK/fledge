@@ -45,6 +45,11 @@ export const REQUIRED_JOBS = [
   // skips it like the other workflow checks.
   'reserved-contexts',
   'secret-scan',
+  // #1388: the Postgres schema is a second truth for `jobs` and `events`, and no
+  // other job can read it — `restore-drill` reads the SQLite file, and the
+  // SQLite suite never opens a server. Without this entry a diff that breaks the
+  // DDL merges green and the first failure is an operator's `db:migrate`.
+  'postgres-migrations',
   // #644: deploy/ is not code, but it ships the worker, the alert rules and the
   // nginx/systemd samples, so a deploy-only diff gets its own syntax gate
   // instead of being waved through on review alone.
@@ -91,6 +96,11 @@ export const SKIP_WHEN = {
   docker: 'docker',
   audit: 'deps',
   'restore-drill': 'db',
+  // #1388's `postgres-migrations` is deliberately absent: it carries no job-level
+  // `if:` and runs on every event, so a `skipped` there is a broken workflow
+  // rather than a category the diff did not reach. Binding it to a flag would
+  // also need the flag published from `changes`, and `changes` is required —
+  // `gate-compare.mjs` refuses a required job whose keys differ from base.
   'action-pins': 'workflows',
   'workflow-lint': 'workflows',
   'reserved-contexts': 'workflows',
