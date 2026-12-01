@@ -19,6 +19,26 @@ export interface ReleaseTagRelease {
   tag?: string | null
 }
 
+export interface ReleaseTagOpenPr {
+  number?: number | null
+  title?: string | null
+  /** `open` is the only state that counts; a merged cut is the one below. */
+  state?: string | null
+  head?: ReleaseTagPrHead | null
+}
+
+export interface ReleaseTagRun {
+  databaseId?: number | null
+  id?: number | null
+  /** `queued`, `in_progress`, `pending`, `waiting` or `requested` is in flight. */
+  status?: string | null
+  conclusion?: string | null
+  event?: string | null
+  displayTitle?: string | null
+  headBranch?: string | null
+  createdAt?: string | null
+}
+
 export interface ReleaseTagInput {
   pulls?: ReleaseTagPr[] | null
   tags?: string[] | null
@@ -26,12 +46,16 @@ export interface ReleaseTagInput {
   release?: ReleaseTagRelease | null
   packageVersion?: string | null
   sha?: string | null
+  /** Open pull requests (`gh pr list --state open`): a manual cut in flight. */
+  openReleasePrs?: ReleaseTagOpenPr[] | null
+  /** `gh run list --workflow release.yml` rows: a live publish run at the tag. */
+  publishRuns?: ReleaseTagRun[] | null
 }
 
 export interface ReleaseTagPlan {
   tag: string | null
   sha: string | null
-  action: 'create' | 'publish' | 'skip'
+  action: 'create' | 'publish' | 'skip' | 'yield'
   reason: string
 }
 

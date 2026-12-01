@@ -158,3 +158,69 @@ test('the fix does not loosen the identity check: a moved-on tip is still refuse
   assert.equal(planned.action, 'skip', 'the tip of a main that moved on is still not the release merge')
   assert.match(String(planned.reason), /not the squash commit/)
 })
+
+// #1361: one cut, two paths. The 2026-11-29 slot ended with a bot-written tag on
+// a cut a human had authorised, a published Release with one asset and a red
+// `release.yml` run, because the scheduled decide step read tag and Release state
+// only: a manual cut already in flight was not a fact it could see. The
+// scheduled path now yields — no tag, no dispatch, exit 0, reason logged — while
+// the `publish` recovery stays intact for a dispatch that genuinely failed.
+
+function openReleasePr(overrides: Record<string, unknown> = {}) {
+  return {
+    number: 58,
+    title: 'release: v0.3.2',
+    state: 'open',
+    head: { ref: 'release/v0.3.2' },
+    ...overrides,
+  }
+}
+
+function releaseRun(overrides: Record<string, unknown> = {}) {
+  return {
+    databaseId: 46230788359,
+    event: 'workflow_dispatch',
+    status: 'in_progress',
+    conclusion: null,
+    displayTitle: 'release v0.3.2',
+    headBranch: 'v0.3.2',
+    createdAt: '2026-11-29T05:49:26Z',
+    ...overrides,
+  }
+}
+
+test('an open release pull request in flight makes the scheduled path yield instead of tagging', () => {
+  const result = decide({ openReleasePrs: [openReleasePr()] })
+  assert.equal(result.action, 'yield', 'the manual cut owns this version, so the scheduled path writes nothing')
+  assert.notEqual(result.action, 'create')
+  assert.match(result.reason, /release\/v0\.3\.2/)
+})
+
+test('a live release.yml run at the tag makes the scheduled path yield instead of dispatching a second publish', () => {
+  const result = decide({ tags: ['v0.3.2'], publishRuns: [releaseRun()] })
+  assert.equal(result.action, 'yield')
+  assert.notEqual(result.action, 'publish', 'a second dispatch would publish twice')
+  assert.match(result.reason, /v0\.3\.2/)
+})
+
+test('every status without a conclusion counts as in flight', () => {
+  for (const status of ['queued', 'in_progress', 'pending', 'waiting', 'requested']) {
+    assert.equal(decide({ tags: ['v0.3.2'], publishRuns: [releaseRun({ status })] }).action, 'yield', status)
+  }
+})
+
+test('a concluded run is not in flight, so a failed dispatch still recovers by dispatching again', () => {
+  const failed = releaseRun({ status: 'completed', conclusion: 'failure' })
+  assert.equal(decide({ tags: ['v0.3.2'], publishRuns: [failed] }).action, 'publish', '#866: the half-made release is still finished')
+})
+
+test('a manual cut for a different version does not make this release yield', () => {
+  const otherPr = openReleasePr({ number: 59, title: 'release: v0.3.3', head: { ref: 'release/v0.3.3' } })
+  assert.equal(decide({ openReleasePrs: [otherPr] }).action, 'create')
+  const otherRun = releaseRun({ displayTitle: 'release v0.3.30', headBranch: 'v0.3.30' })
+  assert.equal(decide({ tags: ['v0.3.2'], publishRuns: [otherRun] }).action, 'publish', 'a longer tag name is not this tag')
+})
+
+test('the merged release pull request is not an open one, so the ordinary create path still runs', () => {
+  assert.equal(decide({ openReleasePrs: [openReleasePr({ state: 'closed' })] }).action, 'create')
+})

@@ -18,6 +18,9 @@
 //            publish run at the existing tag, and write no tag
 //   skip     nothing is owed, or the commit is not the release merge, or a fact
 //            needed to act is unreadable
+//   yield    the release itself is legitimate, but a cut is already being made —
+//            an open `release/v<version>` pull request or a live `release.yml`
+//            run at the tag — so the scheduled path writes nothing (#1361)
 //
 // Anything ambiguous returns `skip` with a reason: a tag is a published name, so
 // not tagging is the recoverable mistake and guessing is not.
@@ -26,6 +29,12 @@ const VERSION = /^(\d+)\.(\d+)\.(\d+)$/
 const COMMIT = /^[0-9a-f]{40}$/
 const RELEASE_PR_TITLE = /^release: v(\d+\.\d+\.\d+)$/
 const RELEASE_PR_BRANCH = /^release\/v(\d+\.\d+\.\d+)$/
+// #1361: a `release.yml` run that has not concluded yet. `queued` and
+// `in_progress` are what the runner shows, and the API also reports
+// `pending`, `waiting` and `requested` while a run is being scheduled; every
+// one of them means a publisher is in flight, so a second dispatch would be a
+// second publisher at the same tag.
+const LIVE_RUN_STATUSES = new Set(['queued', 'in_progress', 'pending', 'waiting', 'requested'])
 
 function skip(tag, sha, reason) {
   return { tag: tag ?? null, sha: sha === '' ? null : sha, action: 'skip', reason }
@@ -91,7 +100,44 @@ export function resolveTarget({ eventName, sha, version, releasePrs } = {}) {
   }
 }
 
-export function plan({ pulls, tags, release, packageVersion, sha } = {}) {
+// #1361, the manual half: a cut is also made by hand. Between the pull request
+// that carries `release: v<version>` and the scheduled path that finishes a
+// merged one, the state the decision used to read (the tag, the GitHub Release)
+// says nothing about a cut that is only being assembled — the tag is written
+// last, so an open pull request and a live publish run are the only two facts
+// that name it. On 2026-11-29 the push-triggered run saw neither and wrote a tag
+// on a cut a human had authorised.
+function openCutFor(version, openReleasePrs) {
+  const rows = Array.isArray(openReleasePrs) ? openReleasePrs : []
+  const candidates = rows.filter((candidate) => {
+    if (String(candidate?.state ?? 'open').toLowerCase() !== 'open') return false
+    const title = RELEASE_PR_TITLE.exec(String(candidate?.title ?? ''))?.[1]
+    const head = RELEASE_PR_BRANCH.exec(String(candidate?.head?.ref ?? candidate?.headRefName ?? ''))?.[1]
+    return title === version || head === version
+  })
+  if (candidates.length === 0) return null
+  const number = Number(candidates[0]?.number ?? 0)
+  const branch = String(candidates[0]?.head?.ref ?? candidates[0]?.headRefName ?? '')
+  const named = branch === '' ? `release: v${version}` : branch
+  return `release pull request${number > 0 ? ` #${String(number)}` : ''} (${named}) is open; the manual cut owns v${version}, so the scheduled path writes no tag and dispatches no publish`
+}
+
+// A run is "at the tag" by its branch or by its name, and the name is compared
+// token by token so `v0.3.20` cannot read as `v0.3.2`.
+function namesTag(run, tag) {
+  const branch = String(run?.headBranch ?? run?.head_branch ?? '')
+  if (branch === tag) return true
+  const title = String(run?.displayTitle ?? run?.display_title ?? run?.name ?? '')
+  return title.split(/\s+/).includes(tag)
+}
+
+function livePublishRunAt(tag, publishRuns) {
+  const rows = Array.isArray(publishRuns) ? publishRuns : []
+  const found = rows.find((run) => LIVE_RUN_STATUSES.has(String(run?.status ?? '').toLowerCase()) && namesTag(run, tag))
+  return found ?? null
+}
+
+export function plan({ pulls, tags, release, packageVersion, sha, openReleasePrs, publishRuns } = {}) {
   const commit = String(sha ?? '')
   if (!COMMIT.test(commit)) {
     return skip(null, commit, `"${commit}" is not a 40-character sha; a short sha is refused, never resolved`)
@@ -124,6 +170,24 @@ export function plan({ pulls, tags, release, packageVersion, sha } = {}) {
   const branchMatch = RELEASE_PR_BRANCH.exec(branch)
   if (branchMatch === null || branchMatch[1] !== version) {
     return skip(tag, commit, `pull request #${String(number)} does not come from release/v${version} (${branch === '' ? 'no branch' : branch})`)
+  }
+
+  // #1361: yield before either write. The scheduled path may not race a cut that
+  // is already being made: the tag is public the moment it exists, and a second
+  // publish run publishes twice. A concluded failure is deliberately not "in
+  // flight" — that shape is #866's recovery, and blocking it here would wedge the
+  // half-made release again.
+  const openCut = openCutFor(version, openReleasePrs)
+  if (openCut !== null) return { tag, sha: commit, action: 'yield', reason: openCut }
+  const live = livePublishRunAt(tag, publishRuns)
+  if (live !== null) {
+    const id = String(live.databaseId ?? live.id ?? 'no id')
+    return {
+      tag,
+      sha: commit,
+      action: 'yield',
+      reason: `a ${String(live.status)} release.yml run (${id}) is publishing ${tag}; the scheduled path writes no tag and dispatches no second publish`,
+    }
   }
 
   const existing = (Array.isArray(tags) ? tags : []).map(tagName)
