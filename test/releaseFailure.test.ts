@@ -246,7 +246,12 @@ test('the record names the run that failed, so a reader can open it', () => {
   const runUrl = 'https://github.com/HugoXK/fledge/actions/runs/46105511625'
   const plan = planReleaseFailure({ ...SAMPLE, runUrl, comments: [] })
   assert.equal(plan.decision, 'post')
-  assert.ok(plan.body.includes(runUrl), 'the record links the run that produced it')
+  // Compared as a whole match rather than a substring of the body: the property
+  // is that the record carries this run, not that its text contains these bytes
+  // somewhere — and a substring check on a URL is what CodeQL reads as a
+  // host-spoofing sink.
+  const linked = plan.body.match(/https?:\/\/\S+\/actions\/runs\/\d+/)?.[0]
+  assert.equal(linked, runUrl, 'the record links the run that produced it')
 })
 
 test('only the gate step lets the record say the gate refused the commit', () => {
