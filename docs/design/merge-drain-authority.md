@@ -18,12 +18,12 @@ changes no code.
 | | repo-owned `merge-clean` | operator `auto-merge.sh` |
 |---|---|---|
 | trigger | `.github/workflows/merge-clean.yml:16-21` — every ten minutes and on `workflow_dispatch` | host timer, five-minute cadence in `logs/auto-merge.log`; loops five repos (`for repo in fledge janus daythread latent lares`) in `teams/bin/auto-merge.sh` |
-| tier source | `tierForChanges` over the pull-request file list, `scripts/merge-clean.mjs:131-138` | a `risk:T*` label, read by the row parser in `auto-merge.sh` (`if not (labels & {"risk:T0",…})`); the owner line is that script's `grep -q 'risk:T3'` branch; `check-verdict.sh` reads the same label with `index("risk:T3")` |
-| may merge | T0/T1 only; T2/T3 reads `skip:tierT2` / `skip:tierT3` (`scripts/lib/merge-clean.mjs:103-107`) | T0/T1/T2 on one bot PASS; T3 on a PASS plus an `Owner approval — <sha>` line (`grep -q 'risk:T3'` plus its `owner_line_present` helper) |
+| tier source | `tierForChanges` over the pull-request file list, `scripts/merge-clean.mjs:136-143` | a `risk:T*` label, read by the row parser in `auto-merge.sh` (`if not (labels & {"risk:T0",…})`); the owner line is that script's `grep -q 'risk:T3'` branch; `check-verdict.sh` reads the same label with `index("risk:T3")` |
+| may merge | T0/T1 only; T2/T3 reads `skip:tierT2` / `skip:tierT3` (`scripts/lib/merge-clean.mjs:120-123`) | T0/T1/T2 on one bot PASS; T3 on a PASS plus an `Owner approval — <sha>` line (`grep -q 'risk:T3'` plus its `owner_line_present` helper) |
 | PASS floor | none for T0/T1 (`scripts/lib/review-gate.mjs:326` returns before verdicts) | a full verdict object for every tier (all of `check-verdict.sh`) |
-| `hold` | `hold` and `state:hold` (`scripts/lib/merge-clean.mjs:38`, `:121`) | `state:hold` only (row parser in `auto-merge.sh`: `labels & {"security-block","needs-owner","state:hold"}`) |
-| `review:changes` | the label or any `CHANGES_REQUESTED` review (`scripts/lib/merge-clean.mjs:98`, `scripts/merge-clean.mjs:160`) | the newest bot review's state (`newest bot review state is … not APPROVED`); the label is not read |
-| unconfirmed tier | holds: `skip:files-truncated` (`scripts/lib/merge-clean.mjs:99`), `skip:tier-unknown` (`:104-107`) | drops the pull request inside the row parser's filter in `auto-merge.sh` with no output |
+| `hold` | `hold`, `state:hold` and `needs-owner` (`scripts/lib/merge-clean.mjs:45`); an armed head is disarmed rather than skipped (`:107`), an unarmed one reads `skip:hold` (`:114`) | `state:hold`, `needs-owner` and `security-block` (row parser in `auto-merge.sh`: `labels & {"security-block","needs-owner","state:hold"}`) |
+| `review:changes` | the label or any `CHANGES_REQUESTED` review (`scripts/lib/merge-clean.mjs:115`, `scripts/merge-clean.mjs:164`) | the newest bot review's state (`newest bot review state is … not APPROVED`); the label is not read |
+| unconfirmed tier | holds: `skip:files-truncated` (`scripts/lib/merge-clean.mjs:116`), `skip:tier-unknown` (`:121-123`) | drops the pull request inside the row parser's filter in `auto-merge.sh` with no output |
 | size | none | skips when `additions+deletions` exceeds 800 (row parser in `auto-merge.sh`, PLAYBOOK §7.4) |
 
 `teams/bin/*` is not in any repository and changes without one, so the

@@ -188,11 +188,12 @@ test('#1410: a draft, a fork head or a non-default base is disarmed too, because
   assert.equal(only(unarmedDraft).reason, 'draft')
 })
 
-// The card's Scope line names `hold`/`state:hold`/`needs-owner`, and the
-// operator drain this record compares against reads that same trio
-// (`auto-merge.sh`: `labels & {"security-block","needs-owner","state:hold"}`).
-// Two labels left `needs-owner` armed and mergeable, which is the one state the
-// label exists to prevent.
+// The card's Scope line names `hold`/`state:hold`/`needs-owner`. That is not
+// the operator drain's set: `auto-merge.sh` reads
+// `{"security-block","needs-owner","state:hold"}`, so the two agree on
+// `state:hold` and `needs-owner` and differ on `hold`/`security-block`. With
+// two labels, an armed `needs-owner` pull request stayed mergeable — the one
+// state that label exists to prevent.
 test('#1410: needs-owner is a hold label, the same one the operator drain reads', async () => {
   const { planMergeClean } = await import('../scripts/lib/merge-clean.mjs')
   const armed = planMergeClean({ defaultBranch: 'main', entries: [{ pr: pr({ labels: [{ name: 'needs-owner' }], auto_merge: ARMED }), labels: ['needs-owner'], tier: 'T0', checks: greenChecks }] })
