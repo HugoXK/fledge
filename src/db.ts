@@ -56,7 +56,7 @@ function usdBilled(prefix = ''): string {
 // restore check (#652) has to prove a fixture written by an older build still
 // migrates to exactly this number, and a literal in two places would let the
 // check and the migration disagree.
-export const SCHEMA_VERSION = 49
+export const SCHEMA_VERSION = 50
 
 export type UserStatus = 'onboarding' | 'pending' | 'approved' | 'rejected'
 export type UserRole = 'user' | 'admin' | 'superadmin'
@@ -1353,6 +1353,8 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   email TEXT,
   avatar_url TEXT,
+  theme TEXT,
+  density TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   role TEXT NOT NULL DEFAULT 'user',
   quota_cny REAL NOT NULL DEFAULT 1,
@@ -3168,6 +3170,8 @@ export class Store {
       ['notify_email', 'TEXT'],
       ['allow_private_models', 'INTEGER NOT NULL DEFAULT 0'],
       ['github_token_scopes', 'TEXT'],
+      ['theme', 'TEXT'],
+      ['density', 'TEXT'],
     ]
     for (const [name, type] of additions) {
       if (!columns.has(name)) this.run(`ALTER TABLE users ADD COLUMN ${name} ${type}`)

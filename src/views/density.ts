@@ -13,9 +13,12 @@ export function isDensity(value: unknown): value is Density {
   return value === 'compact' || value === 'comfortable'
 }
 
-// An unknown or missing cookie is the comfortable layout, which is also the
-// layout every page had before this preference existed.
+// #1238: a signed-in person carries the choice to their other devices, so a
+// stored value is read before the cookie. NULL is "nothing stored", which falls
+// back to the cookie and then to the comfortable layout every page once had.
 export function resolveDensity(request: FastifyRequest): Density {
+  const stored = request.viewer?.user.density
+  if (isDensity(stored)) return stored
   const saved = request.cookies?.[DENSITY_COOKIE]
   return isDensity(saved) ? saved : 'comfortable'
 }

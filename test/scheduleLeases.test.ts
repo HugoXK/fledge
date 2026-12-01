@@ -45,11 +45,11 @@ function claim(h: { store: Store; repoId: string; scheduleId: string }, token: s
   })
 }
 
-test('the occurrence row carries attempts and a lease, at user_version 49', () => {
+test('the occurrence row carries attempts and a lease, at user_version 50', () => {
   const store = new Store(':memory:')
   try {
     const version = store.get<{ user_version: number }>('PRAGMA user_version')
-    assert.equal(Number(version?.user_version), 49, 'job attempts move the refusal boundary to 46, the release run analysis to 47, the notification job link to 48, and the policy table to 49')
+    assert.equal(Number(version?.user_version), 50, 'job attempts move the refusal boundary to 46, the release run analysis to 47, the notification job link to 48, the policy table to 49, and the appearance preference to 50')
 
     const columns = store.all<{ name: string }>('PRAGMA table_info(schedule_occurrences)').map((column) => column.name)
     for (const column of ['attempts', 'lease_token', 'lease_expires_at']) {
