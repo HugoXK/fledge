@@ -71,12 +71,15 @@ export function isGateRun(run, spec = REPAIRABLE_CONTEXTS[0]) {
 
 // #1427: a workflow run that has not published a conclusion yet. `queued` and
 // `in_progress` are what this planner used to know; the API also reports
-// `pending` (waiting for a runner or a concurrency slot) and `waiting` (waiting on
-// an environment rule), and re-running either is refused with a 409 for the same
-// reason a live run is. `requested` is left out on purpose: it is the queue entry
-// before GitHub creates the run object this planner reads, so treating it as
-// active would wait on a run that may never appear.
-const LIVE_RUN_STATUSES = new Set(['queued', 'in_progress', 'pending', 'waiting'])
+// `pending` (waiting for a runner or a concurrency slot), `waiting` (waiting on an
+// environment rule) and `requested` (accepted, not started), and re-running any of
+// them is refused with a 409 for the same reason a live run is. `requested` is
+// this module's one disagreement with the siblings that dispatch it
+// (`ci-watchdog.mjs` and `ci-ok-run.mjs` already count it as active), and the
+// above-cap branch below reads a `requested` attempt as `wait` anyway, so leaving
+// it out here would make the rejection path the only one that calls such a run
+// finished.
+const LIVE_RUN_STATUSES = new Set(['queued', 'in_progress', 'pending', 'waiting', 'requested'])
 
 function isLiveRun(run) {
   return LIVE_RUN_STATUSES.has(String(run?.status ?? ''))

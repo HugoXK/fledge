@@ -49,10 +49,14 @@ test('#1427: a repaint plan carries its runId and attempt to the TypeScript call
   assert.equal(plan.action === 'repaint' && plan.attempt, 3)
 })
 
-// #1427: `pending` is a runner/concurrency wait and `waiting` an environment
-// rule; both are live, both refuse a re-run with 409, and both used to fall
-// through to "no Review gate run at this SHA can be re-run" (exit 1).
-for (const status of ['pending', 'waiting'] as const) {
+// #1427: every status the API reports for a run that has not concluded is live,
+// and each refuses a re-run with 409: `queued` and `in_progress` were the two the
+// planner always knew, `pending` is a runner/concurrency wait, `waiting` an
+// environment rule and `requested` an accepted run that has not started. Each one
+// used to fall through to "no Review gate run at this SHA can be re-run" (exit 1).
+// `ci-watchdog` and `ci-ok-run` already count `requested` as active, so leaving it
+// out here would be this planner disagreeing with the module that dispatches it.
+for (const status of ['queued', 'in_progress', 'pending', 'waiting', 'requested'] as const) {
   test(`#1427: a rejection waits on a ${status} gate run instead of calling the tip unrepaintable`, async () => {
     const { repairPlan } = await import('../scripts/lib/gate-repair.mjs')
     const plan = repairPlan({
