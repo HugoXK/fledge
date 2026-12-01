@@ -427,7 +427,7 @@ const server = http.createServer(async (request, response) => {
     return json(response, 202, { ok: true, accepted: true }, inboundTrace === null ? {} : { traceparent: childTraceparent(inboundTrace) })
   } catch (error) {
     const detail = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
-    logEvent('job-failed', { jobId: job.jobId, error: detail })
+    logEvent('job-failed', { jobId: job.jobId, error: detail, ...(inboundTrace === null ? {} : { trace: inboundTrace.traceId }) })
     return json(response, 502, { error: 'DSH did not accept the job', detail })
   }
 })

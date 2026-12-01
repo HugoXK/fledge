@@ -173,7 +173,9 @@ bridge:
 
 - writes the trace id on its `job-forwarded` JSON log line
   (`"trace": "<32 hex>"`), so a bridge-side failure can be joined to the dispatch
-  that caused it. The `job-failed` line does not carry it yet;
+  that caused it, and on `job-failed` for the same reason — that line keeps its
+  `jobId` and `error` fields and gains `trace` only when the dispatch carried
+  one;
 - answers `202` with a `traceparent` of its own: the same trace id, a new span
   id, the same flags.
 

@@ -254,3 +254,68 @@ test('the dispatch records the echoed span id under the contract name', async ()
     await collector.close()
   }
 })
+
+// A refused dispatch is where the trace id earns its keep: the job never
+// reaches a session, so the only way to join the failure to the dispatch is the
+// `job-failed` line. The field is additive — the line keeps `jobId` and `error`
+// exactly as before, and a dispatch that carried no header gains no field.
+test('a failed dispatch names the inbound trace on its job-failed line', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-bridge-trace-failed-'))
+  const logPath = join(dir, 'dsh-web.log')
+  writeDshLog(logPath, 'trace-token')
+  const dsh = await startFakeServer((request, response) => {
+    if (request.method === 'GET') {
+      response.writeHead(200, { 'set-cookie': 'dsh=ok; Path=/' }).end('ok')
+      return
+    }
+    void readBody(request).then(() => {
+      response.writeHead(429, { 'content-type': 'application/json' }).end('{"error":{"message":"budget exceeded"}}')
+    })
+  })
+  const bridge = await startBridge({ web: dsh.url, log: logPath })
+  let stdout = ''
+  bridge.child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
+  interface LogLine { event?: string; jobId?: string; error?: string; trace?: string }
+  try {
+    const job = { jobId: 'job_trace_failed', credentialUrl: 'http://127.0.0.1:9999/credential', callbackUrl: 'http://127.0.0.1:9999/callback', kind: 'iterate' }
+    const post = (traceparent?: string): Promise<Response> => fetch(`http://127.0.0.1:${bridge.port}/run`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        // Assembled so the tracked tree carries no literal token shape.
+        authorization: ['Bearer', BRIDGE_TOKEN].join(' '),
+        ...(traceparent === undefined ? {} : { traceparent }),
+      },
+      body: JSON.stringify(job),
+    })
+
+    const traceId = 'f'.repeat(32)
+    const traced = await post(`00-${traceId}-${'a'.repeat(16)}-01`)
+    assert.equal(traced.status, 502, 'a refused send is a failed dispatch')
+    const plain = await post(undefined)
+    assert.equal(plain.status, 502, 'a dispatch without a header fails the same way')
+
+    const deadline = Date.now() + 5_000
+    let failures: LogLine[] = []
+    while (Date.now() < deadline) {
+      failures = stdout.split('\n').filter((line) => line.trim() !== '').flatMap((line) => {
+        try {
+          return [JSON.parse(line) as LogLine]
+        } catch {
+          return []
+        }
+      }).filter((entry) => entry.event === 'job-failed' && entry.jobId === job.jobId)
+      if (failures.length >= 2) break
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+
+    assert.equal(failures.length, 2, `both failures are logged: ${stdout.slice(-500)}`)
+    assert.equal(failures[0]!.trace, traceId, 'the failed dispatch names the trace it was handed')
+    assert.match(failures[0]!.error ?? '', /budget exceeded/, 'the existing detail is still logged')
+    assert.equal(failures[1]!.trace, undefined, 'a dispatch that carried no header adds no trace field')
+    assert.match(failures[1]!.error ?? '', /budget exceeded/, 'the untraced failure keeps its detail too')
+  } finally {
+    bridge.child.kill('SIGKILL')
+    await dsh.close()
+  }
+})
