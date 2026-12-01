@@ -45,7 +45,9 @@ export interface MergeCandidateEntry {
   filesTruncated?: boolean
 }
 
-export type MergeCleanAction = 'enqueue' | 'skip'
+// `disarm` (#1410) is the only action that writes without merging: it clears an
+// `auto_merge` that a hold made unsafe.
+export type MergeCleanAction = 'enqueue' | 'skip' | 'disarm'
 
 export interface MergeCleanDecision {
   action: MergeCleanAction
@@ -67,4 +69,6 @@ export declare function classifyMergeCandidate(entry?: MergeCandidateEntry): Mer
 export declare function planMergeClean(input?: { entries?: MergeCandidateEntry[]; defaultBranch?: string }): {
   decisions: MergeCleanDecision[]
   candidates: MergeCleanDecision[]
+  /** The armed PRs a hold has to disarm, kept apart from what may be merged. */
+  disarms: MergeCleanDecision[]
 }
