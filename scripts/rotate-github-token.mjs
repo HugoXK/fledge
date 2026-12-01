@@ -172,6 +172,15 @@ const entry = secrets.find((item) => item?.name === 'GITHUB_TOKEN')
 if (entry === undefined) fail('GITHUB_TOKEN entry not found')
 
 const previous = String(entry.value ?? '')
+
+// #1359: the 401+200 pair below proves the *old value* is dead, so an old value
+// has to exist. A blank entry reaches probe('') — an unauthenticated request
+// that GitHub answers 401 — which joins the new value's 200 into the one pair
+// this script reads as proof: the backup is deleted and the run reports a dead
+// token that never existed. Refuse it here, before the backup and before either
+// probe, so nothing is written and no proof is claimed.
+if (previous.trim() === '') fail('the GITHUB_TOKEN entry has no value; nothing was proven')
+
 const stamp = new Date().toISOString().replace(/[:.]/g, '-')
 const backup = `${path}.bak-${stamp}`
 copyFileSync(path, backup)
