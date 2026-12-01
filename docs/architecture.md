@@ -1449,12 +1449,19 @@ are one contract and `test/density.test.ts` asserts both. The row density is a
 saved preference: `/density/:mode` writes the `fledge_density` cookie the way
 `/lang/:locale` writes the language one, `<html data-density>` carries it (the
 response hook fills it in from the cookie, so no page builder has to remember),
-and `<html data-density="compact">` trims only the cell box. Below 641px the
-bounded scroller and the density do not apply: the tables are the card stack and
-the 44px touch floor stays.
+and `<html data-density="compact">` trims only the cell box. Since schema 50 the
+choice is also a property of the signed-in person: `users.density` (and
+`users.theme`) hold it, `src/views/density.ts` reads stored, then cookie, then
+the default, and `/density/:mode` persists it for a signed-in request
+(`src/users/appearance.ts`) while a signed-out one still only writes the cookie.
+`NULL` means "no stored choice", which is the cookie, which is what every page
+did before. Below 641px the bounded scroller and the density do not apply: the
+tables are the card stack and the 44px touch floor stays.
 
 The palette is request state for the same reason. `/theme/:mode` writes the
-`fledge_theme` cookie the way `/density/:mode` writes the density one, the
+`fledge_theme` cookie the way `/density/:mode` writes the density one (and
+persists it on `users.theme` for a signed-in person, read before the cookie at
+schema 50), the
 response hook rewrites `<html data-theme>` and the `<head>` metas from it, and a
 page builder therefore renders the inherited `system` default and nothing else.
 The three choices are `system` (inherit the operating system), `light` and `dark`,

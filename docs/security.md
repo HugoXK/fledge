@@ -135,6 +135,12 @@ reports the first gap; that is a recorded deletion, not silent tampering.
 - The `fledge_lang` preference cookie is `HttpOnly`, `SameSite=Lax`, valid for
   one year, and stores only `zh` or `en`; it carries no identity. The UI keeps it
   in step with the platform-wide `hugoxk-lang` localStorage preference.
+- The `fledge_theme` and `fledge_density` cookies are the same shape: a closed
+  set of presentation values, no identity, and never an authorization input. A
+  signed-in request also stores the choice on the `users` row (`theme`,
+  `density`, schema 50) so it follows the person to another device; a signed-out
+  request writes no row. A stored value is presentation state and nothing in the
+  guard, session or quota path reads it.
 - Logout deletes the session row and clears the session and CSRF cookies; the
   language preference remains.
 - Settings lists the signed-in user's live sessions (masked IP, client string,
