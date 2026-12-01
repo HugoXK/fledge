@@ -168,14 +168,13 @@ green T0/T1 tip waited for a person to press squash (#1272).
   head SHA, and which is not already queued. A T2/T3 tip reads `skip:tierT2` /
   `skip:tierT3`: it still needs a PASS.
 - A veto blocks: a `review:changes` label, any `CHANGES_REQUESTED` review, or a
-  `hold`/`state:hold`/`needs-owner` label reads `skip:changes` or `skip:hold`.
-  This is not the operator drain's set: that one reads `state:hold`,
-  `needs-owner` and `security-block`
-  ([design record](design/merge-drain-authority.md#2-two-live-drains-two-tier-sources)),
-  so an armed `security-block` pull request is skipped here with its arm still
-  set — a known parity gap, not a veto this drain enforces. The gate returns
+  `hold`/`state:hold`/`needs-owner`/`security-block` label reads `skip:changes`
+  or `skip:hold`. `security-block` is the Security veto (PLAYBOOK §10.4) and is
+  read here as well as by the operator drain, so a green T0/T1 tip carrying it
+  is never merged by this path — and an armed one is disarmed rather than left
+  for native auto-merge, which does not read labels. The gate returns
   `ok` for a T0/T1 tip before it reads verdicts, so the drain reads both labels
-  and reviews itself; the hold label alone blocks, stricter than the documented
+  and reviews itself; the veto label alone blocks, stricter than the documented
   label-plus-comment pair.
 - A held pull request whose `auto_merge` is still set is **disarmed**, not merely
   skipped (#1410): `DELETE /repos/{owner}/{repo}/pulls/{n}/auto-merge`, logged as

@@ -11,7 +11,9 @@
 // `tierForChanges` the gates read, then checks the three required contexts at
 // the head SHA. Before any of that it disarms a held pull request whose
 // `auto_merge` is still set (#1410), because a hold that only skips leaves the
-// native auto-merge armed and the label decorative. It re-reads the head immediately before deciding, so a push
+// native auto-merge armed and the label decorative. A `security-block` is part
+// of the hold set: a green T0/T1 tip carrying the Security veto is skipped, and
+// disarmed when armed, so the veto is never merged through. It re-reads the head immediately before deciding, so a push
 // that lands while the tier and the checks are read cannot be merged on a stale
 // verdict. A T2/T3 tip is never merged here: it still needs a PASS.
 //
@@ -23,7 +25,7 @@
 // and never touches a pull request without `auto_merge` set.
 
 import { loadRules, tierForChanges } from './lib/risk.mjs'
-import { CHANGES_LABEL, HOLD_LABELS, classifyMergeCandidate } from './lib/merge-clean.mjs'
+import { CHANGES_LABEL, VETO_LABELS, classifyMergeCandidate } from './lib/merge-clean.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const REPO = process.env.GITHUB_REPOSITORY ?? ''
@@ -144,7 +146,7 @@ async function tierOf(number) {
 
 async function decide(pr, defaultBranch) {
   const labels = labelsOf(pr)
-  const hold = HOLD_LABELS.some((label) => labels.includes(label))
+  const hold = VETO_LABELS.some((label) => labels.includes(label))
   const labelledChanges = labels.includes(CHANGES_LABEL)
   const cheap = classifyMergeCandidate({ pr, tier: '', checks: [], hold, changesRequested: labelledChanges, defaultBranch })
   // A pull request a cheap rule already refuses (not open, draft, fork, a

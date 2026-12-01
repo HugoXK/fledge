@@ -17,13 +17,14 @@
 //   - a `review:changes` label, or any `CHANGES_REQUESTED` review, blocks. The
 //     gate returns `ok` for a T0/T1 tip before it reads verdicts, so a green
 //     `review-gate` is not evidence that no change was requested.
-//   - `hold`, `state:hold` and `needs-owner` block. This is the label alone,
-//     stricter than the documented label-plus-comment pair, so a forgotten
-//     comment cannot let a veto through. It is not the operator drain's set:
-//     that one reads `state:hold`, `needs-owner` and `security-block`, so an
-//     armed `security-block` pull request is skipped here with its arm still
-//     set — a known parity gap recorded in
-//     `docs/design/merge-drain-authority.md`, not a veto this drain enforces.
+//   - `VETO_LABELS` (`security-block`, `needs-owner`, `hold`, `state:hold`)
+//     block, and the reason is still `hold` so no reason vocabulary changes.
+//     This is the label alone, stricter than the documented label-plus-comment
+//     pair, so a forgotten comment cannot let a veto through. `security-block`
+//     is the Security veto (PLAYBOOK §10.4) and the only name
+//     `check-verdict.sh` honours: leaving it out let a green T0/T1 tip carrying
+//     the veto read `enqueue` and be merged by this drain. The operator drain
+//     and this one now agree on the veto labels; this drain reads `hold` too.
 //     On an armed PR the hold disarms instead of skipping (#1410): GitHub's
 //     native auto-merge does not read labels, so a skip alone leaves the merge
 //     armed and the hold decorative.
@@ -42,7 +43,7 @@
 // decision is executable in the suite without a token, a repository or a clock.
 
 export const REQUIRED_CHECKS = ['ci-ok', 'review-gate', 'pr-lint']
-export const HOLD_LABELS = ['hold', 'state:hold', 'needs-owner']
+export const VETO_LABELS = ['hold', 'state:hold', 'needs-owner', 'security-block']
 export const CHANGES_LABEL = 'review:changes'
 
 const SHA = /^[0-9a-f]{40}$/
@@ -135,7 +136,7 @@ export function planMergeClean({ entries = [], defaultBranch = '' } = {}) {
   const list = Array.isArray(entries) ? entries : []
   const decisions = list.map((entry) => {
     const labels = Array.isArray(entry?.labels) ? entry.labels.map((label) => String(label)) : []
-    const hold = HOLD_LABELS.some((label) => labels.includes(label)) || entry?.hold === true
+    const hold = VETO_LABELS.some((label) => labels.includes(label)) || entry?.hold === true
     const changesRequested = labels.includes(CHANGES_LABEL) || entry?.changesRequested === true
     return classifyMergeCandidate({
       pr: entry?.pr,

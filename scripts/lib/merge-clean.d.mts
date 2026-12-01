@@ -58,7 +58,7 @@ export interface MergeCleanDecision {
 }
 
 export declare const REQUIRED_CHECKS: readonly string[]
-export declare const HOLD_LABELS: readonly string[]
+export declare const VETO_LABELS: readonly string[]
 export declare const CHANGES_LABEL: string
 /** The newest run a name carries, by `started_at`. */
 export declare function latestRun(

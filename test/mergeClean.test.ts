@@ -90,6 +90,26 @@ test('a state:hold label blocks the merge too', () => {
   assert.equal(decision.reason, 'hold')
 })
 
+test('a security-block label blocks the merge like a hold', () => {
+  const [decision] = planMergeClean({
+    entries: [{ pr: pullRequest(), tier: 'T0', checks: green(), labels: ['security-block'] }],
+    defaultBranch: DEFAULT,
+  }).decisions
+  assert.ok(decision)
+  assert.equal(decision.action, 'skip', 'a veto label must never reach the merge path')
+  assert.equal(decision.reason, 'hold')
+})
+
+test('a needs-owner label blocks the merge like a hold', () => {
+  const [decision] = planMergeClean({
+    entries: [{ pr: pullRequest(), tier: 'T1', checks: green(), labels: ['needs-owner'] }],
+    defaultBranch: DEFAULT,
+  }).decisions
+  assert.ok(decision)
+  assert.equal(decision.action, 'skip')
+  assert.equal(decision.reason, 'hold')
+})
+
 test('a review:changes label blocks the merge', () => {
   const [decision] = planMergeClean({
     entries: [{ pr: pullRequest(), tier: 'T1', checks: green(), labels: ['review:changes'] }],
