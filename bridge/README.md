@@ -166,6 +166,32 @@ The payload also carries `repoRole` (`maintainer` or `developer`) and
 `autoMerge` for reporting. `autoMerge` is true only when the user selected the
 maintainer role and enabled the repository switch; the agent never merges.
 
+## Trace context
+
+`POST /run` may carry the W3C `traceparent` header. When the value parses, the
+bridge:
+
+- writes the trace id on its `job-forwarded` JSON log line
+  (`"trace": "<32 hex>"`), so a bridge-side failure can be joined to the dispatch
+  that caused it, and on `job-failed` for the same reason — that line keeps its
+  `jobId` and `error` fields and gains `trace` only when the dispatch carried
+  one;
+- answers `202` with a `traceparent` of its own: the same trace id, a new span
+  id, the same flags.
+
+`tracestate` is not read: the bridge neither forwards nor answers it, so a
+dispatch that needs anything beyond the trace id gets nothing back. Fledge sends
+the header of its `bridge.dispatch` span, and that span runs in the job's trace
+(`jobTraceId(job.id)`), so a line that carries the trace id joins the job's other
+spans. The span id in the header is the dispatch's own and is the parent of the
+child the bridge answers with.
+
+The header is optional in both directions. A dispatch without it, or with a
+value that is not `00-<32 hex>-<16 hex>-<2 hex>` (an all-zero trace or span id,
+or version `ff`, is refused), is forwarded exactly as before and answers no
+`traceparent`: an unparseable value is dropped silently and nothing about the
+header can refuse a job.
+
 ## Security
 
 - The bridge never sees the user's GitHub token.
