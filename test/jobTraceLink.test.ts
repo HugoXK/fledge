@@ -60,6 +60,16 @@ test('no link is rendered when the job has no trace id', () => {
   assert.doesNotMatch(page, /data-trace-link/, 'a job that was never dispatched names no span')
 })
 
+test('an empty-string trace id renders no link, so a stored "" cannot point at the bare prefix', () => {
+  // The counterexample from the #1454 review: nothing writes `''` today, but the
+  // guard tested only null, so a hand-written migration or a future writer would
+  // have rendered the prefix with no trace behind it.
+  const seeded = seed('')
+  const page = render(seeded, 'https://traces.example/trace/')
+  assert.doesNotMatch(page, /data-trace-link/, 'an empty id names no span, so the page must render nothing')
+  assert.doesNotMatch(page, /href="https:\/\/traces\.example\/trace\/"/, 'never a link to the bare prefix')
+})
+
 test('the rendered link is attribute-escaped, so a prefix cannot break out of the href', () => {
   const seeded = seed(TRACE)
   const page = render(seeded, 'https://traces.example/trace/?a="><script>alert(1)</script>&b=')

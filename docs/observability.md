@@ -343,7 +343,9 @@ rows are not yet, and the gaps are named rather than approximated:
 
 - **Model call.** One `chat <model>` CLIENT span per gateway request, in the
   job's trace (`fledge.job.id` derives the trace id, so two processes that know a
-  job id join one trace without storing anything). It opens before the first
+  job id join one trace; the job row also keeps the copy the dispatch recorded,
+  see "Linking a job to its trace" above, so the page can link without
+  re-deriving it). It opens before the first
   upstream attempt and closes exactly once, where the ledger row is written: after
   the body is read for a non-streaming answer, at the single end of a stream, or
   as `ERROR` when the provider is unreachable or refuses the call. Its

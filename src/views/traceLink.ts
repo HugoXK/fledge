@@ -10,7 +10,7 @@ import { escapeHtml } from './layout.js'
 export function jobTraceLink(t: Translate, config: Config, job: JobRow): string {
   const base = config.otel.traceUiBaseUrl
   const traceId = job.otel_trace_id
-  if (base === '' || traceId === null) return ''
+  if (base === '' || !traceId) return ''
   const href = escapeHtml(`${base}${traceId}`)
   return `\n    <p class="fine" data-trace-link="1">${escapeHtml(t('追踪', 'Trace'))}: <a href="${href}" rel="noreferrer noopener" target="_blank">${escapeHtml(t('在追踪后端打开这个任务', 'Open this job in the trace backend'))}</a> <code>${escapeHtml(traceId)}</code> — ${escapeHtml(t('这是派发 span 的 trace id，不是上面的日志检索令牌；后端地址由实例的 OTEL_TRACE_UI_BASE_URL 决定。', 'this is the dispatch span\'s trace id, not the log search token above; the backend address comes from the instance\'s OTEL_TRACE_UI_BASE_URL.'))}</p>`
 }
