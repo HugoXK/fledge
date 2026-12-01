@@ -660,3 +660,27 @@ test('an added line that starts with "++ " is content, not a header', () => {
   assert.equal(verdict.measured, 3)
   assert.deepEqual(verdict.violations, [{ path: 'src/lib/counter.ts', line: 3 }])
 })
+
+// #1436: the ADR names the skip location and the two residual shapes in prose
+// only. Both drifted: the pointer `coverage-diff.mjs:329-330` was right at the
+// base but `#1434` inserted 43 lines above the skip, so it now lands on
+// `waiverFromBody`; and the `/^(?:new|get|set)\s/` guard had no test, so
+// deleting it kept all 23 tests green while silently widening the exemption.
+test('the ADR skip pointer names the line that exits 0, and the residual shapes stay measured', () => {
+  const record = readFileSync(new URL('../docs/decisions/0029-coverage-measurement-semantics.md', import.meta.url), 'utf8')
+  // The sentence wraps: `measured === 0` ends one line and the pointer opens the
+  // next, so the two are matched together rather than line by line.
+  const pointer = /still exits 0[\s\S]{0,200}?`?scripts\/lib\/coverage-diff\.mjs:(\d+)-(\d+)`?/.exec(record)
+  assert.ok(pointer !== null, 'the record names the skip location')
+  const source = readFileSync(new URL('../scripts/lib/coverage-diff.mjs', import.meta.url), 'utf8').split('\n')
+  const from = Number(pointer[1])
+  const to = Number(pointer[2])
+  assert.match(
+    source.slice(from - 1, to).join('\n'),
+    /measured === 0/,
+    `the pointer coverage-diff.mjs:${from}-${to} no longer names the skip`,
+  )
+  // The guard at `:143` is the only thing holding these out of the exemption.
+  assert.equal(isMeasuredLine('  new (x: string): Foo'), true, 'a construct signature stays measured')
+  assert.equal(isMeasuredLine('  get value(): string'), true, 'an accessor member stays measured')
+})
