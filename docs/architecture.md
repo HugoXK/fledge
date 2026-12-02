@@ -219,7 +219,10 @@ there is no second permission to express and no `canExportReplay` parameter. The
 document is the allowlisted `fledge.replay/v1` contract (#1379); it adds no gate
 of its own. A truncated event window is **one** `{ field: 'events', reason:
 'truncated' }` token for the whole omission, not one entry per missing event;
-other absent or refused fields are named individually in `unknown`.
+other absent or refused fields are named individually in `unknown`. Paths inside
+an event name its id in brackets — `events[<id>].meta`, the shape #1384 emits —
+and the envelope's top-level order is the declared one: `schema`, `job`,
+`unknown`, `events` (#1431).
 
 Page messages are not per-page markup. `notificationStack` in
 `src/views/layout.ts` renders every `notice`/`error` a route hands the layout as

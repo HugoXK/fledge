@@ -79,6 +79,9 @@ test('the replay document is exactly its declared top-level keys, and the job ke
   assert.match(String(response.headers['content-type']), /application\/json/)
   const body = response.json() as { schema: string; job: Record<string, unknown>; unknown: unknown[] }
   assert.deepEqual(Object.keys(body).sort(), [...REPLAY_TOP_LEVEL_KEYS].sort(), 'the envelope is the declared key list, not a second list that can drift')
+  // #1431: the declaration is an order, not a set, and sorting both sides made
+  // this suite blind to the literal returning `events` before `unknown`.
+  assert.deepEqual(Object.keys(body), [...REPLAY_TOP_LEVEL_KEYS], 'the serialized key order is the declared order')
   assert.equal(body.schema, 'fledge.replay/v1')
   const keys = Object.keys(body.job)
   for (const key of keys) assert.ok(ALLOWED.includes(key), `job.${key} is not on the allowlist`)
