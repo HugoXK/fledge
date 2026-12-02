@@ -421,6 +421,10 @@ and a skipped check never read the same. The writer of that field is the drill's
 
 ### Fledge
 
+- **Two entrypoints, one store.** `src/index.ts` is the Fastify HTTP server;
+  `src/worker.ts` is a job runner (`dist/worker.js`, #1389) that claims through
+  the same queue seam (`src/jobs/dispatch.ts`) and drives the same `Jobs` dispatch
+  path, so the second process adds a drainer and no second implementation.
 - **Fastify** HTTP server, server-rendered HTML, no frontend build step.
 - **Bilingual UI** in Chinese and English. The locale is stored in the
   `fledge_lang` cookie, and the header switch shares the `hugoxk-lang`

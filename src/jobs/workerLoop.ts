@@ -1,0 +1,143 @@
+import type { JobRow } from '../db.js'
+import { claimNextQueued } from './dispatch.js'
+import type { LeaseHeartbeats } from './leaseHeartbeat.js'
+import type { WorkerStore } from '../store.js'
+
+/**
+ * #1389: the worker process's loop, separated from the entrypoint so a fake
+ * store can drive it. It claims through the #1387 seam (`claimNextQueued`), so
+ * the cluster-wide cap stays the one `countRunningJobs()` already enforces, and
+ * it renews the lease it holds through `LeaseHeartbeats` — the only renewal
+ * timer in this path.
+ */
+export const FORCED_RELEASE_REASON = 'worker-shutdown-forced-release'
+
+export interface WorkerLoopOptions {
+  store: WorkerStore
+  worker: string
+  leaseMs: number
+  maxActive: number
+  heartbeats: LeaseHeartbeats
+  /** Drives the existing `JobsService` dispatch path for the claimed row. */
+  runJob: (job: JobRow) => Promise<void>
+  /** How long an empty queue waits before the next claim. */
+  idleWaitMs?: number
+}
+
+export type WorkerExit = 0 | 2
+
+export class WorkerLoop {
+  private readonly options: WorkerLoopOptions
+  private stopping = false
+  private inFlight: JobRow | null = null
+  private exit: WorkerExit | null = null
+  private readonly stopSignal: Promise<void>
+  private resolveStop: (() => void) | undefined
+
+  constructor(options: WorkerLoopOptions) {
+    this.options = options
+    this.stopSignal = new Promise<void>((resolve) => {
+      this.resolveStop = resolve
+    })
+  }
+
+  /** Claim and run at most one job. `empty` is the cap, the queue, or a stop. */
+  async tick(): Promise<'claimed' | 'empty'> {
+    if (this.stopping) return 'empty'
+    const job = claimNextQueued(this.options.store, {
+      worker: this.options.worker,
+      leaseMs: this.options.leaseMs,
+      maxActive: this.options.maxActive,
+    })
+    if (job === undefined) return 'empty'
+    this.inFlight = job
+    this.options.heartbeats.start(this.options.store, job.id, this.options.worker, this.options.leaseMs)
+    try {
+      // A shutdown does not wait for the job: `settle()` has already requeued it
+      // and the epoch fence (`src/db.ts:7736`) discards whatever the abandoned
+      // attempt writes afterwards. Waiting here would hang the exit on a job the
+      // signal was sent to abort.
+      await Promise.race([this.options.runJob(job), this.stopSignal])
+    } finally {
+      this.options.heartbeats.clear(job.id)
+      this.inFlight = null
+    }
+    return 'claimed'
+  }
+
+  /**
+   * Stop claiming and settle the lease this worker holds. The first call wins
+   * and a second signal changes nothing: `settle()` is the idempotency guard, so
+   * one shutdown writes one release.
+   */
+  stop(): void {
+    this.stopping = true
+    this.settle()
+    this.resolveStop?.()
+  }
+
+  async run(): Promise<WorkerExit> {
+    const idleWaitMs = this.options.idleWaitMs ?? 1_000
+    try {
+      while (!this.stopping) {
+        const outcome = await this.tick()
+        if (outcome === 'empty' && !this.stopping) await Promise.race([sleep(idleWaitMs), this.stopSignal])
+      }
+    } finally {
+      this.settle()
+    }
+    return this.exit ?? 0
+  }
+
+  /**
+   * A finished job leaves nothing to release (`0`). A job still in flight is
+   * released and put back on the queue with `worker-shutdown-forced-release`
+   * recorded on both the event trail and the audit, and the process exits `2`.
+   */
+  private settle(): void {
+    if (this.exit !== null) return
+    const job = this.inFlight
+    if (job === null) {
+      this.exit = 0
+      return
+    }
+    // A signal can arrive between the runner's last write and the loop noticing
+    // the job ended. Requeueing that row would run a finished job a second time,
+    // so the store's own status decides, not the loop's memory of it.
+    const current = this.options.store.getJob(job.id)
+    if (current !== undefined && current.status !== 'queued' && current.status !== 'running') {
+      this.options.heartbeats.clear(job.id)
+      this.inFlight = null
+      this.exit = 0
+      return
+    }
+    this.options.heartbeats.clear(job.id)
+    this.options.store.releaseJobLease(job.id)
+    this.options.store.updateJob(job.id, {
+      status: 'queued',
+      lease_owner: null,
+      lease_until: null,
+      finished_at: null,
+    })
+    this.options.store.recordJobEvent({
+      jobId: job.id,
+      repoId: job.repo_id,
+      userId: job.user_id,
+      kind: 'job.lease_released',
+      step: FORCED_RELEASE_REASON,
+      meta: FORCED_RELEASE_REASON,
+    })
+    this.options.store.audit(job.user_id, 'job.lease_forced_release', `${job.id}: ${FORCED_RELEASE_REASON}`)
+    this.inFlight = null
+    this.exit = 2
+  }
+}
+
+// The idle wait is not unref'd: with no other handle pending, an unref'd timer
+// lets the event loop empty under the entrypoint's top-level `await`, and Node
+// then ends the process with exit code 13 instead of leaving the worker alive.
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}

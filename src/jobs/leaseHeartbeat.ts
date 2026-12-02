@@ -1,7 +1,7 @@
 // #1230: one renewal timer per live job. The machinery lives here rather than
 // inside `Jobs` so `src/jobs/service.ts` stays under its size entry; the refusal
 // counter belongs to the timer, not to the caller.
-import type { Store } from '../db.js'
+import type { LeaseHeartbeatStore } from '../store.js'
 import { incCounter } from '../lib/metrics.js'
 
 export class LeaseHeartbeats {
@@ -15,7 +15,7 @@ export class LeaseHeartbeats {
     }
   }
 
-  start(store: Store, jobId: string, owner: string, leaseMs: number): void {
+  start(store: LeaseHeartbeatStore, jobId: string, owner: string, leaseMs: number): void {
     this.clear(jobId)
     const timer = setInterval(() => {
       if (store.renewJobLease(jobId, owner, leaseMs)) return
