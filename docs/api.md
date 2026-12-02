@@ -692,9 +692,11 @@ and `at` an ISO time (unreadable or future values are read as now). Each entry
 becomes one `execute_tool <name>` span in the job's trace, a child of the stage
 it belongs to, carrying exactly the five attributes
 [observability.md](observability.md#genai-span-and-attribute-contract) lists for
-a tool call; the call's arguments and result are not part of the record. A
-repeated `callId` inside one payload is one call, because a bridge retries a
-call, not a delivery. A malformed entry answers `400 bad_tool_event: <field>`
+a tool call; the call's arguments and result are not part of the record. One
+`callId` is one call for the life of the job: a repeated id inside one payload
+is one call, and the same id in a later delivery adds no second span and the
+callback answers `{ "ok": true, "duplicate": true }`, because a bridge retries a
+delivery, not a call. A malformed entry answers `400 bad_tool_event: <field>`
 and records nothing; `toolEvents` on a job with no stage on record — a restart
 between dispatch and the callback — answers `409 no_active_stage` and writes a
 `job.tool_event` job event naming `refused:no_active_stage`, so the gap is

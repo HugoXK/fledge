@@ -22,6 +22,10 @@ export class JobSpans {
   // as soon as the bridge accepts), so the last stage opened stays recorded
   // until the root closes instead of being dropped when its work ends.
   private readonly stages = new Map<string, ActiveStage>()
+  // #1430 AC 6: the call ids this job has already recorded. A bridge retries a
+  // delivery, so a repeat that arrives in a later request is the same call and
+  // must not add a second span. Scoped to the job, cleared with the root.
+  private readonly seenCalls = new Map<string, Set<string>>()
 
   constructor(private readonly store: Store) {}
 
@@ -75,9 +79,13 @@ export class JobSpans {
    * it belongs to. A call that arrives with no stage on record is refused rather
    * than attached to a span that does not exist; the caller reports it.
    */
-  toolEvent(job: JobRow, event: ToolEvent): boolean {
+  toolEvent(job: JobRow, event: ToolEvent): 'ok' | 'duplicate' | 'no_stage' {
     const stage = this.stages.get(job.id)
-    if (stage === undefined) return false
+    if (stage === undefined) return 'no_stage'
+    const seen = this.seenCalls.get(job.id) ?? new Set<string>()
+    if (seen.has(event.callId)) return 'duplicate'
+    seen.add(event.callId)
+    this.seenCalls.set(job.id, seen)
     // The bridge's own `at` is the start time when it can be read and is not in
     // the future: a call that happened before the callback arrived belongs at
     // the time it happened, and a clock skew falls back to now.
@@ -90,7 +98,7 @@ export class JobSpans {
       startedAt: Number.isFinite(reported) && reported <= now ? reported : now,
     })
     endSpan(span, event.outcome === 'ok' ? 'OK' : 'ERROR')
-    return true
+    return 'ok'
   }
 
   /**
@@ -122,6 +130,7 @@ export class JobSpans {
     }
     this.open.delete(job.id)
     this.stages.delete(job.id)
+    this.seenCalls.delete(job.id)
     const spanStatus = status === 'succeeded' ? 'OK' : 'ERROR'
     const finalize = startSpan('job.stage', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id, 'fledge.stage': 'finalize' }, { traceId: root.traceId, parent: root })
     endSpan(finalize, spanStatus, undefined, { 'fledge.stage.outcome': status })

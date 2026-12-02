@@ -6,8 +6,11 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
+import { MockRunner } from '../src/jobs/mock.js'
+import { sha256Hex } from '../src/lib/secrets.js'
 import type { Runner, RunnerContext, RunnerResult } from '../src/jobs/runner.js'
 import { parseToolEvents, toolSpanAttributes, toolSpanName, type ToolEvent } from '../src/jobs/toolEvents.js'
 import { configureOtel, flushOtel } from '../src/lib/otel.js'
@@ -153,6 +156,62 @@ test('a callback sent inside the dispatch stage records one span per call and no
     assert.equal(toolSpans.find((span) => span.name === 'execute_tool read_file')!.status.code, 1)
     assert.ok(!JSON.stringify(harness.spans).includes('CANARY-4f9a'), 'the call body never reaches a span')
   })
+})
+
+test('AC 6: a repeated callId in a later delivery adds no span and answers duplicate', async () => {
+  let jobId = ''
+  let secret = ''
+  await withHarness('tool-idempotent', async (context, harness) => {
+    jobId = context.job.id
+    secret = context.callback.secret
+    const first = await harness.jobs.handleCallback(jobId, secret, { status: 'running', toolEvents: [event({ callId: 'call-retry' })] })
+    assert.deepEqual(first, { ok: true }, 'the first delivery records the call')
+    // A bridge retry is a second delivery of the same call, not a second call:
+    // the per-job record survives the request, so the span is not doubled.
+    const second = await harness.jobs.handleCallback(jobId, secret, { status: 'running', toolEvents: [event({ callId: 'call-retry' })] })
+    assert.deepEqual(second, { ok: true, duplicate: true }, 'the repeat answers duplicate')
+    return { status: 'succeeded', summary: 'ok' }
+  }, async (harness) => {
+    const result = await harness.jobs.enqueue(harness.store.getRepo(harness.repoId)!, 'manual')
+    assert.equal(result.ok, true, JSON.stringify(result))
+    await flushOtel()
+    const toolSpans = harness.spans.filter((span) => span.name === 'execute_tool read_file')
+    assert.equal(toolSpans.length, 1, 'two deliveries of one callId produce one span')
+    assert.equal(attrs(toolSpans[0]!)['gen_ai.tool.call.id'], 'call-retry')
+  })
+})
+
+test('AC 3: the callback route answers 404 for an unknown job and 409 for a finished one', async () => {
+  const store = new Store(':memory:')
+  const built = await buildApp({ config: testConfig(), store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const unknown = await built.app.inject({
+      method: 'POST',
+      url: '/api/jobs/job_missing/callback',
+      headers: { authorization: 'Bearer any-secret', 'content-type': 'application/json' },
+      payload: JSON.stringify({ status: 'running', toolEvents: [event()] }),
+    })
+    assert.equal(unknown.statusCode, 404)
+    assert.deepEqual(JSON.parse(unknown.body), { error: 'job not found' })
+
+    const user = makeUser(store, { login: 'tool-route', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_tool_route', userId: user.id, owner: 'o', name: 'tool-route', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const secret = 'tool-route-secret'
+    store.createJob({ id: 'job_tool_finished', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: sha256Hex(secret), platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_tool_finished', { status: 'succeeded', finished_at: new Date().toISOString() })
+
+    const finished = await built.app.inject({
+      method: 'POST',
+      url: '/api/jobs/job_tool_finished/callback',
+      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      payload: JSON.stringify({ status: 'running', toolEvents: [event()] }),
+    })
+    assert.equal(finished.statusCode, 409)
+    assert.deepEqual(JSON.parse(finished.body), { error: 'job already finished' })
+    assert.equal(store.getJob('job_tool_finished')?.status, 'succeeded', 'the refusal changes nothing')
+  } finally {
+    await built.close()
+  }
 })
 
 test('a tool callback after a restart is refused as no_active_stage and recorded as a job event', async () => {

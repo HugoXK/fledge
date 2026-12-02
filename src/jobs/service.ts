@@ -4222,18 +4222,17 @@ export class Jobs {
     // and drops the stage record.
     const toolEvents = parseToolEvents(payload.toolEvents)
     if (!toolEvents.ok) return { ok: false, status: 400, error: `bad_tool_event: ${toolEvents.error}` }
+    let duplicateCalls = 0
     if (toolEvents.events.length > 0) {
       if (this.jobSpans.currentStage(jobId) === undefined) {
         this.store.recordJobEvent({ jobId, repoId: job.repo_id, userId: job.user_id, kind: 'job.tool_event', step: job.kind, meta: 'refused:no_active_stage' })
         return { ok: false, status: 409, error: 'no_active_stage' }
       }
-      // One span per call id inside one payload: the bridge retries a call, not
-      // a delivery, so a repeated id in the same body is the same call.
-      const seen = new Set<string>()
+      // One span per call id per job: a bridge retries a delivery, so the same
+      // id arriving in a later request is the same call. The repeat is answered
+      // as a duplicate below instead of doubling the trace.
       for (const event of toolEvents.events) {
-        if (seen.has(event.callId)) continue
-        seen.add(event.callId)
-        this.jobSpans.toolEvent(job, event)
+        if (this.jobSpans.toolEvent(job, event) === 'duplicate') duplicateCalls += 1
       }
     }
     // #1124: the verdict belongs to the callback that was accepted, so it is
@@ -4322,7 +4321,9 @@ export class Jobs {
       // #357: a checkpoint is the earliest place a recorded cost exists without
       // a second model call, so it is where a pause/cancel budget acts.
       await this.enforceJobBudget(job, repoRow)
-      return { ok: true }
+      // A delivery whose every tool call was already recorded is a replay: it
+      // adds no span, and the bridge learns that from the answer.
+      return toolEvents.events.length > 0 && duplicateCalls === toolEvents.events.length ? { ok: true, duplicate: true } : { ok: true }
     }
     if (status === 'succeeded') {
       const stageMode = parseStageMode(repoRow?.stage_mode) ?? 'off'

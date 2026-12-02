@@ -178,8 +178,11 @@ call: Fledge records each as one `execute_tool <name>` span in the job's trace,
 a child of the stage it belongs to, with exactly the five attributes
 [docs/observability.md](../docs/observability.md#genai-span-and-attribute-contract)
 lists for a tool call. The call's arguments and result are never part of the
-record, so the bridge must not send them. A repeated `callId` inside one body is
-one call. An entry that breaks the shape answers `400 bad_tool_event: <field>`;
+record, so the bridge must not send them. One `callId` is one call for the life
+of the job: a repeated id inside one body is one call, and the same id in a
+later delivery adds no second span and answers
+`{ "ok": true, "duplicate": true }`, so a retried delivery does not double the
+trace. An entry that breaks the shape answers `400 bad_tool_event: <field>`;
 a body that carries `toolEvents` when the job has no stage on record (a restart
 between dispatch and the callback) answers `409 no_active_stage` and is recorded
 as a `job.tool_event` job event.
