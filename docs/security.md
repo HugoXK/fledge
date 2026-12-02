@@ -136,14 +136,21 @@ left; `--json` prints the same result plus `headId`, `headHash` and
 database flagged this way means restoring the last good copy, never deleting the
 two settings: the marker is what makes the deletion visible. The one deletion
 the platform performs itself, an account purge, moves the head onto the surviving
-tail in the same transaction that deletes the account's rows, so the purge keeps
-working and the read-only verifier reports the gap the purge left.
+tail in the same transaction that deletes the account's rows, so a purge that
+removes only the newest rows leaves a copy that verifies clean and exits 0. The
+purge is recorded by the `trial.purged` row's `rows.audit_log` count, not by a
+gap: a purge that leaves a hole between surviving rows is still reported as the
+first gap, as below.
 
 This is a hash chain, not a signature: an administrator who can rewrite the
 database can also recompute every following hash and rebuild a consistent chain.
 The guarantee is against an edit, delete or reorder that leaves the rest of the
 chain in place. A retention purge deletes rows by design, so a later verification
-reports the first gap; that is a recorded deletion, not silent tampering.
+reports the first gap; that is a recorded deletion, not silent tampering. The
+anchor is a pair of settings in the same database, so an administrator who can
+also delete or rewrite both of them verifies clean and the startup migration then
+re-anchors the truncated tail; defeating that needs an out-of-band signature,
+which this change does not add.
 
 ### Sessions
 
