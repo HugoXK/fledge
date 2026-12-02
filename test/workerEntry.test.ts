@@ -28,6 +28,10 @@ function childEnv(values: Record<string, string>): NodeJS.ProcessEnv {
     ...process.env,
     NODE_ENV: 'test',
     TMPDIR: join(tmpdir(), 'fledge-worker-entry-tmp'),
+    // A deployment variable that reached this shell must not decide the fixture.
+    DATABASE_URL: undefined,
+    TOKEN_ENCRYPTION_KEYS_FILE: undefined,
+    QUEUE_DISPATCH: undefined,
     ...values,
   }
   // A deployment variable that reached this shell must not decide the fixture.
@@ -77,7 +81,7 @@ test('#1389 a store that cannot be opened exits 1 with a named error and never a
   // A directory where the database file should be: the open itself must fail.
   const asDirectory = join(dir, 'fledge.db')
   mkdirSync(asDirectory)
-  const result = await run(childEnv({ DB_PATH: asDirectory, DATA_DIR: dir }))
+  const result = await run(childEnv({ DB_PATH: asDirectory, DATA_DIR: dir, QUEUE_DISPATCH: 'true' }))
   assert.equal(result.code, 1, `expected exit 1, got ${result.code}: ${result.stderr}`)
   assert.match(result.stderr, /"msg":"worker cannot start"/)
 })
@@ -88,16 +92,27 @@ test('#1389 a database path that cannot be created exits 1', async () => {
   const dir = tempDir()
   const blocker = join(dir, 'not-a-directory')
   writeFileSync(blocker, 'x\n')
-  const result = await run(childEnv({ DB_PATH: join(blocker, 'fledge.db'), DATA_DIR: dir }))
+  const result = await run(childEnv({ DB_PATH: join(blocker, 'fledge.db'), DATA_DIR: dir, QUEUE_DISPATCH: 'true' }))
   assert.equal(result.code, 1, `expected exit 1, got ${result.code}: ${result.stderr}`)
   assert.match(result.stderr, /"msg":"worker cannot start"/)
 })
 
 test('#1389 a configuration that cannot load exits 1 before any claim', async () => {
   const dir = tempDir()
-  const result = await run(childEnv({ DB_PATH: join(dir, 'fledge.db'), DATA_DIR: dir, NODE_ENV: 'not-an-environment' }))
+  const result = await run(childEnv({ DB_PATH: join(dir, 'fledge.db'), DATA_DIR: dir, NODE_ENV: 'not-an-environment', QUEUE_DISPATCH: 'true' }))
   assert.equal(result.code, 1, `expected exit 1, got ${result.code}: ${result.stderr}`)
   assert.match(result.stderr, /"msg":"worker cannot start"/)
+})
+
+test('#1389 a worker without QUEUE_DISPATCH refuses to start instead of racing the inline dispatcher', async () => {
+  const dir = tempDir()
+  // The store path is valid here, so the only thing that can stop the process is
+  // the dispatch precondition: inline dispatch in the HTTP process would let both
+  // processes claim one row.
+  const result = await run(childEnv({ DB_PATH: join(dir, 'fledge.db'), DATA_DIR: dir }))
+  assert.equal(result.code, 1, `expected exit 1, got ${result.code}: ${result.stderr}`)
+  assert.match(result.stderr, /"msg":"worker cannot start"/)
+  assert.match(result.stderr, /QUEUE_DISPATCH is not true/)
 })
 
 test('#1389 an idle worker stops on SIGTERM, exits 0 and holds no lease', async () => {
@@ -105,7 +120,7 @@ test('#1389 an idle worker stops on SIGTERM, exits 0 and holds no lease', async 
   const dbPath = join(dir, 'fledge.db')
   const child = spawn(process.execPath, ['--import', 'tsx', ENTRY], {
     cwd: ROOT,
-    env: childEnv({ DB_PATH: dbPath, DATA_DIR: dir }),
+    env: childEnv({ DB_PATH: dbPath, DATA_DIR: dir, QUEUE_DISPATCH: 'true' }),
   })
   let stderr = ''
   child.stderr.on('data', (chunk: Buffer) => {

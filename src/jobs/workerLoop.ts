@@ -105,20 +105,47 @@ export class WorkerLoop {
     // the job ended. Requeueing that row would run a finished job a second time,
     // so the store's own status decides, not the loop's memory of it.
     const current = this.options.store.getJob(job.id)
-    if (current !== undefined && current.status !== 'queued' && current.status !== 'running') {
+    if (current === undefined) {
+      this.inFlight = null
+      this.exit = 0
+      return
+    }
+    if (current.status !== 'queued' && current.status !== 'running') {
       this.options.heartbeats.clear(job.id)
       this.inFlight = null
       this.exit = 0
       return
     }
     this.options.heartbeats.clear(job.id)
-    this.options.store.releaseJobLease(job.id)
-    this.options.store.updateJob(job.id, {
-      status: 'queued',
-      lease_owner: null,
-      lease_until: null,
-      finished_at: null,
-    })
+    // #1389 review: the release is guarded, not `releaseJobLease` followed by an
+    // unconditional `updateJob`. That pair cleared a lease this process no longer
+    // held (a lapsed lease another worker re-claimed) and left the attempt row
+    // `running` beside a queued job.
+    //
+    // The ownership test is the renewal: it moves `lease_until` only while
+    // `lease_owner` is still ours, and an extended lease cannot be claimed or
+    // reaped, so the transition below is the only writer for this row until it
+    // commits.
+    if (!this.options.store.renewJobLease(job.id, this.options.worker, this.options.leaseMs)) {
+      this.inFlight = null
+      this.exit = 0
+      return
+    }
+    // Holding the lease, this epoch is the attempt this process started, and
+    // `claimJobTerminal` requeues the row and finalises that attempt in one
+    // transaction (#247) — the reason the abandoned attempt cannot outlive it.
+    const released = this.options.store.claimJobTerminal(
+      job.id,
+      'queued',
+      null,
+      { lease_owner: null, lease_until: null, finished_at: null },
+      { epoch: current.lease_epoch, outcome: 'failed', error: 'worker-shutdown' },
+    )
+    if (!released) {
+      this.inFlight = null
+      this.exit = 0
+      return
+    }
     this.options.store.recordJobEvent({
       jobId: job.id,
       repoId: job.repo_id,

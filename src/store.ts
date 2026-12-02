@@ -69,20 +69,26 @@ export interface LeaseHeartbeatStore {
 }
 
 /**
- * #1389: what a worker process needs — to claim, to renew, to release and requeue
- * the lease it holds at shutdown, and to leave the forced-release reason on the
- * job's own trail. Narrow on purpose: a fake with these methods drives the loop.
+ * #1389: what a worker process needs — to claim, to renew, to settle the lease it
+ * holds at shutdown, and to leave the forced-release reason on the job's own
+ * trail. Narrow on purpose: a fake with these methods drives the loop.
  */
 export interface WorkerStore extends LeaseHeartbeatStore {
   countRunningJobs(): number
   claimQueuedJob(owner: string, leaseMs: number): JobRow | undefined
-  releaseJobLease(id: string): void
-  updateJob(id: string, patch: {
-    status?: JobRow['status']
-    lease_owner?: string | null
-    lease_until?: string | null
-    finished_at?: string | null
-  }): void
+  /**
+   * #247's guarded transition: the row leaves its dispatch and the attempt it
+   * started is finalised in the same transaction, both fenced on the lease
+   * epoch. A worker whose lease was taken over loses the transition and writes
+   * nothing, so the shutdown release cannot clear somebody else's claim.
+   */
+  claimJobTerminal(
+    jobId: string,
+    status: string,
+    fingerprint: string | null,
+    patch: Record<string, unknown>,
+    attempt?: { epoch: number; outcome: 'succeeded' | 'failed' | 'reaped'; error?: string | null },
+  ): boolean
   recordJobEvent(input: {
     jobId: string
     repoId?: string | null

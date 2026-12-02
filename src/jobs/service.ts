@@ -1593,10 +1593,10 @@ export class Jobs {
       // heartbeat as soon as the agent is up, and a queued row may not accept one.
       // #247: the attempt row commits with that transition, so a crash from here
       // on has a dispatch record the stale sweep can close as `reaped`.
-      const attempt = this.store.startJobAttempt(job.id, 'inline', 5 * 60_000)
+      const attempt = this.store.startJobAttempt(job.id, 'inline', JOB_LEASE_MS)
       if (attempt === undefined) return { ok: false, job: this.store.getJob(job.id), error: '任务已被派发或结束' }
       attemptEpoch = attempt.epoch
-      this.leaseHeartbeats.start(this.store, job.id, 'inline', 5 * 60_000)
+      this.leaseHeartbeats.start(this.store, job.id, 'inline', JOB_LEASE_MS)
       observeHistogram('fledge_job_queue_seconds', Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000), { kind }, 'Time from enqueue to dispatch')
       this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: user.id, kind: 'job.running', step: kind })
       if (kind === 'review') this.store.updateRepo(repo.id, { last_review_status: 'running' })

@@ -41,6 +41,12 @@ try {
   // #1388: the store is SQLite in this build. A deployment pointed at PostgreSQL
   // must refuse here instead of claiming jobs in a database nothing else reads.
   if (config.databaseUrl !== null) throw new Error('this build has no PostgreSQL job store, so the worker cannot claim from it')
+  // #1389 review: without `QUEUE_DISPATCH=true` the HTTP process runs each job
+  // inline and commits the row as `queued` first, so a worker polling the same
+  // SQLite file would claim that row in the window and both processes would
+  // drive one job. The doc already calls the flag a precondition; refuse here
+  // instead of idling, so a misconfigured deployment fails loudly at boot.
+  if (!config.runner.queueDispatch) throw new Error('QUEUE_DISPATCH is not true: jobs run inline in the HTTP process, so a worker would race it')
   const store = openStore(config.dbPath, { slowQueryMs: config.metrics.slowQueryMs })
   const runner = createRunner(config)
   const mailer = createMailer(config)
