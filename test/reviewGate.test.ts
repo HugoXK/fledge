@@ -195,7 +195,10 @@ async function withFakeGitHub(state: FakeState, body: (env: Record<string, strin
   const eventPath = join(dir, 'event.json')
   writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 7 } }))
   try {
-    await body({ GITHUB_TOKEN: 'test-token', GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: server.url, GITHUB_EVENT_PATH: eventPath, GITHUB_RUN_ID: '900' }, state)
+    // #1489: a `blocked` plan re-reads the snapshot before it reports, and the
+    // suite must not spend the 20 s production wait on a fake that cannot move.
+    // The bound itself is pinned by `test/gateRepairSnapshotPlan.test.ts`.
+    await body({ GITHUB_TOKEN: 'test-token', GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: server.url, GITHUB_EVENT_PATH: eventPath, GITHUB_RUN_ID: '900', GATE_REPAIR_REREAD_MS: '0' }, state)
   } finally {
     rmSync(dir, { recursive: true, force: true })
     await server.close()
@@ -1217,16 +1220,20 @@ test('#179: a run on attempt 2 is repaired once, and the cap then reports it ins
     assert.deepEqual(state.posts, ['32'], 'the attempt-2 failure is the run that owns the red suite, so it is reachable')
 
     // The re-run landed as attempt 3 and failed again: the planner must stop.
+    // #1489 Rev 2: stopping is a warning, not a red. The repair job's own context
+    // is not in `REPAIRABLE_CONTEXTS`, so a red there was the last thing the merge
+    // report refused on a tip this job had correctly given up on; the red that
+    // blocks the tip stays on the context that owns it.
     state.posts = []
     state.runs = [{ ...redRun(32, 3) }]
     const second = await runScript(repairScript, ['--pr', '7'], env)
-    assert.equal(second.code, 1)
-    assert.match(second.stderr, new RegExp(SHA))
+    assert.equal(second.code, 0, second.stderr)
+    assert.match(second.stdout, new RegExp(`^::warning::gate-repair: ${SHA} cannot be repainted — `, 'm'))
     assert.deepEqual(state.posts, [], 'a run at the attempt cap is reported, never re-run again')
   })
 })
 
-test('a SHA whose runs are all at the attempt cap fails loudly instead of looping', async () => {
+test('a SHA whose runs are all at the attempt cap is reported instead of looping', async () => {
   const state = initialState()
   state.reviews = [{ body: PASS_BODY, state: 'APPROVED', submitted_at: '2026-11-09T07:00:00Z', user: { login: 'HugoXK-bot' }, author_association: 'COLLABORATOR' }]
   state.checkRuns = [{ name: 'review-gate', status: 'completed', conclusion: 'failure' }]
@@ -1234,9 +1241,9 @@ test('a SHA whose runs are all at the attempt cap fails loudly instead of loopin
   state.jobs = { 31: failedGateJob }
   await withFakeGitHub(state, async (env) => {
     const result = await runScript(repairScript, ['--pr', '7'], env)
-    assert.equal(result.code, 1)
-    assert.match(result.stderr, new RegExp(SHA))
-    assert.deepEqual(state.posts, [])
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, new RegExp(`^::warning::gate-repair: ${SHA} cannot be repainted — `, 'm'))
+    assert.deepEqual(state.posts, [], 'a run at the attempt cap is never re-run')
   })
 })
 

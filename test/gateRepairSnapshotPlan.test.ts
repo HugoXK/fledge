@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { repairPlan } from '../scripts/lib/gate-repair.mjs'
+import { repairPlan, rereadWaitMs } from '../scripts/lib/gate-repair.mjs'
 import type { GateCheckRun, GateJob, GateWorkflowRun } from '../scripts/lib/gate-repair.mjs'
 
 // #1489 AC4: the shape that decided `#1485` is a planning question before it is a
@@ -111,3 +111,19 @@ test('#1489: a newer pr-lint run still executing at the SHA is wait', () => {
 // The head SHA is not read by the planner; keeping the constant named documents
 // which tip the fixture describes without inventing a second one.
 assert.equal(SHA.length, 40)
+
+// #1489 AC1's bound, pinned where it can be read without a wall clock: the wait
+// is one bounded read, not a poller. The default is deliberately below the 24–39 s
+// window `#1485` measured (the `blocked` PASS exits 0 for that class, AC3), but it
+// must never be unbounded, never be negative and never be a silent zero.
+test('#1489: rereadWaitMs defaults to 20 s and clamps into [0, 60000]', () => {
+  assert.equal(rereadWaitMs(undefined), 20_000, 'no env var means the shipped default')
+  assert.equal(rereadWaitMs(''), 20_000, 'an empty value is not a zero wait')
+  assert.equal(rereadWaitMs('not-a-number'), 20_000, 'a typo cannot disable the re-read')
+  assert.equal(rereadWaitMs('Infinity'), 20_000, 'a non-finite value falls back to the default')
+  assert.equal(rereadWaitMs('0'), 0, 'the floor lets a test drive the second read immediately')
+  assert.equal(rereadWaitMs('-5'), 0, 'a negative value cannot sleep backwards or crash')
+  assert.equal(rereadWaitMs('1.9'), 1, 'a fraction is truncated, never rounded up past the cap')
+  assert.equal(rereadWaitMs('999999'), 60_000, 'the cap keeps this a re-read rather than a poller')
+  assert.equal(rereadWaitMs(String(60_000)), 60_000, 'the cap itself is allowed')
+})

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,12 +15,18 @@ import { json, startFakeServer } from './helpers.js'
 // with nothing left to re-trigger it, so the tip kept a red repair context under
 // three green required ones until someone re-ran the job by hand.
 //
+// Two things changed for Rev 2. The snapshot is read once more before a `blocked`
+// answer is reported, so a world that moved answers for itself. And a `blocked`
+// PASS no longer paints a red of its own: the blocking context keeps its own red,
+// `check-verdict.sh` still refuses on that, and the repair job records the refusal
+// as one `::warning::` line with a `blocked` summary and exit 0. A `blocked`
+// rejection keeps exit 1 — there the red is the only place the refusal is visible.
+//
 // These cases run the real command at a fake GitHub that serves two snapshots:
-// the one the job reads first, and the one a bounded re-read sees. On the base tip
-// the first case exits 1 on its first read and never asks again, which is the
-// defect. The wait between the two reads is `GATE_REPAIR_REREAD_MS=0` here so the
-// suite does not spend the production timeout; the bound itself is pinned by the
-// planner-free default in the script (`<= 60000`).
+// the one the job reads first, and the one the bounded re-read sees. The wait
+// between the two reads is `GATE_REPAIR_REREAD_MS=0` here so the suite does not
+// spend the production timeout; the bound itself is pinned by the clamp in the
+// script (`<= 60000`) and by `test/gateRepairSnapshotPlan.test.ts`.
 
 const execFileAsync = promisify(execFile)
 const repairScript = fileURLToPath(new URL('../scripts/gate-repair.mjs', import.meta.url))
@@ -29,6 +35,7 @@ const SHA = '0123456789abcdef0123456789abcdef01234567'
 const REVIEWER = 'HugoXK-bot'
 const POLICY = JSON.stringify({ writers: ['HugoXK', REVIEWER], requiredPass: REVIEWER })
 const PASS = `Verdict: PASS at ${SHA}\nWritten-by: ${REVIEWER}\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker image\n`
+const REJECTION = `Verdict: REQUEST_CHANGES at ${SHA}\nWritten-by: ${REVIEWER}\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker image\n`
 // The verdict the repair job has to serve, submitted before the lint settled.
 const VERDICT_AT = '2026-12-02T16:22:30Z'
 
@@ -49,10 +56,11 @@ interface Outcome {
   code: number
   stdout: string
   stderr: string
+  summary: string
   posts: Recorded[]
   // How many rounds the job read the head with. One round means the first read
   // decided; two means the bounded re-read happened. The counter advances on the
-  // first context of a round, so the base tip answers 1 here and the fix answers 2.
+  // first context of a round, so a tip that never re-reads answers 1 here.
   rounds: number
 }
 
@@ -75,7 +83,9 @@ const GATE_GREEN: Json = {
   completed_at: '2026-12-02T16:22:45Z',
   check_suite: { id: 10 },
 }
-// The same run, re-attempted: `pr-lint` attempt 2 of run 46921057719.
+// The same run, re-attempted: `pr-lint` attempt 2 of run 46921057719. It is
+// `in_progress` in the first snapshot, so no completed run is behind the red and
+// the plan answers `blocked`.
 const LINT_RUN = {
   id: 46921057719,
   name: 'pr-lint',
@@ -123,11 +133,14 @@ const NEWER_RUNNING: Snapshot = {
   ],
   jobs: { 46921057719: [], 46929999999: [] },
 }
+// No `Review gate` run at all: a rejection has nothing to re-run, so the plan is
+// `blocked` on the rejection branch, which must keep exit 1.
+const NO_GATE_RUN: Snapshot = { checkRuns: [GATE_GREEN, LINT_RED], runs: [], jobs: {} }
 
-async function runRepair(second: Snapshot): Promise<Outcome> {
+async function runRepair(first: Snapshot, second: Snapshot, verdict = PASS): Promise<Outcome> {
   const posts: Recorded[] = []
   let reads = 0
-  const snapshotAt = (): Snapshot => (reads <= 1 ? FIRST : second)
+  const snapshotAt = (): Snapshot => (reads <= 1 ? first : second)
   const server = await startFakeServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     const path = url.pathname
@@ -164,7 +177,7 @@ async function runRepair(second: Snapshot): Promise<Outcome> {
       return
     }
     if (path === '/repos/o/r/pulls/7/reviews') {
-      json(response, 200, [{ id: 1, user: { login: REVIEWER }, body: PASS, submitted_at: VERDICT_AT, author_association: 'MEMBER' }])
+      json(response, 200, [{ id: 1, user: { login: REVIEWER }, body: verdict, submitted_at: VERDICT_AT, author_association: 'MEMBER' }])
       return
     }
     if (path === '/repos/o/r/issues/7/comments') {
@@ -209,6 +222,7 @@ async function runRepair(second: Snapshot): Promise<Outcome> {
   })
   const dir = mkdtempSync(join(tmpdir(), 'fledge-gate-repair-reread-'))
   const eventPath = join(dir, 'event.json')
+  const summaryPath = join(dir, 'summary.md')
   writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 7, base: { ref: 'main' } } }))
   try {
     let code = -1
@@ -223,6 +237,7 @@ async function runRepair(second: Snapshot): Promise<Outcome> {
           GITHUB_API_URL: server.url,
           GITHUB_EVENT_PATH: eventPath,
           GITHUB_RUN_ID: '900',
+          GITHUB_STEP_SUMMARY: summaryPath,
           // The production bound is 20 s; the test only needs the second read.
           GATE_REPAIR_REREAD_MS: '0',
         },
@@ -237,7 +252,8 @@ async function runRepair(second: Snapshot): Promise<Outcome> {
       stdout = failure.stdout ?? ''
       stderr = failure.stderr ?? ''
     }
-    return { code, stdout, stderr, posts, rounds: reads }
+    const summary = readFileSync(summaryPath, 'utf8')
+    return { code, stdout, stderr, summary, posts, rounds: reads }
   } finally {
     rmSync(dir, { recursive: true, force: true })
     await server.close()
@@ -245,7 +261,7 @@ async function runRepair(second: Snapshot): Promise<Outcome> {
 }
 
 test('#1489: a pr-lint green that lands during the first read is not "cannot be repainted"', async () => {
-  const outcome = await runRepair(LATE_GREEN)
+  const outcome = await runRepair(FIRST, LATE_GREEN)
   assert.equal(outcome.code, 0, `the re-read sees the green and the job stays green\nstdout: ${outcome.stdout}\nstderr: ${outcome.stderr}`)
   assert.equal(outcome.rounds, 2, 'the job read the head twice: the snapshot, then one bounded re-read')
   assert.match(outcome.stdout, /nothing to do/, 'the plan finds no standing red to repaint')
@@ -253,17 +269,35 @@ test('#1489: a pr-lint green that lands during the first read is not "cannot be 
 })
 
 test('#1489: a newer pr-lint run still executing at the same SHA answers STATE=wait', async () => {
-  const outcome = await runRepair(NEWER_RUNNING)
+  const outcome = await runRepair(FIRST, NEWER_RUNNING)
   assert.equal(outcome.code, 0, `a live run is waited on, not refused\nstdout: ${outcome.stdout}\nstderr: ${outcome.stderr}`)
   assert.equal(outcome.rounds, 2, 'the wait is decided from the second read')
-  assert.match(outcome.stdout, /STATE=wait/, 'the existing wait shape at scripts/gate-repair.mjs:123')
+  assert.match(outcome.stdout, /STATE=wait/, 'the existing wait shape at scripts/gate-repair.mjs:220')
   assert.deepEqual(outcome.posts.filter((post) => post.path.endsWith('/rerun')), [], 'a live attempt is never re-run')
 })
 
-test('#1489: a red that still stands after the re-read keeps the blocked exit', async () => {
-  const outcome = await runRepair(FIRST)
-  assert.equal(outcome.code, 1, `the re-read must not soften a real refusal\nstdout: ${outcome.stdout}\nstderr: ${outcome.stderr}`)
+test('#1489 Rev 2: a blocked PASS exits 0 with one warning line and a "blocked" summary', async () => {
+  const outcome = await runRepair(FIRST, FIRST)
+  assert.equal(outcome.code, 0, `a blocked PASS must not paint a red of its own\nstdout: ${outcome.stdout}\nstderr: ${outcome.stderr}`)
   assert.equal(outcome.rounds, 2, 'the refusal is answered from the second read, not the first')
-  assert.match(outcome.stderr, /cannot be repainted/, 'the blocked branch at scripts/gate-repair.mjs:120 is unchanged')
+  const warnings = outcome.stdout.split('\n').filter((line) => line.startsWith('::warning::'))
+  assert.equal(warnings.length, 1, `exactly one annotation line: ${outcome.stdout}`)
+  assert.match(warnings[0]!, new RegExp(`^::warning::gate-repair: ${SHA} cannot be repainted — `), 'the annotation names the SHA and the refusal')
+  assert.match(outcome.stdout, /^gate-repair: .*cannot be repainted — /m, 'the log line keeps the full reason for diagnosis')
+  // The one line an operator reads to see that the second read happened and that
+  // it changed nothing — without it a `blocked` report cannot be told apart from a
+  // tip that never re-read at all.
+  assert.match(outcome.stdout, /^gate-repair: re-read the snapshot after 0ms — blocked became blocked \(/m, 'the re-read is visible in the log with its own reason')
+  assert.equal(outcome.summary, 'gate-repair: blocked — see the job log\n', 'the summary says blocked, not ok, and points at the log')
+  assert.deepEqual(outcome.posts, [], 'a refusal writes nothing')
+})
+
+test('#1489 Rev 2: a blocked rejection keeps exit 1 and no annotation', async () => {
+  const outcome = await runRepair(NO_GATE_RUN, NO_GATE_RUN, REJECTION)
+  assert.equal(outcome.code, 1, `the rejection red is the only place its refusal is visible\nstdout: ${outcome.stdout}\nstderr: ${outcome.stderr}`)
+  assert.equal(outcome.rounds, 2, 'the refusal is answered from the second read too')
+  assert.match(outcome.stderr, /cannot be repainted/, 'the plain message and the failing exit are unchanged')
+  assert.doesNotMatch(outcome.stdout, /::warning::/, 'a rejection stays a red, not a warning')
+  assert.equal(outcome.summary, 'gate-repair: failed — see the job log\n', 'the summary of a failing job still says failed')
   assert.deepEqual(outcome.posts, [], 'a refusal writes nothing')
 })

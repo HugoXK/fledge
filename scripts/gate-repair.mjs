@@ -19,6 +19,10 @@
 //                                                     workflow's run, which would
 //                                                     paint no review-gate check);
 //   - nothing to repaint                           -> exit 0, no write.
+//   - a red nothing below the attempt cap can paint -> see below (`blocked`):
+//                                                     a PASS exits 0 with a
+//                                                     warning, a rejection
+//                                                     exits 1.
 //
 // #1489: the snapshot the plan is made from is taken at one instant, and another
 // workflow may still be settling at the same SHA, so a `blocked` answer can be
@@ -27,6 +31,19 @@
 // is read once more, after a bounded wait, and the plan is made again — one extra
 // read, never a loop. A moved world takes its own branch (`wait`, `none` or a
 // re-run); only a world that did not move keeps `blocked`.
+//
+// #1489 Rev 2 (shape (a)): a `blocked` PASS must not add a red of its own. On
+// `#1485` the failure the merge report had to clear was `review-gate-repair`
+// itself — the repair job's own check — and that context is deliberately not
+// repaintable, so the job's red was the last thing `check-verdict.sh` refused.
+// The standing red of the blocking context stays visible on its own context, and
+// the merge script still refuses on it; the repair job only has to record the
+// refusal it could not resolve. So: a `blocked` plan with `expected === 'success'`
+// prints one `::warning::` line, writes the summary `gate-repair: blocked — see
+// the job log` and exits 0. A `blocked` rejection keeps exit 1 — there the red it
+// painted (`review-gate`) is the only place the refusal can be seen, so it has to
+// stay red. Every other failure (missing token, repository or number, an API read
+// that failed, a re-run that could not be posted) is unchanged.
 //
 // It cannot loop: every re-run raises `run_attempt`, and a run above
 // `MAX_REPAIR_ATTEMPT` (2) is never a target again, so one failed run is re-run at
@@ -38,7 +55,8 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { evaluateGate } from './lib/review-gate.mjs'
 import { apiClient, arg, loadPolicy, pullRequestNumber, readEvent } from './lib/gate-env.mjs'
 import { reviewThreadsClient } from './lib/review-threads.mjs'
-import { REPAIRABLE_CONTEXTS, isBlockingCandidateForAny, isRepairCandidateForAny, repairPlan } from './lib/gate-repair.mjs'
+import { REPAIRABLE_CONTEXTS, isBlockingCandidateForAny, isRepairCandidateForAny, repairPlan, rereadWaitMs } from './lib/gate-repair.mjs'
+import { warningLine } from './lib/annotation.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const REPO = process.env.GITHUB_REPOSITORY ?? ''
@@ -47,20 +65,15 @@ const EVENT = process.env.GITHUB_EVENT_PATH ?? ''
 const CURRENT_RUN = process.env.GITHUB_RUN_ID ?? ''
 
 // #1489: how long the job waits before it reads the snapshot a second time, and
-// only when the first read answered `blocked`. The default covers the 39 s gap
-// `#1485` measured with room to spare inside `review-gate-repair`'s 5-minute
-// timeout; the cap is what keeps this a re-read rather than a poller, and the
-// floor lets a test drive the second read without spending the wait.
+// only when the first read answered `blocked`. The default and its clamp live in
+// the planner module beside the plan they serve (`rereadWaitMs`), so a unit test
+// pins the bound instead of a 60 s wall clock inside this job.
 const REREAD_MS = rereadWaitMs(process.env.GATE_REPAIR_REREAD_MS)
 
-function rereadWaitMs(raw) {
-  if (raw === undefined || raw === '') return 20_000
-  const parsed = Number(raw)
-  if (!Number.isFinite(parsed)) return 20_000
-  return Math.min(Math.max(Math.trunc(parsed), 0), 60_000)
-}
-
-function stop(code, message) {
+// `label` is the summary's own word, not the exit code's: #1489's blocked PASS
+// exits 0 while the run is *not* ok, and a summary that said `ok` there would be
+// the one line a human reads telling them nothing is wrong.
+function stop(code, message, label = code === 0 ? 'ok' : 'failed') {
   const line = `gate-repair: ${message}`
   if (code === 0) console.log(line)
   else console.error(line)
@@ -68,7 +81,7 @@ function stop(code, message) {
     // The summary is markdown rendered on the run page, and `message` can carry a
     // response body from the API. The summary is therefore a fixed line; the log
     // above keeps the full message for diagnosis.
-    const summary = `gate-repair: ${code === 0 ? 'ok' : 'failed'} — see the job log`
+    const summary = `gate-repair: ${label} — see the job log`
     try {
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`)
     } catch {
@@ -158,7 +171,17 @@ if (plan.action === 'blocked') {
   plan = reread
 }
 if (plan.action === 'none') stop(0, `nothing to do — ${plan.reason} (${expected} expected at ${headSha})`)
-if (plan.action === 'blocked') stop(1, `${headSha} cannot be repainted — ${plan.reason}`)
+if (plan.action === 'blocked') {
+  // #1489 Rev 2: the PASS branch exits 0 with a warning so the repair job cannot
+  // leave a red of its own; the blocking red stays on its own context and the
+  // merge script still refuses on that. The rejection branch keeps exit 1: the red
+  // `review-gate` is the only place that refusal is visible.
+  if (expected === 'success') {
+    console.log(warningLine(`gate-repair: ${headSha} cannot be repainted — ${plan.reason}`))
+    stop(0, `${headSha} cannot be repainted — ${plan.reason}`, 'blocked')
+  }
+  stop(1, `${headSha} cannot be repainted — ${plan.reason}`)
+}
 // #341: a live attempt is not a failure and must not be re-run. Exit 0 before the
 // loop so no shape of this plan can POST a rerun against a running workflow.
 if (plan.action === 'wait') stop(0, `STATE=wait — ${plan.reason} (${expected} expected at ${headSha})`)
