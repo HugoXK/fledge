@@ -298,7 +298,7 @@ test('#1389 a shutdown whose lease was already taken elsewhere writes nothing an
   running.resolve()
 })
 
-test('#1389 a bridge that answers running keeps the worker renewing the lease past a lease interval', async () => {
+test('#1389 a bridge that answers running keeps the worker renewing the lease past a lease interval', async (t) => {
   const store = new FakeWorkerStore([queuedJob('job_1')])
   const loop = new WorkerLoop({
     store,
@@ -313,6 +313,11 @@ test('#1389 a bridge that answers running keeps the worker renewing the lease pa
       store.updateJob(job.id, { status: 'running' })
     },
   })
+
+  // Stop on every path: a broken renewal makes `until` throw while the loop
+  // still holds the lease, and without this hook the 5 ms sleep and the
+  // renewal timer keep the test process alive until CI's timeout kills it.
+  t.after(() => loop.stop())
 
   const runPromise = loop.run()
   // One renewal timer per lease, at `leaseMs / 5` — 1s here. Two renewals prove
