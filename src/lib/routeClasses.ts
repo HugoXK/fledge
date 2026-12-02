@@ -184,6 +184,9 @@ const ORDINARY_ROUTE_LIST = [
   'POST /repos/:id/jobs/:jobId/red-test',
   'POST /repos/:id/jobs/:jobId/ack-rule-change',
   'POST /settings/notifications',
+  // #1486: the appearance form writes two columns on the caller's own row — no
+  // job starts and nothing is destroyed, so it is ordinary like the write above.
+  'POST /settings/appearance',
   'POST /notifications/read',
   // #633: resolving an action is the decision the action asked for; it changes
   // one row the caller owns and nothing else.

@@ -98,6 +98,27 @@
       <button class="btn" type="submit">创建 token</button></form>
     <p class="fine">范围就是能力边界：gateway 只能调用 /v1 模型接口，jobs:read 只能读 /api/v1/jobs，两者不通用。</p>
     </div>
+  <section class="sub" id="appearance">
+    <h2>外观</h2>
+    <p class="muted">这两项保存在账号上，换设备或清掉 cookie 也还是这个选择。</p>
+    <form method="post" action="#" class="form" data-mock-inert onsubmit="return false;">
+      <input type="hidden" name="csrf" value="mock-csrf" />
+      <div class="row">
+        <div role="group" aria-label="主题">
+          <p class="fine">主题</p>
+          <label class="check"><input type="radio" name="theme" value="system" checked /> 跟随系统</label>
+          <label class="check"><input type="radio" name="theme" value="light" /> 浅色</label>
+          <label class="check"><input type="radio" name="theme" value="dark" /> 深色</label>
+        </div>
+        <div role="group" aria-label="表格密度">
+          <p class="fine">表格密度</p>
+          <label class="check"><input type="radio" name="density" value="comfortable" checked /> 舒适</label>
+          <label class="check"><input type="radio" name="density" value="compact" /> 紧凑</label>
+        </div>
+      </div>
+      <button class="btn" type="submit">保存外观</button>
+    </form>
+  </section>
 
   <section class="sub" id="notifications">
     <h2>邮件通知</h2>

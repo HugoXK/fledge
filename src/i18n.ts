@@ -88,6 +88,8 @@ const MESSAGES: Record<string, string> = {
   '测试邮件每分钟最多发送一次。': 'A test email can be sent at most once per minute.',
   '测试邮件已发送。': 'Test email sent.',
   '通知设置已保存。': 'Notification settings saved.',
+  '外观已保存。': 'Appearance saved.',
+  '外观选择无效，没有保存。': 'That appearance choice is not valid, so nothing was saved.',
   '额度已设为不限额。': 'Quota set to unlimited.',
   'GitHub App 未配置。': 'The GitHub App is not configured.',
   'GitHub App 未配置；仍可使用 PAT 接入。': 'The GitHub App is not configured; you can still connect with a PAT.',

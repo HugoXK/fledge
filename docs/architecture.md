@@ -348,7 +348,8 @@ stores a `feedback` row and mails the address in `FEEDBACK_EMAIL` (falling back 
 repository with a Star call-to-action.
 
 `/settings` draws its content as three group cards rather than six: `#account-access`
-(with `#account`, `#sessions`, `#tokens` and `#notifications` as sub-blocks),
+(with `#account`, `#sessions`, `#tokens`, `#appearance` and `#notifications` as
+sub-blocks),
 `#model-providers` and `#feedback`. `#notifications` is a sub-block inside
 `#account-access`, not a fourth card, so the nav's four links are one per `.card[id]`
 in draw order plus that one sub-block, placed by topic. Below 961px the nav is the
