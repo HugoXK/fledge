@@ -298,6 +298,39 @@ test('#1389 a shutdown whose lease was already taken elsewhere writes nothing an
   running.resolve()
 })
 
+test('#1389 a bridge that answers running keeps the worker renewing the lease past a lease interval', async () => {
+  const store = new FakeWorkerStore([queuedJob('job_1')])
+  const loop = new WorkerLoop({
+    store,
+    worker: 'worker:1',
+    leaseMs: 5_000,
+    maxActive: 2,
+    heartbeats: new LeaseHeartbeats(),
+    idleWaitMs: 5,
+    // The bridge path: `dispatchClaimed` returns as soon as the bridge reports
+    // `running`, and the job keeps going on the other side of the bridge.
+    runJob: async (job) => {
+      store.updateJob(job.id, { status: 'running' })
+    },
+  })
+
+  const runPromise = loop.run()
+  // One renewal timer per lease, at `leaseMs / 5` — 1s here. Two renewals prove
+  // the timer outlived the dispatch call; clearing it when the call returned
+  // would leave the lease to lapse and the reap to fail a job that still runs.
+  await until(() => store.renewals.length >= 2, 6_000)
+  assert.equal(store.jobs[0]?.status, 'running', 'the row the bridge runs is still the row this worker holds')
+  assert.ok(Date.parse(String(store.jobs[0]?.lease_until)) > Date.now(), 'the lease is still in the future')
+  assert.deepEqual(store.terminal, [], 'a job that is still running is not requeued')
+
+  // The bridge finishes it through the callback: the row leaves queued/running,
+  // so the stop finds nothing to release.
+  store.updateJob('job_1', { status: 'succeeded' })
+  loop.stop()
+  assert.equal(await runPromise, 0, 'a stop whose job already finished exits 0')
+  assert.deepEqual(store.terminal, [], 'and writes no transition')
+})
+
 test('#1389 the cap stays cluster-wide: two workers, maxActive 2, the third job stays queued', async () => {
   const store = new FakeWorkerStore([queuedJob('job_1'), queuedJob('job_2'), queuedJob('job_3')])
   // The dispatch path is what marks a claimed row running (`startJobAttempt`),

@@ -29,7 +29,13 @@ export type WorkerExit = 0 | 2
 export class WorkerLoop {
   private readonly options: WorkerLoopOptions
   private stopping = false
-  private inFlight: JobRow | null = null
+  /**
+   * #1389 review: the leases this process holds, not the dispatch calls in
+   * progress. A bridge that answers `running` returns from the dispatch while
+   * the job keeps going, so the row — not the call — is what owns a renewal
+   * timer and what a shutdown has to requeue.
+   */
+  private readonly held = new Map<string, JobRow>()
   private exit: WorkerExit | null = null
   private readonly stopSignal: Promise<void>
   private resolveStop: (() => void) | undefined
@@ -50,7 +56,7 @@ export class WorkerLoop {
       maxActive: this.options.maxActive,
     })
     if (job === undefined) return 'empty'
-    this.inFlight = job
+    this.held.set(job.id, job)
     this.options.heartbeats.start(this.options.store, job.id, this.options.worker, this.options.leaseMs)
     try {
       // A shutdown does not wait for the job: `settle()` has already requeued it
@@ -59,8 +65,11 @@ export class WorkerLoop {
       // signal was sent to abort.
       await Promise.race([this.options.runJob(job), this.stopSignal])
     } finally {
-      this.options.heartbeats.clear(job.id)
-      this.inFlight = null
+      // A dispatch that reported `running` returns here while the bridge still
+      // works: clearing the timer now would stop renewing a live lease, and the
+      // reap would fail a job that is still running with `JOB_LEASE_EXPIRED`.
+      // Only a row that left queued/running releases its timer.
+      this.releaseIfFinished(job.id)
     }
     return 'claimed'
   }
@@ -80,6 +89,7 @@ export class WorkerLoop {
     const idleWaitMs = this.options.idleWaitMs ?? 1_000
     try {
       while (!this.stopping) {
+        for (const id of [...this.held.keys()]) this.releaseIfFinished(id)
         const outcome = await this.tick()
         if (outcome === 'empty' && !this.stopping) await Promise.race([sleep(idleWaitMs), this.stopSignal])
       }
@@ -90,33 +100,44 @@ export class WorkerLoop {
   }
 
   /**
-   * A finished job leaves nothing to release (`0`). A job still in flight is
-   * released and put back on the queue with `worker-shutdown-forced-release`
-   * recorded on both the event trail and the audit, and the process exits `2`.
+   * A finished job leaves nothing to release (`0`). Every job this process still
+   * holds a lease for is put back on the queue with
+   * `worker-shutdown-forced-release` on its event trail and its audit, and the
+   * process exits `2` when at least one release won its guard.
    */
   private settle(): void {
     if (this.exit !== null) return
-    const job = this.inFlight
-    if (job === null) {
+    if (this.held.size === 0) {
       this.exit = 0
       return
     }
+    let released = 0
+    for (const [id, held] of this.held) {
+      if (this.releaseHeld(id, held)) released += 1
+    }
+    this.held.clear()
+    this.exit = released > 0 ? 2 : 0
+  }
+
+  /** Drops a held lease whose row finished on its own; nothing is written. */
+  private releaseIfFinished(id: string): void {
+    const current = this.options.store.getJob(id)
+    if (current !== undefined && (current.status === 'queued' || current.status === 'running')) return
+    this.held.delete(id)
+    this.options.heartbeats.clear(id)
+  }
+
+  /** One held lease, requeued under the guards the store owns; `false` = nothing written. */
+  private releaseHeld(id: string, job: JobRow): boolean {
     // A signal can arrive between the runner's last write and the loop noticing
     // the job ended. Requeueing that row would run a finished job a second time,
     // so the store's own status decides, not the loop's memory of it.
-    const current = this.options.store.getJob(job.id)
-    if (current === undefined) {
-      this.inFlight = null
-      this.exit = 0
-      return
+    const current = this.options.store.getJob(id)
+    if (current === undefined || (current.status !== 'queued' && current.status !== 'running')) {
+      this.options.heartbeats.clear(id)
+      return false
     }
-    if (current.status !== 'queued' && current.status !== 'running') {
-      this.options.heartbeats.clear(job.id)
-      this.inFlight = null
-      this.exit = 0
-      return
-    }
-    this.options.heartbeats.clear(job.id)
+    this.options.heartbeats.clear(id)
     // #1389 review: the release is guarded, not `releaseJobLease` followed by an
     // unconditional `updateJob`. That pair cleared a lease this process no longer
     // held (a lapsed lease another worker re-claimed) and left the attempt row
@@ -126,26 +147,18 @@ export class WorkerLoop {
     // `lease_owner` is still ours, and an extended lease cannot be claimed or
     // reaped, so the transition below is the only writer for this row until it
     // commits.
-    if (!this.options.store.renewJobLease(job.id, this.options.worker, this.options.leaseMs)) {
-      this.inFlight = null
-      this.exit = 0
-      return
-    }
+    if (!this.options.store.renewJobLease(id, this.options.worker, this.options.leaseMs)) return false
     // Holding the lease, this epoch is the attempt this process started, and
     // `claimJobTerminal` requeues the row and finalises that attempt in one
     // transaction (#247) — the reason the abandoned attempt cannot outlive it.
     const released = this.options.store.claimJobTerminal(
-      job.id,
+      id,
       'queued',
       null,
       { lease_owner: null, lease_until: null, finished_at: null },
       { epoch: current.lease_epoch, outcome: 'failed', error: 'worker-shutdown' },
     )
-    if (!released) {
-      this.inFlight = null
-      this.exit = 0
-      return
-    }
+    if (!released) return false
     this.options.store.recordJobEvent({
       jobId: job.id,
       repoId: job.repo_id,
@@ -154,9 +167,8 @@ export class WorkerLoop {
       step: FORCED_RELEASE_REASON,
       meta: FORCED_RELEASE_REASON,
     })
-    this.options.store.audit(job.user_id, 'job.lease_forced_release', `${job.id}: ${FORCED_RELEASE_REASON}`)
-    this.inFlight = null
-    this.exit = 2
+    this.options.store.audit(job.user_id, 'job.lease_forced_release', `${id}: ${FORCED_RELEASE_REASON}`)
+    return true
   }
 }
 
