@@ -353,11 +353,12 @@ async function main() {
   } catch (error) {
     result = refusalResult(run, error.message)
   }
-  // #1273, shape 1: a required context that has not settled is not a verdict,
-  // and the order matters — `payloadDecision` reads `pendingRequired` *before*
-  // it builds anything, so a concluded run still carrying an `in_progress` job
-  // publishes nothing at all. Building the payload first and skipping afterwards
-  // would publish a verdict on a half-settled run, and no reader could tell.
+  // #1273, shape 1: a required context that has not settled is not a verdict.
+  // `payloadDecision` reads `pendingRequired` before it builds anything, and
+  // `test/ciOkRunOrder.test.ts` now enforces that order. Building the payload
+  // first would not publish a wrong verdict — this function returns on the null
+  // payload before it reaches `publish` — it would pay for a payload that never
+  // publishes and leave the ordering assumption unchecked.
   const decision = payloadDecision({ run, from, result, policy })
   if (decision.payload === null) {
     console.log(`ci-ok-run: pending — run ${String(run.id)} has unsettled required job(s): ${decision.pending.join(', ')}; no check run is created`)

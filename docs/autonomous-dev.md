@@ -605,9 +605,13 @@ missing base, and a run whose evidence cannot be read publishes `failure` with t
 reason rather than silence. The skip is logged with the branch of the decision
 that fired, so a later reader can tell a skip from a failure. The payload is one
 callable function (`payloadDecision`) that reads the unsettled required jobs
-before it builds anything — that order is what keeps a half-settled run from
-publishing a verdict — so a test drives `checkRunPayload` and the `judgedBase` it
-carries without a token and without a check-run write.
+before it builds anything — an order `test/ciOkRunOrder.test.ts` now enforces,
+because the payload build is pure and no assertion about its result can separate
+the two orders. The publication itself is stopped by the early return before
+`publish`, so what the order saves is a payload built for a run that never
+publishes, not a wrong verdict. The seam is also what lets a test drive
+`checkRunPayload` and the `judgedBase` it carries without a token and without a
+check-run write.
 
 A job that keeps its required name and changes what it does is a separate hole
 (#1108): the publisher matches names, so a head could leave `mock-check` in place
