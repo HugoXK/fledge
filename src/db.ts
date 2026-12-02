@@ -1,4 +1,5 @@
 import { SqliteDialect } from './db/sqlite.js'
+import { REVIEW_ROUTING_DDL } from './db/reviewRouting.js'
 import type { SqlDialect } from './db/dialect.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname } from 'node:path'
@@ -37,7 +38,6 @@ import { BUDGET_SCOPE_ACTIONS, BUDGET_SCOPE_KINDS, isBudgetScopeAction, isBudget
 import { capabilitiesForRole, deriveRepoRole, identityPrincipalId, legacyTenantId } from './identity/authorization.js'
 import { RETENTION_CLASSES, countSettingsMarkers, retentionCountSql, retentionDefaultWindows, retentionDeleteSql, settingsMarkerExpired, SETTINGS_RETENTION, type RetentionAt, type RetentionId, type RetentionWindows } from '../scripts/lib/retention.mjs'
 import type { SkillBundleSourceRow } from './lib/skillBundle.js'
-
 // #355: one settings row marks the PAT expiry backfill as done, so a later
 // operator token (explicitly minted without an expiry) is never given one by a
 // restart.
@@ -56,7 +56,7 @@ function usdBilled(prefix = ''): string {
 // restore check (#652) has to prove a fixture written by an older build still
 // migrates to exactly this number, and a literal in two places would let the
 // check and the migration disagree.
-export const SCHEMA_VERSION = 50
+export const SCHEMA_VERSION = 51
 
 export type UserStatus = 'onboarding' | 'pending' | 'approved' | 'rejected'
 export type UserRole = 'user' | 'admin' | 'superadmin'
@@ -1345,7 +1345,7 @@ CREATE TABLE IF NOT EXISTS test_runs (
 CREATE INDEX IF NOT EXISTS test_runs_repo_name_idx ON test_runs(repo_id, name, id DESC);
 `
 
-const SCHEMA = `
+const SCHEMA = `${REVIEW_ROUTING_DDL}
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   github_id INTEGER NOT NULL UNIQUE,

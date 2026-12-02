@@ -2,7 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-import { CODEOWNERS_PATHS, codeownersFor, parseCodeowners } from '../src/lib/codeowners.js'
+import {
+  CODEOWNERS_PATHS,
+  MAX_FILE_BYTES,
+  MAX_PATTERN_LENGTH,
+  MAX_PATTERN_STARS,
+  MAX_RULES,
+  codeownersFor,
+  compileCodeowners,
+  matchCodeowners,
+  parseCodeowners,
+} from '../src/lib/codeowners.js'
 
 // #1394: parsing and matching only — no routing, no store, no network. Two
 // things the card is explicit about and this file pins: the file is located in
@@ -82,4 +92,59 @@ test('the module makes no network call and imports no GitHub client', () => {
   const source = readFileSync(new URL('../src/lib/codeowners.ts', import.meta.url), 'utf8')
   assert.equal(/fetch\(/.test(source), false, 'no network call')
   assert.equal(/(?:^|\n)\s*import[^\n]*github/i.test(source), false, 'no GitHub client import')
+})
+
+// #1395 Security ①: matching is a dynamic program, so the worst accepted
+// pattern over a 255-character path costs a bounded number of steps — no
+// `RegExp` backtracking. The star cap is 16, so a 10-star pattern is accepted
+// and must still return inside the budget.
+test('a 10-star adversarial pattern over a 255-character path stays inside the 50ms budget', () => {
+  const pattern = `/${'*a'.repeat(10)}b`
+  const path = 'a'.repeat(255)
+  const started = performance.now()
+  assert.equal(codeownersFor({ CODEOWNERS: `${pattern} @owner\n` }, path).kind, 'no-match')
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 50, `the worst accepted pattern took ${elapsed.toFixed(1)}ms`)
+})
+
+test('a 3000-path decision against a file at the rule cap stays under a second', () => {
+  const rules = Array.from({ length: MAX_RULES }, (_, index) => `/pkg${String(index)}/src/ @owner${String(index)}`).join('\n')
+  const parsed = compileCodeowners({ CODEOWNERS: `${rules}\n` })
+  assert.ok(parsed !== null)
+  const started = performance.now()
+  for (let index = 0; index < 3000; index += 1) {
+    matchCodeowners(parsed, `pkg${String(index % MAX_RULES)}/src/mod${String(index)}.ts`)
+  }
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 1000, `3000 paths took ${elapsed.toFixed(1)}ms`)
+})
+
+// #1395 Security ⑤: the matcher recursed once per path character, so a long
+// path threw `RangeError` and a legitimate path degraded to
+// `routing_unavailable`. 4096 is the longest path git permits.
+test('a 4096-character path matches without exhausting the stack', () => {
+  const path = `${'a'.repeat(4093)}.ts`
+  assert.equal(path.length, 4096)
+  const result = codeownersFor({ CODEOWNERS: '*.ts @owner\n' }, path)
+  assert.equal(result.kind, 'matched', 'a long path is matched, not refused')
+})
+
+test('the parser refuses an unbounded pattern, a star pile, an oversized file and too many rules', () => {
+  const long = `/${'a'.repeat(MAX_PATTERN_LENGTH)} @owner\n`
+  assert.throws(() => parseCodeowners(long), /longer than 200 characters/)
+  const stars = `/${'*'.repeat(MAX_PATTERN_STARS + 1)} @owner\n`
+  assert.throws(() => parseCodeowners(stars), /more than 16 stars/)
+  const oversized = `/${'a'.repeat(MAX_FILE_BYTES)} @owner\n`
+  assert.throws(() => parseCodeowners(oversized), /larger than 65536 bytes/)
+  const many = Array.from({ length: MAX_RULES + 1 }, (_, index) => `/p${String(index)} @owner\n`).join('')
+  assert.throws(() => parseCodeowners(many), /more than 128 rules/)
+})
+
+test('a malformed owner token is masked before it reaches the error message', () => {
+  assert.throws(() => parseCodeowners('* @victim@example.com\n'), (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    assert.equal(message.includes('victim@example.com'), false, 'the address is not quoted back')
+    assert.match(message, /@v\*\*\*/)
+    return true
+  })
 })

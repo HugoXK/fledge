@@ -203,9 +203,35 @@ Rules are gitignore-shaped: a leading `/` anchors, `*` stops at a slash, `**`
 crosses it, a trailing `/` owns a directory's contents, and `!` is refused as a
 named error because the format has no negation. Owner tokens stay verbatim — no
 team lookup, no network — and a missing file and an unmatched path are different
-outcomes, because the fallback belongs to the routing slice. Nothing enforces
-these rules yet: the module has no call site, and this slice adds no routing,
-store or UI.
+outcomes. `#1395` gives the module its call site: when an iterate job opens a
+pull request, the routing step reads the changed-file list and the `CODEOWNERS`
+candidates at the base branch, matches them, and writes one `review_routing` row
+before the review job is enqueued. The row is the packet — `repo_id`, `job_id`,
+`pr_url`, `required_owners` (the individual logins of the matched rules, in rule
+order), `rule_path`, `rule_line`, the chosen `reviewer` (or null), one
+`fallback_reason` token and the `load_at_decision` figure — and it is read back
+on replay instead of re-parsing the file, so a later `CODEOWNERS` edit cannot
+rewrite a decision an opened pull request was reviewed under. Only individual
+logins of the matched rule may be assigned; a `@org/team` entry is opaque (a
+team-only rule stores `team-entry-unexpanded`), an address has no GitHub identity
+(`owner-unavailable`), and an unmatched path or missing file names the
+maintainer with `no-rule-maintainer-fallback`. Load is `count(*)` over routing
+rows whose review job is still queued or running; a reviewer at two open reviews
+is skipped only with `owner-overloaded` and the figure that triggered it. The
+dispatch identity is unchanged in this slice: #1396 makes the recorded owner's
+approval load-bearing in the merge gate and #1397 renders the row. `CODEOWNERS`
+is untrusted input, so matching is a bounded dynamic program rather than a
+compiled `RegExp`, and the parser caps pattern length, star count, rule count and
+file size (#1395 Security ①/②). The caps bound the parse, not the match, so a
+decision estimates its DP slots first (`Σ_rules (tokens+1) × (path+1)`); above
+`MAX_DECISION_SLOTS` (1×10⁸, calibrated to the iterative matcher's measured
+~1.5×10⁸ slots/s so the worst admitted decision stays under a second) it names
+the maintainer with `routing-budget` and audits `review.routing_budget` without
+running the matrix. An enqueue that throws
+removes the row instead of leaving a decision behind (#1395 Security ④), and the
+matcher fills its table iteratively so a 4096-character path is matched rather
+than thrown (Security ⑤).
+([0035](decisions/0035-review-routing-fallback.md))
 
 The job page carries one export link, `/repos/<id>/jobs/<jobId>/replay.json`
 (#1381, placed by #1386). It is rendered **outside** the timeline disclosure, so
