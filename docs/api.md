@@ -689,9 +689,11 @@ A callback may carry `toolEvents`, the tool calls the run made: up to 200
 entries of `{ name, callId, outcome, at }` with `name` and `callId` at most 128
 characters of `[A-Za-z0-9_.:-]` (a tool name is a label, not free text: the
 bound keeps whitespace, `=`, `/` and other punctuation out of the span name and
-the attribute, so a path or an `Authorization` header cannot be written there.
+the attribute, so a path, or an `Authorization` header in its usual
+`<scheme> <token>` form, cannot be written there.
 It is a shape check, not a secrecy check — a bare token that fits the alphabet
-still passes, so the bridge must not send one),
+still passes (a header written without the space is one token and does fit), so
+the bridge must not send one),
 `outcome` `ok` or `error`, and `at` an ISO time (unreadable or future values are
 read as now). Each entry becomes one `execute_tool <name>` span in the job's
 trace, a child of the stage it belongs to, carrying exactly the five attributes
