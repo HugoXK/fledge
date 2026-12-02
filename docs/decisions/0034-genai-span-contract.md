@@ -49,8 +49,8 @@ that job's `traceId`, and a stage's children are the calls it caused.
 
 | Span kind | Span name | Required attributes |
 |---|---|---|
-| job | `job.run` | `fledge.job.id` (Fledge-specific), `fledge.repo.id` (Fledge-specific) |
-| stage | `job.stage` | `fledge.job.id` (Fledge-specific), `fledge.stage` (Fledge-specific) |
+| job | `job.run` | `fledge.job.id`, `fledge.repo.id`, `fledge.cost.known` always; `fledge.cost.usd`, `fledge.cost.currency`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` optional, present only when the ledger knows them (an unknown total is omitted, never reported as zero; all Fledge-specific except the two `gen_ai.usage.*` names) |
+| stage | `job.stage` | `fledge.job.id`, `fledge.repo.id`, `fledge.stage`, `fledge.stage.outcome` (all Fledge-specific) |
 | model call | `<gen_ai.operation.name> <gen_ai.request.model>` — for a chat completion, `chat <model>` | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (all six OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` (all Fledge-specific) |
 | tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` — for a tool execution, `execute_tool <tool>` | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id` (OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage` (Fledge-specific) |
 | bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind`, and `fledge.bridge.span_id` when the bridge answers a child context (all Fledge-specific) |
@@ -75,6 +75,8 @@ names are the OpenTelemetry GenAI semantic conventions, adopted as spelled:
 other attribute is Fledge-specific and carries the `fledge.` prefix, so a
 consumer can tell a standard name from ours by the prefix alone and a future
 convention rename touches only the `gen_ai.*` half.
+
+**The job span closes on the terminal transition and reports the ledger, not a price.** A job opens one `job.run` span when it is dispatched and closes it where its outcome is committed, so its duration is the job's own and a bridge that answers by callback stays inside one span rather than starting a second. Its `fledge.cost.usd`, `fledge.cost.currency` and `fledge.cost.known` are the sum of the `quota_ledger` rows for that job and its `gen_ai.usage.*` counts are those rows' `usage` blocks — the span reads the ledger the console reads and never prices a call itself. A job whose rows are unpriced, or priced in a currency other than USD, reports `fledge.cost.known=false`, because its dollar figure is then a lower bound; a job with no row carries `known=false` and no amount rather than a zero nobody measured. A stage span is a child of the job's span, named `job.stage` with `fledge.stage` (`dispatch`, `finalize`) and `fledge.stage.outcome` (`succeeded`, `failed`, `running`, the terminal status for `finalize`); the parent link is the OTLP `parentSpanId`, and the child inherits the job's trace id and its sampling decision.
 
 **Span kinds in the OTLP payload.** `job.run` and `job.stage` are `INTERNAL`;
 `bridge.dispatch`, `http.request`, `github.request` and every model and tool call
@@ -127,9 +129,13 @@ the trace id.
 
 **Sampling is a setting, and it is the standard one.** Volume is controlled by
 `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` — for example
-`parentbased_traceidratio` with `0.1` — read beside the exporter endpoint
-(`src/config.ts:629`). The default is the current behaviour: no endpoint means no
-export. Sampling out a trace does not change `/metrics`, the quota ledger or any
+`parentbased_traceidratio` with `0.1` — read beside the exporter endpoint. The
+default is the current behaviour: no endpoint means no export, and an endpoint
+with the default sampler keeps every span. The decision is taken where a span is
+started, never where it is exported, and a child inherits its parent's decision:
+`job.stage` cannot be exported while the `job.run` it hangs off was dropped. The
+ratio is deterministic in the trace id, so a second process that knows the job id
+reaches the same answer. Sampling out a trace does not change `/metrics`, the quota ledger or any
 counter: a sampled-out job is still counted, still billed, and still visible on
 the job page. The exporter remains optional and best-effort: a failed POST is
 logged and dropped (`src/lib/otel.ts:107-124`, the catch at `:119-121`) and never

@@ -1,0 +1,96 @@
+// #1407: a job opens one `job.run` span at its dispatch and closes it on its
+// terminal transition; each piece of work inside is a `job.stage` child. The
+// spans live here because the bridge answers by callback, in another request:
+// the code that opens a span is not the code that closes it. `src/jobs/service.ts`
+// is a grandfathered file that may not grow, so the logic sits beside it.
+
+import type { JobRow, Store } from '../db.js'
+import { jobLedgerTotals, type JobLedgerTotals } from '../db/jobTotals.js'
+import { log } from '../lib/log.js'
+import { endSpan, jobTraceId, startSpan, type SpanHandle } from '../lib/otel.js'
+
+export class JobSpans {
+  private readonly open = new Map<string, SpanHandle>()
+
+  constructor(private readonly store: Store) {}
+
+  /**
+   * The root span of a job, opened at dispatch and starting at the job row's own
+   * start time. A job that reaches its terminal transition with no dispatch (a
+   * reaper, a quota refusal) gets no span: opening one at the close would report
+   * work that never happened.
+   */
+  root(job: JobRow): SpanHandle {
+    const existing = this.open.get(job.id)
+    if (existing !== undefined) return existing
+    // The dispatch sites hand over the row they claimed, captured before
+    // `startJobAttempt` writes `started_at`; read the row again so a queued
+    // job's span starts at dispatch instead of including its queue wait.
+    const row = this.store.getJob(job.id) ?? job
+    const startedAt = Date.parse(row.started_at ?? row.created_at)
+    const span = startSpan('job.run', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id }, {
+      traceId: jobTraceId(job.id),
+      startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
+    })
+    this.open.set(job.id, span)
+    return span
+  }
+
+  /**
+   * A stage is a child of the job's root span and carries its own outcome. The
+   * sampler sees the parent, so a job sampled out at start stays out.
+   */
+  async stage<T>(job: JobRow, name: string, run: () => Promise<T>, outcome: (value: T) => string): Promise<T> {
+    const root = this.root(job)
+    const span = startSpan('job.stage', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id, 'fledge.stage': name }, { traceId: root.traceId, parent: root })
+    try {
+      const value = await run()
+      endSpan(span, 'OK', undefined, { 'fledge.stage.outcome': outcome(value) })
+      return value
+    } catch (error) {
+      endSpan(span, 'ERROR', error instanceof Error ? error.message : String(error), { 'fledge.stage.outcome': 'failed' })
+      throw error
+    }
+  }
+
+  /**
+   * The terminal transition is the job's last stage; the root then closes with the
+   * ledger's own numbers. A job with no row says unknown, not a zero nobody measured.
+   * The transition has already committed when this runs, so a failed ledger read
+   * must not fail the callback, hold the lease or lose the job result.
+   */
+  close(job: JobRow, status: string): void {
+    try {
+      this.closeRoot(job, status)
+    } catch (error) {
+      log.warn('job span close failed', { trace: job.id, error: String(error) })
+    }
+  }
+
+  private closeRoot(job: JobRow, status: string): void {
+    const root = this.open.get(job.id)
+    if (root === undefined) return
+    // The ledger read is the only step that can fail. It runs, and is caught,
+    // before the handle is dropped and before any child is exported: a locked
+    // read must still end the root (saying unknown, not zero) and must not leave
+    // a `finalize` child whose parent never closed.
+    let totals: JobLedgerTotals | null = null
+    try {
+      totals = jobLedgerTotals(this.store, job.id)
+    } catch (error) {
+      log.warn('job span ledger read failed', { trace: job.id, error: String(error) })
+    }
+    this.open.delete(job.id)
+    const spanStatus = status === 'succeeded' ? 'OK' : 'ERROR'
+    const finalize = startSpan('job.stage', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id, 'fledge.stage': 'finalize' }, { traceId: root.traceId, parent: root })
+    endSpan(finalize, spanStatus, undefined, { 'fledge.stage.outcome': status })
+    const attributes: Record<string, string | number | boolean> = { 'fledge.cost.known': totals?.known ?? false }
+    if (totals !== null && totals.usd !== null) {
+      attributes['fledge.cost.usd'] = totals.usd
+      attributes['fledge.cost.currency'] = 'USD'
+    }
+    if (totals !== null && totals.inputTokens !== null) attributes['gen_ai.usage.input_tokens'] = totals.inputTokens
+    if (totals !== null && totals.outputTokens !== null) attributes['gen_ai.usage.output_tokens'] = totals.outputTokens
+    endSpan(root, spanStatus, undefined, attributes)
+  }
+}

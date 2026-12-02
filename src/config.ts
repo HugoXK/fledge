@@ -6,6 +6,7 @@ import { buildIdentity } from './lib/buildIdentity.js'
 import { DEFAULT_EXPECTED_HOURS } from './lib/backupStatus.js'
 import { DEFAULT_KEEP_ENCRYPTED, DEFAULT_KEEP_PLAINTEXT } from '../scripts/lib/backup-manifest.mjs'
 import { DEFAULT_PAT_EXPIRY_DAYS } from './lib/tokens.js'
+import { parseOtelSampler, type OtelSampler } from './lib/otel.js'
 import { registerRedactionSecrets, registerSecretKeyring } from './lib/secrets.js'
 import { DEFAULT_RATE_LIMIT_BUDGETS, type RateLimitBudgets } from './lib/rateLimit.js'
 import { parseManagementService, type ManagementServiceMode } from './management/mode.js'
@@ -181,6 +182,13 @@ export interface Config {
   otel: {
     endpoint: string
     serviceName: string
+    /**
+     * #1407: how much trace volume this instance keeps. `parentbased_traceidratio`
+     * with an argument of 1 is the old behaviour (every span with an endpoint),
+     * and the decision is taken where a span is started rather than at export.
+     */
+    sampler: OtelSampler
+    samplerArg: number
     /**
      * #1441: the instance's own trace UI, as a prefix the job page appends the
      * job's trace id to. Empty means this deployment exports no page a reader can
@@ -642,6 +650,12 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     otel: {
       endpoint: text('OTEL_EXPORTER_OTLP_ENDPOINT').replace(/\/$/, ''),
       serviceName: text('OTEL_SERVICE_NAME', 'fledge'),
+      // #1407: the standard OpenTelemetry sampler pair, read beside the exporter
+      // endpoint. An unknown name falls back to the default rather than guessing,
+      // and the argument is clamped to 0..1 because a ratio outside it has no
+      // meaning a trace could answer.
+      sampler: parseOtelSampler(text('OTEL_TRACES_SAMPLER', 'parentbased_traceidratio')),
+      samplerArg: Math.min(1, Math.max(0, number('OTEL_TRACES_SAMPLER_ARG', 1))),
       // #1441: one trailing slash, so the page joins base + id without guessing
       // the separator; blank stays blank and no link is rendered.
       traceUiBaseUrl: withTrailingSlash(text('OTEL_TRACE_UI_BASE_URL').trim()),

@@ -238,7 +238,7 @@ test('a dispatched job records the trace id its span uses, including a dispatch 
   // #1441: the job page had no trace id to link with. The dispatch is the only
   // place the span exists, so the id is recorded there — on the failure path too,
   // which is where a reader is most likely to want the trace.
-  const traced = testConfig({ otel: { endpoint: 'http://collector:4318/v1/traces', serviceName: 'fledge', traceUiBaseUrl: '' } })
+  const traced = testConfig({ otel: { endpoint: 'http://collector:4318/v1/traces', serviceName: 'fledge', sampler: 'parentbased_traceidratio', samplerArg: 1, traceUiBaseUrl: '' } })
   const runner: Runner = {
     name: 'record-trace',
     async run(context: RunnerContext): Promise<RunnerResult> {

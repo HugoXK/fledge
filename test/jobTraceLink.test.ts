@@ -34,7 +34,7 @@ function seed(traceId: string | null): { store: Store; repoId: string; job: JobR
 }
 
 function render(seeded: ReturnType<typeof seed>, traceUiBaseUrl: string, locale: 'en' | 'zh' = 'en'): string {
-  const config = testConfig({ otel: { endpoint: 'http://collector:4318/v1/traces', serviceName: 'fledge', traceUiBaseUrl } })
+  const config = testConfig({ otel: { endpoint: 'http://collector:4318/v1/traces', serviceName: 'fledge', sampler: 'parentbased_traceidratio', samplerArg: 1, traceUiBaseUrl } })
   const repo = seeded.store.getRepo(seeded.repoId)!
   return jobPage({ config, locale, viewer: seeded.viewer, repo, job: seeded.job, events: [] })
 }

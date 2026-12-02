@@ -50,7 +50,7 @@ async function withGateway(answer: (request: IncomingMessage, response: ServerRe
   const upstream = await startFakeServer(answer)
   const config = testConfig({
     llm: { baseUrl: `${upstream.url}/v1`, key: 'platform-key', model: 'platform-model', pricePerTokenUsd: 0.0000002 },
-    otel: { endpoint: collector.url, serviceName: 'fledge', traceUiBaseUrl: '' },
+    otel: { endpoint: collector.url, serviceName: 'fledge', sampler: 'parentbased_traceidratio', samplerArg: 1, traceUiBaseUrl: '' },
   })
   const store = new Store(':memory:')
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })

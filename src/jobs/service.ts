@@ -1,5 +1,6 @@
 import type { Config } from '../config.js'
 import { claimNextQueued } from './dispatch.js'
+import { JobSpans } from './jobSpans.js'
 import type { AlertView, JobRow, RepoRow, ScheduleOccurrenceRow, SecurityFindingWrite, Store, UserRow } from '../db.js'
 import { formatReviewOutcomeDetail, formatReviewOverrideDetail } from '../db.js'
 import type { Mailer, MailMessage } from '../email/mailer.js'
@@ -374,6 +375,7 @@ export class Jobs {
   private lastPruneAt = 0
   private readonly credentialCache = new Map<string, { at: number }>()
   private readonly leaseHeartbeats = new LeaseHeartbeats()
+  private readonly jobSpans: JobSpans
   private readonly quotaNotifier: QuotaNotifier
   // Tests inject a fake; production binds the platform model inside
   // `adversarialPass`. Null means "use the configured platform model, or skip
@@ -392,6 +394,7 @@ export class Jobs {
     private readonly githubApp: GithubApp = new GithubApp(config),
   ) {
     this.quotaNotifier = new QuotaNotifier(store, mailer, config)
+    this.jobSpans = new JobSpans(store)
   }
 
   get notifier(): QuotaNotifier {
@@ -476,8 +479,11 @@ export class Jobs {
     // #616: the postmortem opens a transaction of its own, so it cannot run
     // inside the receipt transaction this `apply` is called from. It is the one
     // write that must happen after the commit, and it is only for a cancel: a
-    // pause has no postmortem by design.
-    const afterCommit = status === 'cancelled' ? (): void => this.notePostmortem(jobId) : undefined
+    // pause has no postmortem by design; both branches close the root span here.
+    const afterCommit = (): void => {
+      this.jobSpans.close(job, status)
+      if (status === 'cancelled') this.notePostmortem(jobId)
+    }
     return { ok: true, stop, apply, afterCommit }
   }
 
@@ -529,6 +535,9 @@ export class Jobs {
     const prepared = await this.prepareStop(jobId, reason, 'paused')
     if (!prepared.ok) return prepared
     prepared.apply()
+    try { prepared.afterCommit?.() } catch (error) {
+      log.warn('after-commit callback failed', { trace: jobId, error: String(error) })
+    }
     return { ok: true, ...prepared.stop }
   }
 
@@ -551,6 +560,7 @@ export class Jobs {
     })
     if (!result.ok || result.job === undefined) return { ok: false, error: result.error ?? '恢复失败。' }
     this.store.updateJob(jobId, { status: 'cancelled', error: `resumed as ${result.job.id}`, finished_at: nowIso() })
+    this.jobSpans.close(job, 'cancelled')
     this.store.audit(job.user_id, 'job.resumed', `${jobId} -> ${result.job.id}`)
     this.store.recordJobEvent({ jobId, repoId: job.repo_id, userId: job.user_id, kind: 'job.resumed', meta: `resumed as ${result.job.id}` })
     this.store.recordJobEvent({ jobId: result.job.id, repoId: job.repo_id, userId: job.user_id, kind: 'job.resumed_from', meta: jobId })
@@ -1592,7 +1602,7 @@ export class Jobs {
       if (kind === 'review') this.store.updateRepo(repo.id, { last_review_status: 'running' })
       else this.store.updateRepo(repo.id, { last_status: 'running' })
       const dispatchTraceId = this.recordDispatchTrace(job)
-      const result = await this.runner.run({
+      const result = await this.jobSpans.stage(job, 'dispatch', () => this.runner.run({
         job,
         traceId: dispatchTraceId,
         log: jobLog,
@@ -1618,7 +1628,7 @@ export class Jobs {
         // holds it, so this adds no new secret to the payload.
         ...(job.context_bundle_hash === null ? {} : { contextBundleHash: job.context_bundle_hash }),
         timeoutMinutes: this.config.runner.timeoutMinutes,
-      })
+      }), (dispatched) => dispatched.status)
       if (result.status === 'running') {
         // The row is already running; a callback may have finished it while the
         // runner was dispatching, so report whatever state it ended in.
@@ -1652,6 +1662,7 @@ export class Jobs {
         else this.store.updateRepo(repo.id, { last_status: 'failed' })
         this.store.notify(user.id, 'job', `${kind === 'review' ? '审核' : '任务'} ${job.id} 启动失败：${redact(message)}`, startCode)
         this.store.audit(user.id, 'job.failed', `${job.id}: ${redact(message).slice(0, 300)}`)
+        this.jobSpans.close(job, 'failed')
       } else {
         this.store.refuseJobAttempt(job.id, attemptEpoch, `late failure report from inline: ${message}`.slice(0, 300))
         jobLog.warn('late dispatch failure refused', { error: message })
@@ -1800,6 +1811,8 @@ export class Jobs {
       if (owner !== null) this.store.refuseJobAttempt(jobId, owner.epoch, `lease epoch ${String(owner.epoch)} lost: job is ${this.store.getJob(jobId)?.status ?? 'gone'}`)
       return false
     }
+    // #1407: close() cannot throw out of here, so a span never changes the outcome.
+    this.jobSpans.close(job, result.status)
     // #379: the finding ledger is written inside the guarded transition, so a
     // replayed callback never reaches this line and the counts it produces are
     // the ones the ledger stored. The transition has already committed, so a
@@ -4826,7 +4839,7 @@ export class Jobs {
     // handed to the runner so the queued path names its job the same way.
     const jobLog = log.with({ trace: job.id })
     try {
-      const result = await this.runner.run({
+      const result = await this.jobSpans.stage(dispatchJob, 'dispatch', () => this.runner.run({
         job: dispatchJob,
         traceId: this.recordDispatchTrace(dispatchJob),
         log: jobLog,
@@ -4849,7 +4862,7 @@ export class Jobs {
         ...(rules === undefined ? {} : { rules }),
         ...this.skillBundlesFor(dispatchJob),
         timeoutMinutes: this.config.runner.timeoutMinutes,
-      })
+      }), (dispatched) => dispatched.status)
       if (result.status === 'running') {
         // #247: a report from a reaped lease is recorded on the attempt it lost.
         const current = this.store.getJob(job.id)
@@ -4878,6 +4891,7 @@ export class Jobs {
         else this.store.updateRepo(repo.id, { last_status: 'failed' })
         this.store.notify(user.id, 'job', `${kind === 'review' ? '审核' : '任务'} ${job.id} 启动失败：${redact(message)}`, startCode)
         this.store.audit(user.id, 'job.failed', `${job.id}: ${redact(message).slice(0, 300)}`)
+        this.jobSpans.close(job, 'failed')
       } else {
         this.store.refuseJobAttempt(job.id, attempt.epoch, `late failure report from ${worker}: ${message}`.slice(0, 300))
         jobLog.warn('late queued dispatch failure refused', { error: message })
