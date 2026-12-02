@@ -304,6 +304,73 @@ NODE_ENV=production npm start
 Use a process supervisor (systemd, runit, pm2) and a single instance: SQLite is
 not a multi-writer cluster.
 
+### Worker process (#1389)
+
+`dist/worker.js` is a second entrypoint over the same SQLite file: a job runner,
+not an HTTP server. It claims through the one queue seam
+(`src/jobs/dispatch.ts`), drives the same `Jobs` dispatch path, and listens on no
+port at all.
+
+```sh
+NODE_ENV=production node dist/worker.js     # from the same tree and env as the server
+```
+
+- **How many.** One per deployment. `PLATFORM_MAX_ACTIVE_JOBS` (default 2) is the
+  cluster-wide cap that both processes measure with `countRunningJobs()`, so a
+  second worker does not raise capacity; SQLite is single-writer, so extra
+  workers add contention rather than throughput.
+- **When it has work.** The queue is drained only with `QUEUE_DISPATCH=true`,
+  and the worker refuses to start without it (exit `1`, reason on stderr).
+  With the default (`false`) `Jobs.enqueue` commits the row as `queued` and then
+  runs the job inline in the HTTP process, so a worker polling the same file
+  would claim that row in the window between the commit and the inline dispatch:
+  both processes would drive one job, and the inline attempt would rewrite
+  `lease_owner`. Enable the queue before you rely on the worker.
+  With the flag on, the HTTP process's scheduler also drains the queue on its
+  one-minute tick (`worker:<http pid>`), so the worker joins that drainer instead
+  of replacing it: `claimQueuedJob` is one guarded transaction, so a row still
+  cannot be claimed twice, and `PLATFORM_MAX_ACTIVE_JOBS` stays cluster-wide.
+- **Lease.** 5 minutes (`JOB_LEASE_MS` in `src/jobs/dispatch.ts`), renewed every
+  `leaseMs / 5` — once a minute — while the job runs. A worker killed with
+  `kill -9` cannot release anything: its lease stops being renewed, and the reap
+  path (`expiredLeaseJobs`) then **fails the job** with `JOB_LEASE_EXPIRED`
+  rather than putting it back in the queue — a row is claimable only while it is
+  `queued`, and the reap writes `failed`. What recovers the work is the retry
+  policy, and only for some jobs: `JOB_LEASE_EXPIRED` classifies as `stalled`
+  (transient), `scheduleRetry` runs for iterate/verify/review at most twice, and
+  a retry is a **new job id** linked by `retry_of`. A scope, triage or discover
+  job, or one whose retries are used up, stays `failed` — there is no manual
+  unlock step and no requeue.
+- **Exit codes.** Nothing else is used:
+
+  | code | meaning |
+  |---|---|
+  | `0` | the stop signal found no lease held, the last job had already finished, or the lease it held was no longer its own (`lease_epoch` had moved on), so nothing was written |
+  | `2` | a job was still running: the row went back to `queued` with `worker-shutdown-forced-release` on its event trail, and the attempt that was running was closed as `failed` with error `worker-shutdown` |
+  | `1` | the worker never claimed: unreadable config, a `DB_PATH` or store that cannot open, `QUEUE_DISPATCH` not `true`, or `DATABASE_URL` set (this build has no PostgreSQL job store) |
+
+  The release is guarded: the worker first renews the lease it holds — the
+  renewal only moves `lease_until` while `lease_owner` is still its own — and a
+  worker whose lease lapsed and was taken over loses that test, writes nothing
+  and exits `0` instead of clearing the new holder's lease. The requeue and the
+  closure of the attempt it started then happen in one transaction
+  (`claimJobTerminal`, `failed` + `worker-shutdown`), so the attempt cannot
+  outlive the lease. `2` is not a crash: the supervisor may restart the worker
+  immediately, and the requeued job runs once. A `1` is a configuration fault; restarting it unchanged
+  fails the same way, so read stderr (`worker cannot start`) first.
+- **What it holds right now.** `node scripts/worker-state.mjs` prints one line per
+  live lease and nothing when the queue is quiet:
+
+  ```sh
+  node scripts/worker-state.mjs                  # DB_PATH, or DATA_DIR/fledge.db
+  node scripts/worker-state.mjs --db /srv/fledge/data/fledge.db
+  # owner=worker:41213 job=job_8f2c lease_until=2026-12-02T12:04:11.000Z expired=no
+  ```
+
+  It opens the database read-only, so it is safe while the service runs; exit `0`
+  means the file was readable, exit `2` means it was not (`worker-state: <reason>`
+  on stderr) — an unreadable lease table is never reported as "no leases".
+
 ### Daily release pull request
 
 The version follows the weekly cadence: the first release of an ISO week (the

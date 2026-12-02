@@ -61,6 +61,45 @@ export interface QueueStore {
   countRunningJobs(): number
   claimQueuedJob(owner: string, leaseMs: number): JobRow | undefined
 }
+
+/** What the lease heartbeat needs to renew one live lease and read one job. */
+export interface LeaseHeartbeatStore {
+  renewJobLease(id: string, owner: string, leaseMs: number): boolean
+  getJob(id: string): JobRow | undefined
+}
+
+/**
+ * #1389: what a worker process needs — to claim, to renew, to settle the lease it
+ * holds at shutdown, and to leave the forced-release reason on the job's own
+ * trail. Narrow on purpose: a fake with these methods drives the loop.
+ */
+export interface WorkerStore extends LeaseHeartbeatStore {
+  countRunningJobs(): number
+  claimQueuedJob(owner: string, leaseMs: number): JobRow | undefined
+  /**
+   * #247's guarded transition: the row leaves its dispatch and the attempt it
+   * started is finalised in the same transaction, both fenced on the lease
+   * epoch. A worker whose lease was taken over loses the transition and writes
+   * nothing, so the shutdown release cannot clear somebody else's claim.
+   */
+  claimJobTerminal(
+    jobId: string,
+    status: string,
+    fingerprint: string | null,
+    patch: Record<string, unknown>,
+    attempt?: { epoch: number; outcome: 'succeeded' | 'failed' | 'reaped'; error?: string | null },
+  ): boolean
+  recordJobEvent(input: {
+    jobId: string
+    repoId?: string | null
+    userId?: string | null
+    kind: string
+    step?: string | null
+    meta?: string | null
+  }): void
+  audit(userId: string | null, action: string, detail?: string | null): void
+}
+
 /** The job lifecycle a route reads: rows, pages, decisions, and the dispatch facts the dashboard renders. */
 export interface JobsStore {
   activeJobForRepo(repoId: string): JobRow | undefined

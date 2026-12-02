@@ -1,5 +1,5 @@
 import type { Config } from '../config.js'
-import { claimNextQueued } from './dispatch.js'
+import { claimNextQueued, JOB_LEASE_MS } from './dispatch.js'
 import { JobSpans } from './jobSpans.js'
 import type { AlertView, JobRow, RepoRow, ScheduleOccurrenceRow, SecurityFindingWrite, Store, UserRow } from '../db.js'
 import { formatReviewOutcomeDetail, formatReviewOverrideDetail } from '../db.js'
@@ -1593,10 +1593,10 @@ export class Jobs {
       // heartbeat as soon as the agent is up, and a queued row may not accept one.
       // #247: the attempt row commits with that transition, so a crash from here
       // on has a dispatch record the stale sweep can close as `reaped`.
-      const attempt = this.store.startJobAttempt(job.id, 'inline', 5 * 60_000)
+      const attempt = this.store.startJobAttempt(job.id, 'inline', JOB_LEASE_MS)
       if (attempt === undefined) return { ok: false, job: this.store.getJob(job.id), error: '任务已被派发或结束' }
       attemptEpoch = attempt.epoch
-      this.leaseHeartbeats.start(this.store, job.id, 'inline', 5 * 60_000)
+      this.leaseHeartbeats.start(this.store, job.id, 'inline', JOB_LEASE_MS)
       observeHistogram('fledge_job_queue_seconds', Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000), { kind }, 'Time from enqueue to dispatch')
       this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: user.id, kind: 'job.running', step: kind })
       if (kind === 'review') this.store.updateRepo(repo.id, { last_review_status: 'running' })
@@ -4706,7 +4706,7 @@ export class Jobs {
   // path in enqueue() stays the default; QUEUE_DISPATCH turns this on.
   private async dispatchQueued(): Promise<void> {
     const worker = `worker:${process.pid}`
-    const leaseMs = 5 * 60_000
+    const leaseMs = JOB_LEASE_MS
     for (;;) {
       // #1387: the claim decision lives in `src/jobs/dispatch.ts`, typed against
       // `QueueStore`, so it can be driven by a fake store with no SQLite in it.
@@ -4716,7 +4716,7 @@ export class Jobs {
     }
   }
 
-  private async dispatchClaimed(job: JobRow, worker: string): Promise<void> {
+  async dispatchClaimed(job: JobRow, worker: string, options: { heartbeat?: boolean } = {}): Promise<void> {
     const kind = job.kind as JobKind
     const repo = this.store.getRepo(job.repo_id)
     const user = this.store.userById(job.user_id)
@@ -4815,9 +4815,9 @@ export class Jobs {
       dispatchJob = this.store.getJob(job.id) ?? job
     }
     // #247: the attempt row and the running transition are one commit.
-    const attempt = this.store.startJobAttempt(job.id, worker, 5 * 60_000)
+    const attempt = this.store.startJobAttempt(job.id, worker, JOB_LEASE_MS)
     if (attempt === undefined) return
-    this.leaseHeartbeats.start(this.store, job.id, worker, 5 * 60_000)
+    if (options.heartbeat !== false) this.leaseHeartbeats.start(this.store, job.id, worker, JOB_LEASE_MS)
     observeHistogram('fledge_job_queue_seconds', Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000), { kind }, 'Time from enqueue to dispatch')
     this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: user.id, kind: 'job.running', step: kind })
     if (kind === 'review') this.store.updateRepo(repo.id, { last_review_status: 'running' })

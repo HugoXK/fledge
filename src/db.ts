@@ -7780,11 +7780,11 @@ export class Store {
     return timedQuery(this.slowQueryMs, sql, () => Number(this.dialect.prepare(sql).run(...clean(params)).changes ?? 0), (changes) => changes)
   }
 
-  // The terminal transition is the callback idempotency key: only the delivery
-  // that moves the row out of queued/running may run side effects. When the
-  // caller names the attempt it owns (#247), the same transaction finalises that
-  // attempt, and the guarded UPDATE also compares the lease epoch — so a worker
-  // whose lease was taken over loses the transition instead of writing it.
+  // The guarded transition and the idempotency key behind it: only the holder of
+  // the current lease epoch may move the row out of queued/running, and only that
+  // holder runs the side effects. When the caller names the attempt it owns
+  // (#247) the same transaction finalises it; the worker's shutdown requeue
+  // (#1389) is this write with status `queued`.
   claimJobTerminal(jobId: string, status: string, fingerprint: string | null, patch: Record<string, unknown>, attempt?: { epoch: number; outcome: Exclude<JobAttemptStatus, 'running'>; error?: string | null }): boolean {
     return this.transaction(() => {
       const entries = Object.entries(redactJobText({ ...patch, status, ...(fingerprint === null ? {} : { callback_fingerprint: fingerprint }) })).filter(([, value]) => value !== undefined)
