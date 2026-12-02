@@ -159,6 +159,36 @@ The callback answers:
   result, or it passed the hard timeout. Do not retry; a retry cannot change it;
 - `400` — the payload is invalid (for example a bad branch name).
 
+A callback may also carry `toolEvents`, the tool calls the run made:
+
+```json
+{
+  "status": "running",
+  "summary": "two files read",
+  "toolEvents": [
+    { "name": "read_file", "callId": "call-1", "outcome": "ok", "at": "2026-12-02T12:00:00.000Z" }
+  ]
+}
+```
+
+At most 200 entries per body. `name` is a non-empty string, `callId` matches
+`[A-Za-z0-9_.:-]{1,128}`, `outcome` is `ok` or `error`, and `at` is the time the
+call started (an unreadable or future value is read as "now"). One entry is one
+call: Fledge records each as one `execute_tool <name>` span in the job's trace,
+a child of the stage it belongs to, with exactly the five attributes
+[docs/observability.md](../docs/observability.md#genai-span-and-attribute-contract)
+lists for a tool call. The call's arguments and result are never part of the
+record, so the bridge must not send them. One `callId` is one call for the life
+of the job: a repeated id inside one body is one call, and the same id in a
+later delivery adds no second span and answers
+`{ "ok": true, "duplicate": true }`, so a retried delivery does not double the
+trace. An entry that breaks the shape answers `400 bad_tool_event: <field>`;
+a body that carries `toolEvents` when the job has no stage on record (a restart
+between dispatch and the callback) answers `409 no_active_stage` and is recorded
+as a `job.tool_event` job event.
+
+The sender on the bridge side is a separate change: `Refs #1406`.
+
 Send the final callback before `timeoutMinutes` (90 by default). A heartbeat
 never extends that deadline: it only postpones the stall sweep.
 
