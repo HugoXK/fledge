@@ -137,3 +137,50 @@ test('node:sqlite stays behind the measured set of driver modules, and never in 
     assert.equal(importers.includes(seam), false, `${seam} must not reach the driver directly`)
   }
 })
+
+// #1411 acceptance 6: `src/store.ts` ends with a compile-time pin — the concrete
+// `Store` must satisfy every group `AppStore` composes — and nothing asserted that
+// the pin survives an edit. Delete its last two lines today and every build stays
+// green, because a pin that asks no question cannot fail one. These cases read the
+// committed text: `tsc` checks the pin while it is there; this checks that it is
+// still there, and still applied. Whitespace is flattened first, so a harmless
+// re-wrap stays green and a deleted or weakened pin does not.
+// Commented-out declarations are stripped before matching: a pin that has been
+// commented out is exactly the edit this suite exists to catch, and a raw text
+// search would count it as present.
+const storeFlat = readFileSync(new URL('../src/store.ts', import.meta.url), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, ' ')
+  .replace(/\/\/[^\n]*/g, ' ')
+  .replace(/\s+/g, ' ')
+
+// `assert.match` on the whole file prints ~20 KB of flattened source in the
+// failure report, so the missing declaration is the message instead.
+function assertPin(pattern: RegExp, what: string): void {
+  assert.ok(pattern.test(storeFlat), `${what} is missing from src/store.ts, or weakened`)
+}
+
+test('the seam pin requires true, not any value', () => {
+  assertPin(/type _RequireTrue<T extends true> = T(?![\w<])/, '`type _RequireTrue<T extends true> = T`')
+})
+
+test('the seam pin is exported and still compares the concrete Store to AppStore', () => {
+  assertPin(
+    /export type StoreSatisfiesAppStore = Store extends AppStore \? true : false(?![\w<])/,
+    '`export type StoreSatisfiesAppStore = Store extends AppStore ? true : false`',
+  )
+})
+
+test('the seam pin is applied, not merely declared', () => {
+  assertPin(
+    /type _StoreSatisfiesAppStore = _RequireTrue<StoreSatisfiesAppStore>(?![\w<])/,
+    '`type _StoreSatisfiesAppStore = _RequireTrue<StoreSatisfiesAppStore>`',
+  )
+})
+
+test('AppStore still composes the settings and events groups the pin covers', () => {
+  const extended = /export interface AppStore extends ([^{]+) \{/.exec(storeFlat)?.[1]
+  assert.ok(extended, 'AppStore no longer declares an extends list')
+  for (const group of ['SettingsStore', 'EventsStore']) {
+    assert.match(extended, new RegExp(`\\b${group}\\b`), `AppStore must still extend ${group}`)
+  }
+})
