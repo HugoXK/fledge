@@ -152,9 +152,9 @@ test('the role backfill runs once and future schema versions are refused', () =>
     assert.equal(reopened.getRepo(repo.id)?.repo_role, 'maintainer')
     assert.notEqual(reopened.getRepo(repo.id)?.role_checked_at, null)
     // The job-attempts table moved the build's schema to 46, the release run
-    // analysis to 47, policy documents to 49 and the appearance preference to 50,
-    // so the first refused version is 51.
-    reopened.run('PRAGMA user_version = 51;')
+    // analysis to 47, policy documents to 49, the appearance preference to 50
+    // and review routing to 51, so the first refused version is 52.
+    reopened.run('PRAGMA user_version = 52;')
     reopened.close()
 
     assert.throws(() => new Store(path), /newer than this build/)

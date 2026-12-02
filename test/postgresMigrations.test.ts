@@ -162,12 +162,14 @@ test('a database from a newer build is refused instead of migrated', async () =>
 // version this build cannot read — answered "database is current" and exited 0,
 // while `--apply` on the same database refused it. Status has to carry the fact.
 test('a database from a newer build is reported as newer, not as current', async () => {
+  const migrations = loadMigrations()
+  const newerVersion = migrations.length + 1
   const database = new FakeDatabase()
   database.hasTable = true
-  database.versions = [1, 2]
+  database.versions = [...migrations.map((migration) => migration.version), newerVersion]
   const status = await migrationStatus(database)
   assert.deepEqual(status.pending, [], 'nothing is pending, which is why "current" was the wrong answer')
-  assert.deepEqual(status.newer, { applied: 2, supported: 1 })
+  assert.deepEqual(status.newer, { applied: newerVersion, supported: migrations.length })
   await assert.rejects(assertSchemaCurrent(database), SchemaNewerError)
   assert.deepEqual(database.writes(), [], 'a newer schema is still read only')
 })
@@ -177,22 +179,27 @@ test('a database from a newer build is reported as newer, not as current', async
 // and a CREATE that loses to a concurrent runner is a resolved race, not a
 // crash, because the loser's migration file is `IF NOT EXISTS` all the way down.
 test('a version another runner recorded is not claimed as this run\'s work', async () => {
+  const migrations = loadMigrations()
+  const done = migrations.slice(0, -1).map((migration) => migration.version)
+  const raced = migrations[migrations.length - 1]!.version
   const database = new FakeDatabase()
-  database.raceInsertVersion = 1
+  database.versions = [...done]
+  database.raceInsertVersion = raced
   const claimed: number[] = []
-  const result = await applyMigrations(database, loadMigrations(), { onApplied: (migration) => claimed.push(migration.version) })
+  const result = await applyMigrations(database, migrations, { onApplied: (migration) => claimed.push(migration.version) })
   assert.deepEqual(result.ran, [], 'this run recorded nothing')
   assert.deepEqual(claimed, [], 'and it does not report the file as applied')
-  assert.deepEqual(result.applied, [1], 'the database has the version, recorded by the other runner')
-  assert.deepEqual(database.versions, [1], 'the ledger holds one row, not two')
+  assert.deepEqual(result.applied, migrations.map((migration) => migration.version), 'the database has the version, recorded by the other runner')
+  assert.deepEqual(database.versions, migrations.map((migration) => migration.version), 'the ledger holds one row per version, not two')
 })
 
 test('a runner that loses the CREATE race converges instead of crashing', async () => {
+  const migrations = loadMigrations()
   const database = new FakeDatabase()
   database.raceCreate = true
   const result = await applyMigrations(database)
-  assert.deepEqual(result.applied, [1], 'the schema is at version 1 exactly once')
-  assert.deepEqual(database.versions, [1], 'the ledger holds one row, not two')
+  assert.deepEqual(result.applied, migrations.map((migration) => migration.version), 'the schema is at every version exactly once')
+  assert.deepEqual(database.versions, migrations.map((migration) => migration.version), 'the ledger holds one row per version, not two')
 })
 
 test('a CREATE that fails and still leaves no table is an error, not a resolved race', async () => {
@@ -317,7 +324,7 @@ async function withPool<T>(run: (database: MigrationDatabase) => Promise<T>): Pr
 
 async function resetPostgres(database: MigrationDatabase): Promise<void> {
   if (!PG_ALLOW_DROP) throw new Error('resetPostgres: FLEDGE_TEST_PG_ALLOW_DROP is not 1')
-  await database.query('DROP TABLE IF EXISTS jobs, events, fledge_migrations CASCADE')
+  await database.query('DROP TABLE IF EXISTS review_routing, jobs, events, fledge_migrations CASCADE')
 }
 
 test('postgres: a pending database refuses, apply once migrates, and apply again is a no-op', integration, async () => {
@@ -342,10 +349,11 @@ test('postgres: status calls a schema newer than this build newer, not current',
   await withPool(async (database) => {
     await resetPostgres(database)
     await applyMigrations(database)
-    await database.query('INSERT INTO fledge_migrations (version, name) VALUES (2, $1)', ['from-a-newer-build'])
+    const newerVersion = loadMigrations().length + 1
+    await database.query('INSERT INTO fledge_migrations (version, name) VALUES ($1, $2)', [newerVersion, 'from-a-newer-build'])
     const status = await migrationStatus(database)
     assert.deepEqual(status.pending, [], 'nothing is pending — that is why "current" was the wrong answer')
-    assert.deepEqual(status.newer, { applied: 2, supported: loadMigrations().length })
+    assert.deepEqual(status.newer, { applied: newerVersion, supported: loadMigrations().length })
     await assert.rejects(assertSchemaCurrent(database), SchemaNewerError)
   })
 })

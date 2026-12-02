@@ -63,6 +63,7 @@ import { addMinutes, nowIso } from '../lib/time.js'
 import { GithubClient, GithubError, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken } from '../repos/github.js'
 import { GithubApp } from '../repos/app.js'
 import { parsePrUrl } from './prUrl.js'
+import { queueRoutedReview } from './reviewRouting.js'
 import { promoteDiscoveredIssue } from './discoveryPromotion.js'
 import { buildCarryOver, buildRunDigest, carryOverPullState, decideNextJob, failureStreak, lastDurationMs, lastWorkSucceeded, MIN_DISCOVERY_INTERVAL_MINUTES, parseCarryOverLink, type CarryOverReader, type OutputKind } from './continuity.js'
 import { clearIdleWithWork, readySinceMs, recordBlockedDispatch, recordDispatched, recordLeaseAge, type DispatchBlockReason } from './automationHealth.js'
@@ -1111,7 +1112,7 @@ export class Jobs {
     return traceId
   }
 
-  async enqueue(repo: RepoRow, trigger: 'manual' | 'schedule' | 'followup', goalOverride?: string, kind: JobKind = 'iterate', options: { branch?: string; prUrl?: string; baseBranch?: string; workItemId?: string; priority?: number; retryAttempt?: number; retryOf?: string; ownerStarted?: boolean; workType?: string; actorRole?: string } = {}): Promise<EnqueueResult> {
+  async enqueue(repo: RepoRow, trigger: 'manual' | 'schedule' | 'followup', goalOverride?: string, kind: JobKind = 'iterate', options: { branch?: string; prUrl?: string; baseBranch?: string; workItemId?: string; jobId?: string; priority?: number; retryAttempt?: number; retryOf?: string; ownerStarted?: boolean; workType?: string; actorRole?: string } = {}): Promise<EnqueueResult> {
     // #283: the platform stop outranks every other refusal. It is checked first,
     // above the work-type resolution and the per-repository and per-role gates, so
     // the answer says the platform is stopped rather than naming a work type or
@@ -1247,7 +1248,7 @@ export class Jobs {
     const goalBody = preflightWarning === '' ? rawGoal : `${rawGoal}\n\nPreflight: ${preflightWarning}. Sync the fork before creating the working branch.`
     const goal = `${goalBody.slice(0, Math.max(0, 4000 - dataTail.length))}${dataTail}`.slice(0, 4000)
     const continuityUsed = carryOver !== ''
-    const jobId = `job_${randomToken(10)}`
+    const jobId = options.jobId ?? `job_${randomToken(10)}`
     const callbackSecret = randomToken(24)
     const callbackHash = sha256Hex(callbackSecret)
     // #942: the rule lives on the store, so the refusal and the scheduler
@@ -3227,13 +3228,7 @@ export class Jobs {
   }
 
   private async autoQueueReview(jobId: string): Promise<void> {
-    const job = this.store.getJob(jobId)
-    if (job === undefined || job.kind !== 'iterate' || job.pr_url === null) return
-    const repo = this.store.getRepo(job.repo_id)
-    if (repo === undefined || repo.reviewer_enabled !== 1 || repo.can_review !== 1) return
-    if (this.store.activeJobForRepo(repo.id) !== undefined) return
-    const result = await this.enqueue(repo, 'schedule', undefined, 'review', job.work_item_id === null ? {} : { workItemId: job.work_item_id })
-    if (result.ok) this.store.audit(job.user_id, 'review.auto_queued', `${job.id} -> ${result.job?.id ?? ''}`)
+    await queueRoutedReview({ store: this.store, config: this.config, githubApp: this.githubApp, jobId, enqueue: (repo, options) => this.enqueue(repo, 'schedule', undefined, 'review', options) })
   }
 
   private async afterSucceeded(job: JobRow, prUrl: string | undefined, issueUrl: string | undefined, claimed: Attribution | null): Promise<void> {

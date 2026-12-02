@@ -1,0 +1,312 @@
+// #1395: the review packet and the persisted routing decision. The packet is
+// rendered from the stored row, never recomputed from a live `CODEOWNERS`, so
+// the replay cases below rewrite the file after the decision and still read the
+// answer the decision saw.
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { Store } from '../src/db.js'
+import {
+  getReviewRouting,
+  getReviewRoutingByJob,
+  insertReviewRouting,
+  reviewRoutingLoad,
+} from '../src/db/reviewRouting.js'
+import { REVIEW_LOAD_LIMIT, buildReviewPacket, queueRoutedReview } from '../src/jobs/reviewRouting.js'
+import { makeTerminalJob, makeUser } from './helpers.js'
+
+const AUTH = { '.github/CODEOWNERS': '/src/auth/ @Auth-Owner\n/src/jobs/ @jobs-owner\n' }
+
+function packet(overrides: Partial<Parameters<typeof buildReviewPacket>[0]> = {}) {
+  return buildReviewPacket({
+    changedPaths: ['src/auth/session.ts'],
+    files: AUTH,
+    maintainer: 'maintainer',
+    load: {},
+    ...overrides,
+  })
+}
+
+test('an auth path names the matched owner, the rule file and its line', () => {
+  const decision = packet()
+  assert.deepEqual(decision.requiredOwners, ['Auth-Owner'], 'the rule is the source of the required owner, not a global roster')
+  assert.equal(decision.reviewer, 'Auth-Owner', 'the matched owner is assigned')
+  assert.equal(decision.rulePath, '.github/CODEOWNERS')
+  assert.equal(decision.ruleLine, 1)
+  assert.equal(decision.fallbackReason, null)
+})
+
+test('an unmatched path records the maintainer fallback by name', () => {
+  const decision = packet({ changedPaths: ['README.md'] })
+  assert.deepEqual(decision.requiredOwners, [])
+  assert.equal(decision.reviewer, 'maintainer')
+  assert.equal(decision.fallbackReason, 'no-rule-maintainer-fallback')
+  assert.equal(decision.rulePath, null)
+})
+
+test('a missing CODEOWNERS is the same maintainer fallback, not an error', () => {
+  const decision = packet({ files: {} })
+  assert.equal(decision.fallbackReason, 'no-rule-maintainer-fallback')
+  assert.equal(decision.reviewer, 'maintainer')
+})
+
+test('an overloaded owner is skipped only with the token and the figure behind it', () => {
+  const decision = packet({
+    files: { CODEOWNERS: '/src/auth/ @heavy\n' },
+    load: { heavy: REVIEW_LOAD_LIMIT },
+  })
+  assert.equal(decision.reviewer, 'maintainer', 'the overloaded owner is not assigned')
+  assert.equal(decision.fallbackReason, 'owner-overloaded')
+  assert.equal(decision.loadAtDecision, REVIEW_LOAD_LIMIT, 'the row keeps the load that triggered the skip')
+})
+
+test('an owner below the limit is assigned without a fallback token', () => {
+  const decision = packet({
+    files: { CODEOWNERS: '/src/auth/ @heavy\n' },
+    load: { heavy: REVIEW_LOAD_LIMIT - 1 },
+  })
+  assert.equal(decision.reviewer, 'heavy')
+  assert.equal(decision.fallbackReason, null)
+  assert.equal(decision.loadAtDecision, REVIEW_LOAD_LIMIT - 1)
+})
+
+test('a rule naming several individuals takes the first owner below the limit', () => {
+  const decision = packet({
+    files: { CODEOWNERS: '/src/auth/ @first @second\n' },
+    load: { first: REVIEW_LOAD_LIMIT, second: 0 },
+  })
+  assert.equal(decision.reviewer, 'second')
+  assert.equal(decision.fallbackReason, null)
+})
+
+test('a team-only rule is never load-skipped and records `team-entry-unexpanded`', () => {
+  const decision = packet({
+    files: { CODEOWNERS: '/src/auth/ @org/auth-team\n' },
+    load: { 'org/auth-team': 99 },
+  })
+  assert.deepEqual(decision.requiredOwners, [], 'a team entry has no approvable login to store')
+  assert.equal(decision.reviewer, 'maintainer')
+  assert.equal(decision.fallbackReason, 'team-entry-unexpanded')
+  assert.equal(decision.loadAtDecision, null, 'the rule was skipped for its shape, not its load')
+})
+
+test('a mixed rule routes to its individual owner and never load-checks the team', () => {
+  const decision = packet({
+    files: { CODEOWNERS: '/src/auth/ @org/auth-team @solo\n' },
+    load: { 'org/auth-team': 99 },
+  })
+  assert.equal(decision.reviewer, 'solo')
+  assert.equal(decision.fallbackReason, null)
+})
+
+test('an address-only rule cannot be routed and records `owner-unavailable`', () => {
+  const decision = packet({ files: { CODEOWNERS: '/src/auth/ auth@example.com\n' } })
+  assert.equal(decision.reviewer, 'maintainer')
+  assert.equal(decision.fallbackReason, 'owner-unavailable')
+})
+
+test('the stored decision replays without re-reading CODEOWNERS', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const repo = store.createRepo({ id: 'repo_routing_replay', userId: user.id, owner: 'octo', name: 'replay', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const decision = packet()
+    insertReviewRouting(store, {
+      repoId: repo.id,
+      jobId: 'job_review_replay',
+      prUrl: 'https://github.com/octo/replay/pull/7',
+      decidedAt: '2026-12-02T06:00:00.000Z',
+      ...decision,
+    })
+    // The file changed after the decision: the row must not follow it.
+    const rewritten = { '.github/CODEOWNERS': '/src/auth/ @someone-else\n' }
+    assert.equal(packet({ files: rewritten }).reviewer, 'someone-else')
+    const replayed = getReviewRouting(store, repo.id, 'https://github.com/octo/replay/pull/7')
+    assert.ok(replayed !== undefined)
+    assert.deepEqual(replayed.required_owners, ['Auth-Owner'])
+    assert.equal(replayed.reviewer, 'Auth-Owner')
+    assert.equal(replayed.rule_path, '.github/CODEOWNERS')
+    assert.equal(replayed.rule_line, 1)
+  } finally {
+    store.close()
+  }
+})
+
+test('two repositories never share a packet', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const repoA = store.createRepo({ id: 'repo_routing_a', userId: user.id, owner: 'octo', name: 'a', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const repoB = store.createRepo({ id: 'repo_routing_b', userId: user.id, owner: 'octo', name: 'b', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const prUrl = 'https://github.com/octo/shared/pull/1'
+    insertReviewRouting(store, { repoId: repoA.id, jobId: 'job_a', prUrl, decidedAt: '2026-12-02T06:00:00.000Z', ...packet({ files: { CODEOWNERS: '/src/auth/ @a-owner\n' } }) })
+    insertReviewRouting(store, { repoId: repoB.id, jobId: 'job_b', prUrl, decidedAt: '2026-12-02T06:00:00.000Z', ...packet({ files: { CODEOWNERS: '/src/auth/ @b-owner\n' } }) })
+    assert.deepEqual(getReviewRouting(store, repoA.id, prUrl)?.required_owners, ['a-owner'])
+    assert.deepEqual(getReviewRouting(store, repoB.id, prUrl)?.required_owners, ['b-owner'])
+  } finally {
+    store.close()
+  }
+})
+
+test('load counts only queued or running review jobs, per reviewer', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const makeRepo = (suffix: string) => store.createRepo({ id: `repo_routing_load_${suffix}`, userId: user.id, owner: 'octo', name: `load-${suffix}`, defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const queuedRepo = makeRepo('queued')
+    const runningRepo = makeRepo('running')
+    const doneRepo = makeRepo('done')
+    const queued = store.createJob({ id: 'job_load_queued', repoId: queuedRepo.id, userId: user.id, trigger: 'schedule', goal: 'review', callbackHash: 'h1', platformTokenHash: '', kind: 'review' })
+    const running = store.createJob({ id: 'job_load_running', repoId: runningRepo.id, userId: user.id, trigger: 'schedule', goal: 'review', callbackHash: 'h2', platformTokenHash: '', kind: 'review' })
+    store.updateJob(running.id, { status: 'running' })
+    const done = makeTerminalJob(store, { id: 'job_load_done', repoId: doneRepo.id, userId: user.id, trigger: 'schedule', goal: 'review', callbackHash: 'h3', platformTokenHash: '', kind: 'review' })
+    for (const job of [queued, running, done]) {
+      insertReviewRouting(store, { repoId: job.repo_id, jobId: job.id, prUrl: `https://github.com/octo/load/pull/${job.id}`, decidedAt: '2026-12-02T06:00:00.000Z', requiredOwners: ['heavy'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'heavy', fallbackReason: null, loadAtDecision: 0 })
+    }
+    assert.equal(reviewRoutingLoad(store).heavy, 2, 'the finished job is not load')
+  } finally {
+    store.close()
+  }
+})
+
+test('a token is only stored with a reviewer, and a reviewer always has one', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const repo = store.createRepo({ id: 'repo_routing_token', userId: user.id, owner: 'octo', name: 'token', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const base = { repoId: repo.id, jobId: 'job_token', prUrl: 'https://github.com/octo/token/pull/1', decidedAt: '2026-12-02T06:00:00.000Z', requiredOwners: [], rulePath: null, ruleLine: null, loadAtDecision: null }
+    assert.throws(() => insertReviewRouting(store, { ...base, reviewer: null, fallbackReason: 'owner-overloaded' }), /fallback/)
+    assert.throws(() => insertReviewRouting(store, { ...base, reviewer: null, fallbackReason: null }), /reviewer/)
+    insertReviewRouting(store, { ...base, reviewer: null, fallbackReason: 'no-rule-maintainer-fallback' })
+    assert.equal(getReviewRouting(store, repo.id, base.prUrl)?.reviewer, null)
+  } finally {
+    store.close()
+  }
+})
+
+function routingFixture(): {
+  store: Store
+  jobId: string
+  repoId: string
+  prUrl: string
+  reader: { codeowners: () => Promise<Record<string, string>>; changedPaths: () => Promise<string[]> }
+} {
+  const store = new Store(':memory:')
+  const user = makeUser(store)
+  const repo = store.createRepo({ id: 'repo_routing_queue', userId: user.id, owner: 'octo', name: 'queue', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: true })
+  const job = makeTerminalJob(store, { id: 'job_routing_iterate', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'iterate', callbackHash: 'h', platformTokenHash: '', kind: 'iterate' })
+  const prUrl = 'https://github.com/octo/queue/pull/3'
+  store.updateJob(job.id, { pr_url: prUrl })
+  return {
+    store,
+    jobId: job.id,
+    repoId: repo.id,
+    prUrl,
+    reader: { codeowners: async () => AUTH, changedPaths: async () => ['src/auth/session.ts'] },
+  }
+}
+
+test('the routing row exists before the review job is enqueued', async () => {
+  const fixture = routingFixture()
+  try {
+    let atEnqueue = undefined as ReturnType<typeof getReviewRoutingByJob>
+    let queuedId: string | undefined
+    await queueRoutedReview({
+      store: fixture.store,
+      jobId: fixture.jobId,
+      reader: fixture.reader,
+      enqueue: async (_repo, options) => {
+        queuedId = options.jobId
+        atEnqueue = options.jobId === undefined ? undefined : getReviewRoutingByJob(fixture.store, options.jobId)
+        return { ok: true }
+      },
+    })
+    assert.ok(queuedId !== undefined)
+    assert.ok(atEnqueue !== undefined, 'the row is written before the enqueue returns')
+    assert.equal(atEnqueue.job_id, queuedId)
+    assert.equal(atEnqueue.pr_url, fixture.prUrl)
+    assert.equal(atEnqueue.reviewer, 'Auth-Owner')
+    assert.equal(atEnqueue.fallback_reason, null)
+  } finally {
+    fixture.store.close()
+  }
+})
+
+test('a refused enqueue removes the decision instead of leaving a phantom review', async () => {
+  const fixture = routingFixture()
+  try {
+    await queueRoutedReview({
+      store: fixture.store,
+      jobId: fixture.jobId,
+      reader: fixture.reader,
+      enqueue: async () => ({ ok: false, error: 'busy', code: 'JOB_ACTIVE' }),
+    })
+    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined)
+  } finally {
+    fixture.store.close()
+  }
+})
+
+test('a failed read queues the review without inventing an owner', async () => {
+  const fixture = routingFixture()
+  try {
+    let enqueued = false
+    await queueRoutedReview({
+      store: fixture.store,
+      jobId: fixture.jobId,
+      reader: {
+        codeowners: async () => {
+          throw new Error('github down')
+        },
+        changedPaths: async () => [],
+      },
+      enqueue: async () => {
+        enqueued = true
+        return { ok: true }
+      },
+    })
+    assert.equal(enqueued, true, 'the review is not blocked by a routing read')
+    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no decision is fabricated')
+  } finally {
+    fixture.store.close()
+  }
+})
+
+// #1395 Security ②: one parse per decision. A decision reads the located file
+// once and then matches every changed path against the same rules.
+test('a decision reads the located CODEOWNERS once, however many paths it judges', () => {
+  let reads = 0
+  const files = new Proxy(
+    { '.github/CODEOWNERS': '/src/ @root\n' } as Record<string, string>,
+    {
+      get(target, key, receiver) {
+        if (key === '.github/CODEOWNERS') reads += 1
+        return Reflect.get(target, key, receiver) as string | undefined
+      },
+    },
+  )
+  const changedPaths = Array.from({ length: 50 }, (_, index) => `src/mod${String(index)}.ts`)
+  const decision = buildReviewPacket({ changedPaths, files, maintainer: 'maintainer', load: {} })
+  assert.equal(reads, 1, 'the file is parsed once for the whole decision')
+  assert.deepEqual(decision.requiredOwners, ['root'])
+})
+
+// #1395 Security ④: an enqueue that throws is a refusal, not an escape. The
+// stored decision must not outlive the review job that was never created.
+test('an enqueue that throws removes the decision instead of leaving it behind', async () => {
+  const fixture = routingFixture()
+  try {
+    await queueRoutedReview({
+      store: fixture.store,
+      jobId: fixture.jobId,
+      reader: fixture.reader,
+      enqueue: async () => {
+        throw new Error('store is locked')
+      },
+    })
+    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no row survives a throw')
+  } finally {
+    fixture.store.close()
+  }
+})
