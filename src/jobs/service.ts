@@ -1,6 +1,7 @@
 import type { Config } from '../config.js'
 import { claimNextQueued } from './dispatch.js'
 import { JobSpans } from './jobSpans.js'
+import { parseToolEvents } from './toolEvents.js'
 import type { AlertView, JobRow, RepoRow, ScheduleOccurrenceRow, SecurityFindingWrite, Store, UserRow } from '../db.js'
 import { formatReviewOutcomeDetail, formatReviewOverrideDetail } from '../db.js'
 import type { Mailer, MailMessage } from '../email/mailer.js'
@@ -303,6 +304,9 @@ export interface CallbackPayload {
   triage?: unknown
   // #369: the runner's claim that it ran under the sealed bundle it was handed.
   contextBundleHash?: unknown
+  // #1430: the tool calls the bridge ran, one `execute_tool` span each. Absent
+  // for every callback written before the field existed.
+  toolEvents?: unknown
 }
 
 // #1040: the agent reports the base run, so the job classifies it here and
@@ -4260,6 +4264,27 @@ export class Jobs {
     if (status !== 'running' && this.pastHardTimeout(job)) return { ok: false, status: 409, error: 'job timed out' }
     // A queued job has no dispatched worker yet, so a heartbeat may not promote it.
     if (status === 'running' && job.status !== 'running') return { ok: false, status: 409, error: 'job not dispatched' }
+    // #1430: the tool calls the bridge ran. A payload that carries them with no
+    // stage on record is refused, not re-attributed: the alternative is a span
+    // hanging off a stage that never existed, and the refusal is a job event so
+    // the gap is visible. Emission precedes `finish` below, which closes the root
+    // and drops the stage record.
+    const toolEvents = parseToolEvents(payload.toolEvents)
+    if (!toolEvents.ok) return { ok: false, status: 400, error: `bad_tool_event: ${toolEvents.error}` }
+    if (toolEvents.events.length > 0) {
+      if (this.jobSpans.currentStage(jobId) === undefined) {
+        this.store.recordJobEvent({ jobId, repoId: job.repo_id, userId: job.user_id, kind: 'job.tool_event', step: job.kind, meta: 'refused:no_active_stage' })
+        return { ok: false, status: 409, error: 'no_active_stage' }
+      }
+      // One span per call id inside one payload: the bridge retries a call, not
+      // a delivery, so a repeated id in the same body is the same call.
+      const seen = new Set<string>()
+      for (const event of toolEvents.events) {
+        if (seen.has(event.callId)) continue
+        seen.add(event.callId)
+        this.jobSpans.toolEvent(job, event)
+      }
+    }
     // #1124: the verdict belongs to the callback that was accepted, so it is
     // written after the delivery has passed every guard above and claimed its
     // own transition below. A callback answered 4xx writes nothing, and the loser

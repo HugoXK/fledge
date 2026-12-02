@@ -8,9 +8,20 @@ import type { JobRow, Store } from '../db.js'
 import { jobLedgerTotals, type JobLedgerTotals } from '../db/jobTotals.js'
 import { log } from '../lib/log.js'
 import { endSpan, jobTraceId, startSpan, type SpanHandle } from '../lib/otel.js'
+import { toolSpanAttributes, toolSpanName, type ToolEvent } from './toolEvents.js'
+
+interface ActiveStage {
+  name: string
+  span: SpanHandle
+}
 
 export class JobSpans {
   private readonly open = new Map<string, SpanHandle>()
+  // #1430: the stage a tool call belongs to. The bridge reports tool calls on
+  // later requests, and the dispatch stage is over by then (the runner returns
+  // as soon as the bridge accepts), so the last stage opened stays recorded
+  // until the root closes instead of being dropped when its work ends.
+  private readonly stages = new Map<string, ActiveStage>()
 
   constructor(private readonly store: Store) {}
 
@@ -43,6 +54,7 @@ export class JobSpans {
   async stage<T>(job: JobRow, name: string, run: () => Promise<T>, outcome: (value: T) => string): Promise<T> {
     const root = this.root(job)
     const span = startSpan('job.stage', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id, 'fledge.stage': name }, { traceId: root.traceId, parent: root })
+    this.stages.set(job.id, { name, span })
     try {
       const value = await run()
       endSpan(span, 'OK', undefined, { 'fledge.stage.outcome': outcome(value) })
@@ -51,6 +63,34 @@ export class JobSpans {
       endSpan(span, 'ERROR', error instanceof Error ? error.message : String(error), { 'fledge.stage.outcome': 'failed' })
       throw error
     }
+  }
+
+  /** The stage a tool call from this job belongs to, or undefined before any stage. */
+  currentStage(jobId: string): ActiveStage | undefined {
+    return this.stages.get(jobId)
+  }
+
+  /**
+   * #1430: one `execute_tool` client span per reported call, a child of the stage
+   * it belongs to. A call that arrives with no stage on record is refused rather
+   * than attached to a span that does not exist; the caller reports it.
+   */
+  toolEvent(job: JobRow, event: ToolEvent): boolean {
+    const stage = this.stages.get(job.id)
+    if (stage === undefined) return false
+    // The bridge's own `at` is the start time when it can be read and is not in
+    // the future: a call that happened before the callback arrived belongs at
+    // the time it happened, and a clock skew falls back to now.
+    const reported = event.at === '' ? Number.NaN : Date.parse(event.at)
+    const now = Date.now()
+    const span = startSpan(toolSpanName(event), toolSpanAttributes(job.id, stage.name, event), {
+      kind: 3,
+      traceId: stage.span.traceId,
+      parent: stage.span,
+      startedAt: Number.isFinite(reported) && reported <= now ? reported : now,
+    })
+    endSpan(span, event.outcome === 'ok' ? 'OK' : 'ERROR')
+    return true
   }
 
   /**
@@ -81,6 +121,7 @@ export class JobSpans {
       log.warn('job span ledger read failed', { trace: job.id, error: String(error) })
     }
     this.open.delete(job.id)
+    this.stages.delete(job.id)
     const spanStatus = status === 'succeeded' ? 'OK' : 'ERROR'
     const finalize = startSpan('job.stage', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id, 'fledge.stage': 'finalize' }, { traceId: root.traceId, parent: root })
     endSpan(finalize, spanStatus, undefined, { 'fledge.stage.outcome': status })

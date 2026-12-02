@@ -685,6 +685,21 @@ team and the attribution steps that actually happened, so humans can see which
 role claimed, implemented, tested and reviewed the change without a fabricated
 "pending" row. A finished job revokes its job-scoped model token.
 
+A callback may carry `toolEvents`, the tool calls the run made: up to 200
+entries of `{ name, callId, outcome, at }` with `name` a non-empty string,
+`callId` at most 128 characters of `[A-Za-z0-9_.:-]`, `outcome` `ok` or `error`
+and `at` an ISO time (unreadable or future values are read as now). Each entry
+becomes one `execute_tool <name>` span in the job's trace, a child of the stage
+it belongs to, carrying exactly the five attributes
+[observability.md](observability.md#genai-span-and-attribute-contract) lists for
+a tool call; the call's arguments and result are not part of the record. A
+repeated `callId` inside one payload is one call, because a bridge retries a
+call, not a delivery. A malformed entry answers `400 bad_tool_event: <field>`
+and records nothing; `toolEvents` on a job with no stage on record — a restart
+between dispatch and the callback — answers `409 no_active_stage` and writes a
+`job.tool_event` job event naming `refused:no_active_stage`, so the gap is
+visible instead of being attached to a stage that never existed.
+
 A `prUrl` or `issueUrl` is stored only when it names this job's repository:
 `https`, the origin `prOrigin` derives from the repository row (its
 `upstream_html_url`, else `fork_html_url`, else the web host behind
