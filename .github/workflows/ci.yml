@@ -646,15 +646,18 @@ jobs:
       # PostgreSQL checks existence and inserts the type row separately. The
       # command holds an advisory lock, so the second run waits and then finds
       # nothing to do.
-      - name: Two applies at once converge on one ledger row
+      - name: Two applies at once converge on one ledger row per migration
         run: |
           psql "$DATABASE_URL" -c 'DROP TABLE IF EXISTS jobs, events, fledge_migrations CASCADE'
           npm run db:migrate -- --apply & first=$!
           npm run db:migrate -- --apply & second=$!
           wait $first
           wait $second
+          files=$(find db/postgres -maxdepth 1 -name '*.sql' | wc -l)
           rows=$(psql "$DATABASE_URL" -tAc 'SELECT count(*) FROM fledge_migrations')
-          test "$rows" = 1 || { echo "expected one ledger row, got $rows"; exit 1; }
+          test "$rows" = "$files" || { echo "expected $files ledger rows, got $rows"; exit 1; }
+          dupes=$(psql "$DATABASE_URL" -tAc "SELECT count(*) FROM (SELECT version FROM fledge_migrations GROUP BY version HAVING count(*) > 1) d")
+          test "$dupes" = 0 || { echo "duplicate ledger rows for $dupes migration(s)"; exit 1; }
       - name: Reachability, the constraints and the migration contract on a real server
         env:
           FLEDGE_TEST_PG_URL: postgres://fledge@127.0.0.1:5432/fledge
