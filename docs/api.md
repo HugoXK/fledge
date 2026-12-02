@@ -686,11 +686,12 @@ role claimed, implemented, tested and reviewed the change without a fabricated
 "pending" row. A finished job revokes its job-scoped model token.
 
 A callback may carry `toolEvents`, the tool calls the run made: up to 200
-entries of `{ name, callId, outcome, at }` with `name` a non-empty string,
-`callId` at most 128 characters of `[A-Za-z0-9_.:-]`, `outcome` `ok` or `error`
-and `at` an ISO time (unreadable or future values are read as now). Each entry
-becomes one `execute_tool <name>` span in the job's trace, a child of the stage
-it belongs to, carrying exactly the five attributes
+entries of `{ name, callId, outcome, at }` with `name` and `callId` at most 128
+characters of `[A-Za-z0-9_.:-]` (a tool name is a label, not free text, so a
+path, an `Authorization` header or a secret cannot reach the trace through it),
+`outcome` `ok` or `error`, and `at` an ISO time (unreadable or future values are
+read as now). Each entry becomes one `execute_tool <name>` span in the job's
+trace, a child of the stage it belongs to, carrying exactly the five attributes
 [observability.md](observability.md#genai-span-and-attribute-contract) lists for
 a tool call; the call's arguments and result are not part of the record. One
 `callId` is one call for the life of the job: a repeated id inside one payload

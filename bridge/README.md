@@ -171,11 +171,13 @@ A callback may also carry `toolEvents`, the tool calls the run made:
 }
 ```
 
-At most 200 entries per body. `name` is a non-empty string, `callId` matches
-`[A-Za-z0-9_.:-]{1,128}`, `outcome` is `ok` or `error`, and `at` is the time the
-call started (an unreadable or future value is read as "now"). One entry is one
-call: Fledge records each as one `execute_tool <name>` span in the job's trace,
-a child of the stage it belongs to, with exactly the five attributes
+At most 200 entries per body. `name` and `callId` both match
+`[A-Za-z0-9_.:-]{1,128}` — a name is a label, not free text, so a path or an
+`Authorization` header cannot reach the trace through it — `outcome` is `ok` or
+`error`, and `at` is the time the call started (an unreadable or future value is
+read as "now"). One entry is one call: Fledge records each as one
+`execute_tool <name>` span in the job's trace, a child of the stage it belongs
+to, with exactly the five attributes
 [docs/observability.md](../docs/observability.md#genai-span-and-attribute-contract)
 lists for a tool call. The call's arguments and result are never part of the
 record, so the bridge must not send them. One `callId` is one call for the life
