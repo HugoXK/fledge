@@ -1269,11 +1269,30 @@ while the merge gate kept refusing.
   standing check's actual conclusion (`cancelled` vs `failure`) instead of a fixed
   word, because a suite whose newest check is `cancelled` was being described as a
   failed run.
-  `cannot be repainted` stays for the case where no run is coming. This tip ships
-  the plan decision; re-triggering the repair when the awaited run settles is a
-  separate workflow-trigger change, so until that lands the human action after a
-  `STATE=wait` is to re-run `review-gate-repair` at that SHA once the live run has
-  finished.
+  `cannot be repainted` stays for the case where no run is coming. The trigger
+  that answers a settled `STATE=wait` is `review-gate-retrigger`
+  (`.github/workflows/review-gate-retrigger.yml`, `workflow_run` on `pr-lint`
+  completed, #1169), so the action after a `STATE=wait` is to let that run settle
+  rather than re-run `review-gate-repair` by hand.
+
+  What the plan decides from is a **snapshot**, and the snapshot is taken while
+  another workflow may still be settling at the same SHA (#1489). On `#1485` the
+  repair job read a standing `pr-lint` red (attempt 1, failure `15:58:24Z`),
+  answered `cannot be repainted` at `16:23:38Z`, and the re-run it was waiting on
+  published `success` inside the same suite 39 s later: attempt 2 replaces the
+  red check run in suite 11, so by then there was nothing left to repaint — but
+  the job had already failed, and the tip kept a red repair context under three
+  green required checks until someone re-ran the job by hand. A `blocked` plan
+  therefore waits once — `GATE_REPAIR_REREAD_MS`, 20 s by default and clamped to
+  `[0, 60000]` — reads the snapshot again and makes the plan again: a newer
+  attempt that is green answers `nothing to do`, one that is still running
+  answers `STATE=wait`, and only a world that did not move keeps `blocked`.
+  The wait is bounded on purpose. It is one extra read inside the job's
+  five-minute timeout, not a poller: it happens at most once, raises no
+  `run_attempt`, and a second `blocked` is reported as the refusal it is. The
+  plan already reads a superseded red inside one suite correctly
+  (`test/gateRepairSnapshotPlan.test.ts`), so the re-read serves only the case
+  the plan cannot see from one read: a conclusion that had not landed yet.
 
 The comment path is the job `review-gate-comment`, never `review-gate`, and since
 #1350 it lives in its own file, `.github/workflows/review-gate-comment.yml`. Two

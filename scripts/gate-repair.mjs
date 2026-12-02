@@ -20,6 +20,14 @@
 //                                                     paint no review-gate check);
 //   - nothing to repaint                           -> exit 0, no write.
 //
+// #1489: the snapshot the plan is made from is taken at one instant, and another
+// workflow may still be settling at the same SHA, so a `blocked` answer can be
+// stale before it is printed: on `#1485` the `pr-lint` run the job was waiting on
+// went green 39 s after the job failed. Before `blocked` is reported the snapshot
+// is read once more, after a bounded wait, and the plan is made again — one extra
+// read, never a loop. A moved world takes its own branch (`wait`, `none` or a
+// re-run); only a world that did not move keeps `blocked`.
+//
 // It cannot loop: every re-run raises `run_attempt`, and a run above
 // `MAX_REPAIR_ATTEMPT` (2) is never a target again, so one failed run is re-run at
 // most twice (1 -> 2, then 2 -> 3) and the next trigger exits 1 with its name
@@ -37,6 +45,20 @@ const REPO = process.env.GITHUB_REPOSITORY ?? ''
 const API = process.env.GITHUB_API_URL ?? 'https://api.github.com'
 const EVENT = process.env.GITHUB_EVENT_PATH ?? ''
 const CURRENT_RUN = process.env.GITHUB_RUN_ID ?? ''
+
+// #1489: how long the job waits before it reads the snapshot a second time, and
+// only when the first read answered `blocked`. The default covers the 39 s gap
+// `#1485` measured with room to spare inside `review-gate-repair`'s 5-minute
+// timeout; the cap is what keeps this a re-read rather than a poller, and the
+// floor lets a test drive the second read without spending the wait.
+const REREAD_MS = rereadWaitMs(process.env.GATE_REPAIR_REREAD_MS)
+
+function rereadWaitMs(raw) {
+  if (raw === undefined || raw === '') return 20_000
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return 20_000
+  return Math.min(Math.max(Math.trunc(parsed), 0), 60_000)
+}
 
 function stop(code, message) {
   const line = `gate-repair: ${message}`
@@ -80,42 +102,61 @@ const pr = await api(`/repos/${REPO}/pulls/${prNumber}`).catch((error) => stop(1
 const headSha = String(pr.head?.sha ?? '')
 if (headSha === '') stop(1, 'the pull request has no head SHA')
 
-// Check runs answer a wrapper object, not a bare list. `filter=all` is required
-// (#179): the merge gate judges each check suite, so a failure left in the suite
-// of an earlier run still blocks even when a later run's check is green. With
-// `filter=latest` that failure was invisible here, the plan said "nothing to do",
-// and the merge stayed blocked until someone re-ran the old run by hand.
-//
-// One read per required context, not one unfiltered read: every required context
-// is repaintable since #770 (`pr-lint` has owned its own workflow since #753), and
-// each read is small enough that a page limit cannot drop a standing check.
-const checkRuns = []
-for (const spec of REPAIRABLE_CONTEXTS) {
-  const listed = await api(`/repos/${REPO}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(spec.context)}&filter=all&per_page=100`)
-    .catch((error) => stop(1, `cannot read the ${spec.context} check runs at ${headSha}: ${error.message}`))
-  checkRuns.push(...((listed?.check_runs ?? []).filter((check) => check.name === spec.context)))
-}
-const runs = (await api(`/repos/${REPO}/actions/runs?head_sha=${headSha}&per_page=100`)
-  .catch((error) => stop(1, `cannot list the workflow runs at ${headSha}: ${error.message}`)))?.workflow_runs ?? []
+// One read of everything the plan decides from, in the order it needs it. Kept in
+// a function because #1489 reads it twice: the second read only happens when the
+// first answer was `blocked`.
+async function readSnapshot() {
+  // Check runs answer a wrapper object, not a bare list. `filter=all` is required
+  // (#179): the merge gate judges each check suite, so a failure left in the suite
+  // of an earlier run still blocks even when a later run's check is green. With
+  // `filter=latest` that failure was invisible here, the plan said "nothing to do",
+  // and the merge stayed blocked until someone re-ran the old run by hand.
+  //
+  // One read per required context, not one unfiltered read: every required context
+  // is repaintable since #770 (`pr-lint` has owned its own workflow since #753), and
+  // each read is small enough that a page limit cannot drop a standing check.
+  const checkRuns = []
+  for (const spec of REPAIRABLE_CONTEXTS) {
+    const listed = await api(`/repos/${REPO}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(spec.context)}&filter=all&per_page=100`)
+      .catch((error) => stop(1, `cannot read the ${spec.context} check runs at ${headSha}: ${error.message}`))
+    checkRuns.push(...((listed?.check_runs ?? []).filter((check) => check.name === spec.context)))
+  }
+  const runs = (await api(`/repos/${REPO}/actions/runs?head_sha=${headSha}&per_page=100`)
+    .catch((error) => stop(1, `cannot list the workflow runs at ${headSha}: ${error.message}`)))?.workflow_runs ?? []
 
-// A PASS has to know whether each failed run's own job of that context failed, so
-// the jobs of every candidate run are read before the plan is made. There are only
-// a few runs per SHA; the list is bounded by that. #341 widened the set: an
-// above-cap red is repainted from the run behind it, and a live attempt has to be
-// read to answer `wait`, so those runs' jobs are read too — otherwise the plan
-// sees no failed job and reports nothing to do over a tip that cannot merge.
-const jobs = new Map()
-for (const run of runs.filter((candidate) => isRepairCandidateForAny(candidate, CURRENT_RUN) || isBlockingCandidateForAny(candidate, CURRENT_RUN))) {
-  const listed = await api(`/repos/${REPO}/actions/runs/${run.id}/jobs?per_page=100`)
-    .catch((error) => stop(1, `cannot read the jobs of run ${run.id}: ${error.message}`))
-  jobs.set(run.id, listed?.jobs ?? [])
+  // A PASS has to know whether each failed run's own job of that context failed, so
+  // the jobs of every candidate run are read before the plan is made. There are only
+  // a few runs per SHA; the list is bounded by that. #341 widened the set: an
+  // above-cap red is repainted from the run behind it, and a live attempt has to be
+  // read to answer `wait`, so those runs' jobs are read too — otherwise the plan
+  // sees no failed job and reports nothing to do over a tip that cannot merge.
+  const jobs = new Map()
+  for (const run of runs.filter((candidate) => isRepairCandidateForAny(candidate, CURRENT_RUN) || isBlockingCandidateForAny(candidate, CURRENT_RUN))) {
+    const listed = await api(`/repos/${REPO}/actions/runs/${run.id}/jobs?per_page=100`)
+      .catch((error) => stop(1, `cannot read the jobs of run ${run.id}: ${error.message}`))
+    jobs.set(run.id, listed?.jobs ?? [])
+  }
+  return { checkRuns, runs, jobs }
 }
 
 // #1425: `verdictRequired` travels with the outcome so the planner can tell the
 // two sources of a missing timestamp apart — "the caller supplied none" and "this
 // tier has no verdict to supply". Absent means required, so a caller that only
 // forwards `verdictAt` keeps the fail-closed behaviour it had.
-const plan = repairPlan({ expected, checkRuns, runs, jobsFor: (id) => jobs.get(id) ?? [], currentRunId: CURRENT_RUN, verdictAt: outcome.verdictAt, verdictRequired: outcome.verdictRequired !== false })
+function planFor({ checkRuns, runs, jobs }) {
+  return repairPlan({ expected, checkRuns, runs, jobsFor: (id) => jobs.get(id) ?? [], currentRunId: CURRENT_RUN, verdictAt: outcome.verdictAt, verdictRequired: outcome.verdictRequired !== false })
+}
+
+let plan = planFor(await readSnapshot())
+// #1489: `blocked` is a claim about a moment. Read the moment once more before the
+// job fails on it, and let a world that moved answer for itself; a refusal that
+// survives the second read is the one this job reports.
+if (plan.action === 'blocked') {
+  await new Promise((resolve) => setTimeout(resolve, REREAD_MS))
+  const reread = planFor(await readSnapshot())
+  console.log(`gate-repair: re-read the snapshot after ${REREAD_MS}ms — ${plan.action} became ${reread.action} (${reread.reason})`)
+  plan = reread
+}
 if (plan.action === 'none') stop(0, `nothing to do — ${plan.reason} (${expected} expected at ${headSha})`)
 if (plan.action === 'blocked') stop(1, `${headSha} cannot be repainted — ${plan.reason}`)
 // #341: a live attempt is not a failure and must not be re-run. Exit 0 before the
