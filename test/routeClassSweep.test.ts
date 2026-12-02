@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import {
   DESTRUCTIVE_ROUTES,
   EXPENSIVE_ROUTES,
@@ -9,6 +8,7 @@ import {
   routeClassOf,
   routeKey,
 } from '../src/lib/routeClasses.js'
+import { routeSourceFiles } from './routeSources.js'
 
 // #708: this file is the enforcement the card asks for. It reads the route
 // registrations out of `src/app.ts` — not a list, not a count, not a number
@@ -24,13 +24,16 @@ import {
 // registration but four mutating routes, so it is expanded, and a form the reader
 // does not know is refused loudly instead of being skipped.
 
-const APP_SOURCE = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8')
-
 // Comments are removed before the scan: a commented-out registration is not a
 // route, and this file's own explanations quote route shapes.
 function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '')
 }
+
+// #1225: `src/app.ts` is no longer the only file that registers a route; the
+// settings surface lives in `src/routes/settings.ts`. Each file is stripped on
+// its own, so a comment opener inside one file cannot close on the next.
+const APP_SOURCE = routeSourceFiles().map(({ text }) => withoutComments(text)).join('\n')
 
 // The registration forms this reader understands. `all` is the one that carries
 // more than a single method, and a form outside this set is refused rather than
