@@ -346,6 +346,36 @@ for (const [label, value] of [
   })
 }
 
+// #1359, absent-value half: a `null` value and a missing `value` key are the
+// two shapes `?? ''` was there to catch. Without that fallback (or with a guard
+// that stringifies first) both reach `probe('null')` / `probe('undefined')` as
+// unauthenticated requests GitHub answers `401` — the forged pair again. The
+// guard has to refuse them by type, before the backup and before either probe.
+for (const [label, entry] of [
+  ['null', { name: 'GITHUB_TOKEN', value: null, purpose: 'dev' }],
+  ['a missing value key', { name: 'GITHUB_TOKEN', purpose: 'dev' }],
+] as const) {
+  test(`rotate-github-token refuses a GITHUB_TOKEN entry with ${label} and proves nothing`, async () => {
+    const secrets = secretsFile()
+    writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [entry] }))
+    const before = readFileSync(secrets.path)
+    const github = await githubUser()
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, 1, 'an absent old value cannot prove anything, so this is not a rotation')
+      assert.match(result.stderr, /the GITHUB_TOKEN entry has no value; nothing was proven/)
+      assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+      assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+      assert.doesNotMatch(result.stdout, /old token is dead/, 'the run must not claim an old token died')
+      assert.doesNotMatch(result.stdout + result.stderr, /new-secret-token/, 'the new value stays out of the output')
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  })
+}
+
 // No GITHUB_TOKEN entry at all takes the same path: nothing is written, no
 // backup is made, and no proof is claimed for a token that does not exist.
 test('rotate-github-token refuses a secrets file with no GITHUB_TOKEN entry and proves nothing', async () => {
