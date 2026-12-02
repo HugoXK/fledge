@@ -67,7 +67,10 @@ test('the re-read stops at the bound and names what it last saw', async () => {
       waits.push(ms)
     },
   })
-  assert.equal(decision.action, 'none', 'a tip that never concludes does not release in this slot')
+  // #1480 B1: the bound is a named action, not a bare `none` — the Decide step
+  // reads the action, and a `none` here was indistinguishable from a planner
+  // decline, so the met-rule night recorded `failed` with the planner's sentence.
+  assert.equal(decision.action, 'ci-ok-unsettled', 'a tip that never concludes does not release, and says which gate never answered')
   assert.equal(reads, CI_OK_READS - 1, 'the first read is the one the workflow collected, so only the rest are re-reads')
   assert.equal(waits.length, CI_OK_READS - 1)
   assert.match(decision.reason, /still missing/)
