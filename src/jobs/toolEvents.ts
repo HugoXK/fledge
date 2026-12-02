@@ -20,6 +20,11 @@ export type ParsedToolEvents = { ok: true; events: ToolEvent[] } | { ok: false; 
 // keeps an id that could carry a path, a header or a secret out of the span.
 const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/
 
+// The name is not free text either: it is the span name (`execute_tool <name>`)
+// and `gen_ai.tool.name`, so the call id's alphabet is the bound that keeps a
+// path, an Authorization header or a secret out of the operator's trace backend.
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/
+
 // One callback reports one stretch of work; a body that claims more is a retry
 // loop or a mistake, and the span buffer would drop the job's own spans first.
 const MAX_EVENTS = 200
@@ -39,7 +44,7 @@ export function parseToolEvents(raw: unknown): ParsedToolEvents {
     if (entry === null || typeof entry !== 'object') return { ok: false, error: `toolEvents[${index}] must be an object` }
     const value = entry as Record<string, unknown>
     const name = typeof value.name === 'string' ? value.name.trim() : ''
-    if (name === '') return { ok: false, error: `toolEvents[${index}].name must be a non-empty string` }
+    if (!TOOL_NAME.test(name)) return { ok: false, error: `toolEvents[${index}].name must match ${TOOL_NAME.source}` }
     const callId = typeof value.callId === 'string' ? value.callId : ''
     if (!CALL_ID.test(callId)) return { ok: false, error: `toolEvents[${index}].callId must match ${CALL_ID.source}` }
     const outcome = typeof value.outcome === 'string' ? value.outcome : ''

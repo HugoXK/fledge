@@ -1,0 +1,1 @@
+A job callback that names a tool with anything outside `[A-Za-z0-9_.:-]{1,128}` — a path, an `Authorization` header, a secret — is now refused with `400 bad_tool_event` and records nothing, instead of being exported verbatim as the `execute_tool <name>` span name and `gen_ai.tool.name` in the operator's trace backend.

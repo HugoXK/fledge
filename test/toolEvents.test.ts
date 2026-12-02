@@ -41,8 +41,10 @@ test('every malformed entry is refused and names its own field', () => {
   const cases: Array<[unknown, string]> = [
     ['not-an-array', 'toolEvents must be an array'],
     [[null], 'toolEvents[0] must be an object'],
-    [[{}], 'toolEvents[0].name must be a non-empty string'],
-    [[{ name: '  ' }], 'toolEvents[0].name must be a non-empty string'],
+    [[{}], 'toolEvents[0].name must match'],
+    [[{ name: '  ' }], 'toolEvents[0].name must match'],
+    [[{ name: 'read_file path=/home/u/.ssh/id_rsa' }], 'toolEvents[0].name must match'],
+    [[{ name: 'a'.repeat(129) }], 'toolEvents[0].name must match'],
     [[{ name: 'read_file', callId: 'has space' }], 'toolEvents[0].callId must match'],
     [[{ name: 'read_file', callId: '' }], 'toolEvents[0].callId must match'],
     [[{ name: 'read_file', callId: 'c1', outcome: 'maybe' }], 'toolEvents[0].outcome must be one of ok, error'],
@@ -262,5 +264,30 @@ test('a malformed tool event is a 400 that names the field and records nothing',
     } finally {
       restarted.stop()
     }
+  })
+})
+
+test('a tool name that carries a path or an Authorization header is refused before it reaches a span', async () => {
+  const canary = 'read_file path=/home/u/.ssh/id_rsa Authorization: Bearer ghp_CANARY123'
+  let refused: { ok: boolean; status?: number; error?: string } | undefined
+  let jobId = ''
+  await withHarness('tool-name-bound', async (context, harness) => {
+    jobId = context.job.id
+    refused = await harness.jobs.handleCallback(context.job.id, context.callback.secret, { status: 'running', toolEvents: [event({ name: canary, callId: 'call-canary' })] })
+    return { status: 'running' }
+  }, async (harness) => {
+    const result = await harness.jobs.enqueue(harness.store.getRepo(harness.repoId)!, 'manual')
+    assert.equal(result.ok, true, JSON.stringify(result))
+    await flushOtel()
+    const canarySpans = harness.spans.filter((span) => JSON.stringify(span).includes('ghp_CANARY123'))
+    // Red half on the unfixed tree: the delivery is accepted as `{ ok: true }` and
+    // one exported span carries the canary in its name and `gen_ai.tool.name`.
+    assert.deepEqual(
+      { ok: refused?.ok, status: refused?.status, canarySpans: canarySpans.length },
+      { ok: false, status: 400, canarySpans: 0 },
+    )
+    assert.ok(String(refused?.error).startsWith('bad_tool_event: toolEvents[0].name must match'), String(refused?.error))
+    assert.ok(!/id_rsa|Bearer|ghp_/.test(JSON.stringify(harness.spans)), 'no span carries the tool name')
+    assert.equal(harness.store.listJobEvents(jobId).filter((row) => row.kind === 'job.tool_event').length, 0, 'a refused call records nothing')
   })
 })
