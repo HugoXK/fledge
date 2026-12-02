@@ -174,6 +174,58 @@ test('a failing required check blocks the merge', () => {
   assert.equal(decision.reason, 'checks')
 })
 
+// #1440: the hold/changes inputs come from the open-pull-request list read once
+// per pass, so a label added while the tier, the reviews and the checks are
+// fetched is invisible to the merge that follows. The fresh read before the
+// merge carries the labels too; a difference refuses with its own reason.
+test('a hold that lands while the pass reads the tier is skipped, naming the label', () => {
+  const decision = classify({ observedLabels: ['review:approved', 'state:hold'] })
+  assert.equal(decision.action, 'skip')
+  assert.equal(decision.reason, 'labels-moved')
+  assert.equal(decision.detail, 'state:hold')
+})
+
+test('a security-block that lands during the pass is refused like a hold', () => {
+  const decision = classify({ observedLabels: ['security-block'] })
+  assert.equal(decision.action, 'skip')
+  assert.equal(decision.reason, 'labels-moved')
+  assert.equal(decision.detail, 'security-block')
+})
+
+test('a review:changes label that lands during the pass is skipped, naming the label', () => {
+  const decision = classify({ observedLabels: ['review:approved', 'review:changes'] })
+  assert.equal(decision.action, 'skip')
+  assert.equal(decision.reason, 'labels-moved')
+  assert.equal(decision.detail, 'review:changes')
+})
+
+test('a fresh label set that matches the snapshot still enqueues', () => {
+  const decision = classify({ observedLabels: ['review:approved', 'area:ci'] })
+  assert.equal(decision.action, 'enqueue')
+})
+
+test('an unread label set keeps today behaviour instead of inventing a staleness', () => {
+  assert.equal(classify({ observedLabels: null }).action, 'enqueue')
+  assert.equal(classify({}).action, 'enqueue')
+})
+
+test('a moved head outranks a stale label set, so the merge path keeps one staleness reason per cause', () => {
+  const decision = classify({ observedHead: MOVED, observedLabels: ['state:hold'] })
+  assert.equal(decision.action, 'skip')
+  assert.equal(decision.reason, 'head-moved')
+})
+
+test('planMergeClean forwards the fresh label set, so the comparison is reachable from a fixture', () => {
+  const [decision] = planMergeClean({
+    entries: [{ pr: pullRequest(), tier: 'T1', checks: green(), labels: [], observedLabels: ['state:hold'] }],
+    defaultBranch: DEFAULT,
+  }).decisions
+  assert.ok(decision)
+  assert.equal(decision.action, 'skip')
+  assert.equal(decision.reason, 'labels-moved')
+  assert.equal(decision.detail, 'state:hold')
+})
+
 test('a newer non-completed run of a required check blocks an older green', () => {
   const checks: MergeCandidateCheckRun[] = [
     ...green('2026-11-27T00:00:00Z'),

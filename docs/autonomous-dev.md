@@ -199,6 +199,15 @@ green T0/T1 tip waited for a person to press squash (#1272).
   move after the read is refused by the merge API and reported as "merge not
   taken", never merged. Any other refusal prints one reason line and the run
   ends instead of retrying.
+- The labels are as stale as the head, because the hold and `review:changes`
+  inputs come from the open-pull-request list read once per pass (#1440). The
+  fresh read before the merge answers the head and the labels in one
+  `GET /pulls/<n>`; when the hold or `review:changes` input differs from the
+  snapshot the decision reads `skip:labels-moved` and names the label, as in
+  `merge-clean: PR 1314 head=<sha> tier=T0 action=skip:labels-moved (state:hold)`.
+  Nothing is merged on the stale snapshot. The window is narrowed to one round
+  trip, not closed: a label added after that read is still invisible, and the
+  merge API does not read labels.
 
 ### Missing CI backstop
 

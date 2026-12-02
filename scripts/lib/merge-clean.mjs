@@ -37,10 +37,19 @@
 //     `in_progress` re-run blocks an older green (PB §22.1).
 //   - a head that moved between the read and the merge reads `skip:head-moved`;
 //     nothing is merged on a stale read.
+//   - the labels have the same staleness as the head (#1440): the hold and
+//     `review:changes` inputs come from the list read once per pass, so a label
+//     added while the tier, the reviews and the checks are fetched is invisible
+//     to the merge that follows — and the window spans every earlier pull
+//     request in the pass. The caller's fresh read carries the labels too; a
+//     changed hold/changes input reads `skip:labels-moved` and names the label
+//     that appeared. Only that direction is reachable: a snapshot already
+//     carrying the veto returns `skip:hold`/`skip:changes` long before here.
 //
 // Pure: the caller supplies the pull request, its computed tier, its check
-// runs, its review state and the head it re-read after computing them, so every
-// decision is executable in the suite without a token, a repository or a clock.
+// runs, its review state and what its fresh read answered — the head and the
+// labels — so every decision is executable in the suite without a token, a
+// repository or a clock.
 
 export const REQUIRED_CHECKS = ['ci-ok', 'review-gate', 'pr-lint']
 export const VETO_LABELS = ['hold', 'state:hold', 'needs-owner', 'security-block']
@@ -60,6 +69,8 @@ function decision(pr, action, reason, extra = {}) {
     number: number(pr),
     head: String(pr?.head?.sha ?? ''),
     tier: String(extra.tier ?? ''),
+    // The one label that moved the input, for `labels-moved`; empty otherwise.
+    detail: String(extra.detail ?? ''),
   }
 }
 
@@ -90,6 +101,7 @@ export function classifyMergeCandidate({
   hold = false,
   changesRequested = false,
   observedHead = null,
+  observedLabels = null,
   defaultBranch = '',
   filesTruncated = false,
 } = {}) {
@@ -118,6 +130,20 @@ export function classifyMergeCandidate({
   if (observedHead !== null && String(observedHead) !== String(pr?.head?.sha ?? '')) {
     return decision(pr, 'skip', 'head-moved', { tier })
   }
+  // #1440: the same read that re-read the head re-read the labels. A hold or a
+  // `review:changes` that appeared during the pass refuses the merge; naming the
+  // label is what makes the log line diagnosable without a second query.
+  if (observedLabels !== null) {
+    const fresh = (Array.isArray(observedLabels) ? observedLabels : []).map((label) => String(label))
+    const freshHold = VETO_LABELS.some((label) => fresh.includes(label))
+    const freshChanges = fresh.includes(CHANGES_LABEL)
+    if (freshHold !== hold || freshChanges !== changesRequested) {
+      const appeared = freshHold !== hold
+        ? VETO_LABELS.find((label) => fresh.includes(label)) ?? 'hold'
+        : CHANGES_LABEL
+      return decision(pr, 'skip', 'labels-moved', { tier, detail: appeared })
+    }
+  }
   const declared = String(tier).toUpperCase()
   if (declared !== 'T0' && declared !== 'T1') {
     const reason = declared === 'T2' || declared === 'T3' ? `tier${declared}` : 'tier-unknown'
@@ -145,6 +171,7 @@ export function planMergeClean({ entries = [], defaultBranch = '' } = {}) {
       hold,
       changesRequested,
       observedHead: entry?.observedHead ?? null,
+      observedLabels: entry?.observedLabels ?? null,
       defaultBranch,
       filesTruncated: entry?.filesTruncated === true,
     })
