@@ -37,13 +37,21 @@ try {
   const rows = db.prepare('SELECT id, at, user_id, action, detail, prev_hash, hash FROM audit_log ORDER BY id ASC').all() as unknown as AuditChainRow[]
   const startSetting = db.prepare("SELECT value FROM settings WHERE key = 'audit_chain_start_id'").get() as { value?: string } | undefined
   const startId = startSetting?.value !== undefined && /^\d+$/.test(startSetting.value) ? Number(startSetting.value) : null
-  const result = verifyAuditChain(rows, startId)
+  // #1310: the tail anchor is a setting pair, read the same read-only way as the
+  // start anchor. No row is written here, so a copy is verified as shipped.
+  const headSetting = db.prepare("SELECT value FROM settings WHERE key = 'audit_chain_head'").get() as { value?: string } | undefined
+  const anchorSetting = db.prepare("SELECT value FROM settings WHERE key = 'audit_chain_anchor_since'").get() as { value?: string } | undefined
+  const head = headSetting?.value ?? null
+  const anchored = anchorSetting?.value !== undefined
+  const result = verifyAuditChain(rows, startId, head, anchored)
   if (argv.includes('--json')) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   } else if (result.ok) {
     console.log(`audit: ok — ${String(result.checked)} hashed row(s), ${String(result.unverifiedBeforeStart)} unverified before start #${String(result.startId ?? 'none')}`)
+    console.log(`audit: tail anchor head #${String(result.headId ?? 'none')} hash ${String(result.headHash ?? 'none')}, ${result.headAnchored ? 'anchored' : 'not anchored'}`)
   } else {
     for (const error of result.errors) console.error(`audit: FAIL at #${String(error.id)}: ${error.reason}`)
+    console.error(`audit: tail anchor head #${String(result.headId ?? 'none')} hash ${String(result.headHash ?? 'none')}, ${result.headAnchored ? 'anchored' : 'not anchored'}`)
     console.error(`audit: ${String(result.errors.length)} problem(s) in ${String(result.total)} row(s)`)
   }
   if (!result.ok) process.exitCode = 1

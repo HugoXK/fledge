@@ -118,15 +118,39 @@ transaction. Rows written before the chain have a NULL hash and are reported as
 **unverified**, never forged; the first hashed row is recorded in the
 `audit_chain_start_id` setting.
 
+The start of the chain is not its end (#1310). A copy that deletes the newest
+rows leaves every remaining link correct, so the tail is anchored separately: the
+`audit_chain_head` setting records `<id>:<hash>` of the last row and
+`audit_chain_anchor_since` records that the anchor exists. `Store.audit` throws
+instead of appending when the stored tail is not that head, so a shortened chain
+cannot be quietly extended, and a head without its marker (or the reverse) fails
+verification rather than passing as a fresh copy. The anchor is stamped once, on
+the first start of this build, and never re-stamped, so a restart does not bless a
+tail that has already been edited.
+
 `npm run audit:verify -- --db <copy.db>` opens a copy read-only, walks the chain
-and exits non-zero at the first edited, deleted or reordered row; `--json` prints
-the same result. It never writes and never needs the platform key.
+and exits non-zero at the first edited, deleted or reordered row, or when the
+recorded head is not the stored tail, or on an anchored copy with no hashed row
+left; `--json` prints the same result plus `headId`, `headHash` and
+`headAnchored`. It never writes and never needs the platform key. Recovering a
+database flagged this way means restoring the last good copy, never deleting the
+two settings: the marker is what makes the deletion visible. The one deletion
+the platform performs itself, an account purge, moves the head onto the surviving
+tail in the same transaction that deletes the account's rows, so a purge that
+removes only the newest rows leaves a copy that verifies clean and exits 0. The
+purge is recorded by the `trial.purged` row's `rows.audit_log` count, not by a
+gap: a purge that leaves a hole between surviving rows is still reported as the
+first gap, as below.
 
 This is a hash chain, not a signature: an administrator who can rewrite the
 database can also recompute every following hash and rebuild a consistent chain.
 The guarantee is against an edit, delete or reorder that leaves the rest of the
 chain in place. A retention purge deletes rows by design, so a later verification
-reports the first gap; that is a recorded deletion, not silent tampering.
+reports the first gap; that is a recorded deletion, not silent tampering. The
+anchor is a pair of settings in the same database, so an administrator who can
+also delete or rewrite both of them verifies clean and the startup migration then
+re-anchors the truncated tail; defeating that needs an out-of-band signature,
+which this change does not add.
 
 ### Sessions
 

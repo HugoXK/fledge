@@ -17,6 +17,7 @@ import { loopFunnel, loopMetrics, PRODUCT_EVENT_NAMES, rescueSummary, returningR
 import { quotaExhausted } from './gateway/quota.js'
 import { randomId, redact } from './lib/secrets.js'
 import { auditHash } from './lib/auditChain.js'
+import { auditTailForAppend, migrateAuditAnchor, purgeAuditRows, recordAuditTailAnchor } from './lib/auditAnchor.js'
 import { followUpLinks, type DeliveryOutcomeRow } from './lib/deliveryOutcome.js'
 import { actionIdFor, type ActionKind } from './lib/actionsNeeded.js'
 import { DEFAULT_PAT_EXPIRY_DAYS } from './lib/tokens.js'
@@ -2822,6 +2823,7 @@ export class Store {
     this.migrateFeedbackTriageColumns()
     this.migrateColumns()
     this.migrateAuditColumns()
+    migrateAuditAnchor(this)
     this.migrateRepoColumns()
     this.migrateProviderColumns()
     this.migrateProviderModelColumns()
@@ -3842,7 +3844,7 @@ export class Store {
       this.run('DELETE FROM events WHERE user_id = ?', id)
       this.run('DELETE FROM events WHERE job_id IN (SELECT id FROM jobs WHERE user_id = ?)', id)
       if (repoIds.length > 0) this.run(`DELETE FROM events WHERE repo_id IN (${marks})`, ...repoIds)
-      this.run('DELETE FROM audit_log WHERE user_id = ?', id)
+      purgeAuditRows(this, id)
 
       // The one repo-scoped table the cascade misses: its `repo_id` is plain, and
       // `artifact_pointers`, `evaluations` and `promotions` cascade only once the
@@ -8392,14 +8394,12 @@ export class Store {
     // an audit written by a guarded transition cannot turn into a half row.
     this.dialect.exec('SAVEPOINT audit_chain')
     try {
-      const previous = this.get<{ hash: string | null }>('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1')
+      const previous = auditTailForAppend(this)
       const prevHash = previous?.hash ?? null
       this.run('INSERT INTO audit_log (at, user_id, action, detail, prev_hash) VALUES (?, ?, ?, ?, ?)', at, userId, action, detail, prevHash)
       const id = Number(this.get<{ id: number }>('SELECT last_insert_rowid() AS id')?.id ?? 0)
       this.run('UPDATE audit_log SET hash = ? WHERE id = ?', auditHash({ id, at, user_id: userId, action, detail, prev_hash: prevHash }), id)
-      if ((previous === undefined || previous.hash === null) && this.getSetting('audit_chain_start_id') === undefined) {
-        this.setSetting('audit_chain_start_id', String(id))
-      }
+      recordAuditTailAnchor(this, { id, at, prevHash })
       this.dialect.exec('RELEASE audit_chain')
     } catch (error) {
       try { this.dialect.exec('ROLLBACK TO audit_chain') } catch { /* the savepoint may already be gone */ }
