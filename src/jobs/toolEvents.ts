@@ -17,12 +17,15 @@ export interface ToolEvent {
 export type ParsedToolEvents = { ok: true; events: ToolEvent[] } | { ok: false; error: string }
 
 // The call id is a correlation value, not a payload: a conservative alphabet
-// keeps an id that could carry a path, a header or a secret out of the span.
+// keeps an id that carries whitespace, punctuation or a path out of the span.
+// The bound is a shape check, not a secrecy check — a bare token that fits the
+// alphabet still passes — so the bridge must not send one.
 const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/
 
 // The name is not free text either: it is the span name (`execute_tool <name>`)
-// and `gen_ai.tool.name`, so the call id's alphabet is the bound that keeps a
-// path, an Authorization header or a secret out of the operator's trace backend.
+// and `gen_ai.tool.name`, so the same alphabet keeps a path, a header value or
+// any other punctuation out of the operator's trace backend. Same caveat as the
+// call id: a bare token that fits the alphabet is not refused.
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/
 
 // One callback reports one stretch of work; a body that claims more is a retry

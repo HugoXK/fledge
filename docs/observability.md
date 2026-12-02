@@ -335,11 +335,13 @@ What an operator can rely on:
 - **No content is recorded.** Prompt and response appear only as the sha256 of
   their bytes and their length; a body that cannot be hashed is omitted, never
   recorded as text.
+
 ### What ships today (#1406, #1407)
 
-The model-call, bridge-call and job/stage rows of the table above are emitted
-(the bridge row with its two legacy attribute names still in place); the tool row
-is not yet, and the gap is named rather than approximated:
+Every row of the table above is emitted at `main` except the bridge row, which
+is partly reached: the dispatch span carries `job` and `kind` under their bare
+names and no `fledge.repo.id`. Where a row is only partly reached, the gap is
+named rather than approximated:
 
 - **Model call.** One `chat <model>` CLIENT span per gateway request, in the
   job's trace (`fledge.job.id` derives the trace id, so two processes that know a
@@ -368,10 +370,19 @@ is not yet, and the gap is named rather than approximated:
   carries the job, the user and the model, not a stage, and the ADR forbids
   inventing one; the attribute lands when a stage is threaded through the job
   context (the `job.stage` row above).
-- **Tool calls are not emitted yet.** `bridge/README.md` has no tool-execution
-  event to attach `gen_ai.tool.name` and `gen_ai.tool.call.id` to, so a span here
-  would be a name with no call behind it. That half of the ADR opens with the
-  bridge contract that reports tools.
+- **Tool call.** A job callback may carry `toolEvents`; each entry becomes one
+  `execute_tool <name>` CLIENT span in the job's trace, a child of the stage it
+  belongs to, carrying exactly the five tool-row attributes
+  (`gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id`,
+  `fledge.job.id`, `fledge.stage`) and closing `OK` or `ERROR` from the reported
+  outcome. Arguments and results are never recorded. `name` and `callId` are
+  bounded to `[A-Za-z0-9_.:-]{1,128}`: that bound keeps whitespace, `=`, `/` and
+  other punctuation out of the span name and the attribute, so a path, or an
+  `Authorization` header in its usual `<scheme> <token>` form, cannot be written
+  there, but it is a shape check and not a secrecy check — a bare token that fits
+  the alphabet still passes (a header written without the space is one token and
+  does fit), and the bridge must not send one. One `callId` is one call for the
+  life of the job, so a retried delivery adds no second span.
 
 - **The numbers are the ledger's.** Token counts and the three cost attributes
   equal the `quota_ledger` row the same call wrote, so a trace and the console
@@ -383,8 +394,11 @@ is not yet, and the gap is named rather than approximated:
   header; a bridge that parses it answers `202` with a `traceparent` of its own in
   the same trace — same trace id, new span id — which the dispatch keeps when the
   trace id matches and records as `fledge.bridge.span_id`. The dispatch's own
-  `kind` and `job` attributes are still bare until the span migration reaches the
-  call. A bridge that ignores the header, or answers none, is a working bridge and
+  attributes are still the bare `kind` and `job`, and it carries no
+  `fledge.repo.id`, until the span migration reaches the call: the dispatch hands
+  the span the kind and the job id and nothing else, so the job and kind are
+  spelled bare and the repo id is missing. A bridge that ignores the header, or
+  answers none, is a working bridge and
   the dispatch stays a success.
 - **Volume is a setting.** `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`
   control it beside the endpoint; the default keeps every span when an endpoint
