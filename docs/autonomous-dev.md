@@ -651,13 +651,13 @@ on `75c8cf7` has suite `126731396468`.
 
 One comparison was checked, and it explains nothing. `#1474`, head `f6fa055e`,
 carried exactly one `ci-ok` run, `143278177343`, conclusion `failure`, in suite
-`126641144396`. `GET /commits/f6fa055e/check-suites?per_page=100` lists nine
-app-`15368` suites at that head: `126641144396` plus four created the same
-second (`126641144563`, `126641144722`, `126641144787`, `126641145003`, all
-`06:48:10Z`), then `126641825320` (`06:50:09Z`), `126645299576` (`07:00:10Z`),
-`126646225869` (`07:02:38Z`) and `126649377976` (`07:11:23Z`), four of them
-created after `06:48:10Z`, all before it merged at `07:20:02Z` through a plain
-`merged` event. That merge was therefore
+`126641144396`. `GET /commits/f6fa055e/check-suites?per_page=100` returns nine
+app-`15368` suites at that head. Five were created at `06:48:10Z`,
+`126641144396` among them — the suite that holds `143278177343`. Eight carry
+larger ids (`126641144563`, `126641144722`, `126641144787`, `126641145003`,
+`126641825320`, `126645299576`, `126646225869`, `126649377976`); four of those
+were created after `06:48:10Z`, the last at `07:11:23Z`. All nine exist before
+it merged at `07:20:02Z` through a plain `merged` event. That merge was therefore
 not evidently decided by the required contexts, and this pair cannot show what
 `#1473` alone did.
 
