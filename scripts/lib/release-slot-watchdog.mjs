@@ -32,6 +32,8 @@
 
 import { inflateRawSync } from 'node:zlib'
 
+import { readReleaseDecision } from './release-decision.mjs'
+
 export const SLOT_HOUR_UTC = 2
 export const GRACE_MINUTES = 60
 export const SLOT_MARKER_PREFIX = 'release-slot-watchdog'
@@ -104,7 +106,7 @@ function runLine(run) {
  * plan could not be read, or it said release and shipped nothing. The card says
  * which one in its body, so a reader does not need the workflow log.
  */
-export const ALARMS = ['workflow-failed', 'no-run', 'plan-unavailable', 'release-not-shipped']
+export const ALARMS = ['workflow-failed', 'no-run', 'plan-unavailable', 'release-not-shipped', 'blocked-missing-ci-ok']
 
 function alarmText(alarm, observed) {
   if (alarm === 'no-run') {
@@ -116,6 +118,9 @@ function alarmText(alarm, observed) {
       .map((run) => `run ${run.id} concluded \`${run.conclusion === '' ? 'no conclusion' : run.conclusion}\``)
       .join(', ')
     return `the \`daily-release\` workflow ran for this slot and did not finish green: ${named}. The gate may never have been asked, so this is the workflow, not the rule.`
+  }
+  if (alarm === 'blocked-missing-ci-ok') {
+    return 'the `daily-release` workflow ran for this slot and its own `Decide` step recorded `blocked-missing-ci-ok`: the rule was met, but the run waited for a `ci-ok` conclusion that never settled, so nothing was pushed. The gate was never asked; the planner did not decline.'
   }
   if (alarm === 'plan-unavailable') {
     return 'the `daily-release` workflow ran successfully, but its `release-plan` artifact could not be read — so a declined night cannot be told from a miss, and the miss is reported.'
@@ -162,6 +167,24 @@ export function planFromArtifactZip(bytes) {
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   return planOf(parsed) ?? planOf(parsed.plan)
+}
+
+/**
+ * Read `release-decision.json` out of the zip the artifact download answers
+ * (#1432). The run records the decision it made; a record that cannot be read is
+ * `decision-invalid: <field>` and is never treated as a decline.
+ */
+export function decisionFromArtifactZip(bytes) {
+  const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? [])
+  const entry = zipEntry(buffer, 'release-decision.json')
+  if (entry === null) return { ok: false, error: 'decision-invalid: artifact' }
+  let parsed
+  try {
+    parsed = JSON.parse(entry.toString('utf8'))
+  } catch {
+    return { ok: false, error: 'decision-invalid: artifact' }
+  }
+  return readReleaseDecision(parsed)
 }
 
 function zipEntry(buffer, wanted) {
@@ -237,7 +260,7 @@ function cardBody({ window, checkedAt, observed, alarm }) {
  * said `shouldRelease: false` (#1222).
  */
 export function decideSlotWatchdog(input = {}) {
-  const { now = '', graceMinutes = GRACE_MINUTES, releases = [], runs = [], issues = [], plan = null } = input
+  const { now = '', graceMinutes = GRACE_MINUTES, releases = [], runs = [], issues = [], plan = null, decision = null } = input
   const window = slotFor(now, graceMinutes)
   const raw = String(now ?? '')
   if (window === null) {
@@ -299,7 +322,7 @@ export function decideSlotWatchdog(input = {}) {
     }
   }
 
-  const alarm =
+  const baseAlarm =
     observed.length === 0
       ? 'no-run'
       : failed.length > 0
@@ -307,6 +330,14 @@ export function decideSlotWatchdog(input = {}) {
         : readPlan === null
           ? 'plan-unavailable'
           : 'release-not-shipped'
+  // #1432: a run that recorded `blocked-missing-ci-ok` says why it went red, and
+  // the card names that decision instead of guessing "the gate may never have
+  // been asked". A decision that cannot be read is not a cause, so it changes
+  // nothing and the alarm stays what the observed runs say.
+  const readDecision = decision === null || decision === undefined ? null : readReleaseDecision(decision)
+  const alarm = baseAlarm === 'workflow-failed' && readDecision?.ok === true && readDecision.decision === 'blocked-missing-ci-ok'
+    ? 'blocked-missing-ci-ok'
+    : baseAlarm
 
   return {
     ...base,

@@ -240,6 +240,7 @@ jobs:
             import { readFileSync, writeFileSync, appendFileSync } from "node:fs"
             import { execFileSync } from "node:child_process"
             import { decideWithCiRetry } from "./scripts/lib/release-drive.mjs"
+            import { conclusionFor, decideRelease } from "./scripts/lib/release-decision.mjs"
             import { latestConclusion, latestRun } from "./scripts/lib/release-state.mjs"
             const TMP = process.env.RUNNER_TEMP ?? "/tmp"
             const state = JSON.parse(readFileSync(TMP + "/state.json", "utf8"))
@@ -294,6 +295,23 @@ jobs:
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ci-ok on main at \`${MAIN_SHA}\`: **${String(last.ciOk)}** (run ${String(last.ciOkRun?.id ?? 0)}, ${String(last.ciOkRun?.status ?? "unknown")}) after ${String(decision.ciOkReads ?? 1)} read(s)\n`)
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- action: **${decision.action}** — ${decision.reason}\n`)
             console.log(JSON.stringify(decision))
+            // #1432: the run records which of the four things happened, in a
+            // value the slot watchdog reads back. A green run that pushed nothing
+            // without saying why was the silence this record removes: only
+            // `pushed` and `declined-no-fragments` may conclude success.
+            const recorded = decideRelease({ action: decision.action, plan, reason: decision.reason ?? "", dryRun: decision.dryRun === true })
+            const reads = [String(state.ciOk), String(last.ciOk)].filter((value, index, all) => all.indexOf(value) === index)
+            const record = {
+              decision: recorded.decision,
+              shouldRelease: plan.shouldRelease === true,
+              ciOkReads: reads,
+              reason: recorded.reason,
+              action: String(decision.action ?? ""),
+              at: new Date().toISOString(),
+            }
+            writeFileSync(TMP + "/release-decision.json", `${JSON.stringify(record)}\n`)
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- decision: **${record.decision}** — ${record.reason}\n`)
+            if (conclusionFor(recorded.decision) === "failure") process.exitCode = 1
             // An orphan branch is a wedged slot, not a quiet night: the run is red
             // and the summary names the state, the branch and its sha (#333).
             if (decision.action === "report-blocked" && String(decision.reason).startsWith("orphan-branch")) {
@@ -302,6 +320,18 @@ jobs:
               process.exitCode = 1
             }
           '
+
+      - name: Record the decision artifact
+        # #1432: always(), because the step above reds the run on the two
+        # non-green values and this file is what explains the red. The slot
+        # watchdog reads it back and names the decision in its card.
+        if: ${{ always() && steps.state.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-decision
+          path: ${{ runner.temp }}/release-decision.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Trigger
         id: trigger

@@ -52,7 +52,7 @@ export type SlotWatchdogAction =
   | 'already-open'
   | 'declined'
 
-export type SlotWatchdogAlarm = 'workflow-failed' | 'no-run' | 'plan-unavailable' | 'release-not-shipped'
+export type SlotWatchdogAlarm = 'workflow-failed' | 'no-run' | 'plan-unavailable' | 'release-not-shipped' | 'blocked-missing-ci-ok'
 
 export interface SlotWatchdogDecision {
   action: SlotWatchdogAction
@@ -83,6 +83,10 @@ export declare function decideSlotWatchdog(input?: {
   runs?: SlotRun[]
   issues?: SlotIssue[]
   plan?: SlotPlan | null
+  decision?: unknown
 }): SlotWatchdogDecision
 
 export declare function planFromArtifactZip(bytes?: Uint8Array | Buffer | null): SlotPlan | null
+export declare function decisionFromArtifactZip(
+  bytes?: Uint8Array | Buffer | null,
+): { ok: true; decision: string; shouldRelease: boolean; ciOkReads: string[]; reason: string } | { ok: false; error: string }

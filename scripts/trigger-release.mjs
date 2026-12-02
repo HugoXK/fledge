@@ -149,6 +149,28 @@ export function releaseSlotVerdict({ runs, now, deadlineMinutes = DEADLINE_MINUT
   return { state: 'slot-missed', event: null, boundary: iso(boundaryMs), deadline: iso(deadlineMs), run: null }
 }
 
+/**
+ * The recovery a failing slot verdict can actually act on (#1374).
+ *
+ * The check reads one five-minute window, so a re-run of it can never fill a
+ * slot that has already passed: telling an operator to "re-dispatch the slot
+ * check" is an instruction that cannot succeed, which is what two retries at
+ * 16:07Z on 2026-11-30 were. The verdict stays strict — the 2026-11-30 ruling
+ * keeps `slot-late` a failure — and the recovery names the one path that closes
+ * the red.
+ *
+ * Returns null for the two states that are not failures.
+ */
+export function slotRecovery(verdict) {
+  const state = String(verdict?.state ?? '')
+  if (state !== 'slot-late' && state !== 'slot-missed') return null
+  const closed = `a re-run of this check reads the same [${String(verdict?.boundary ?? '')}, ${String(verdict?.deadline ?? '')}] window and cannot pass; the slot is closed`
+  if (state === 'slot-late') {
+    return `release-slot-recovery: ${closed}. The release shipped late, so this red belongs to this slot only: the next 02:10Z schedule judges the next slot and clears \`main\`.`
+  }
+  return `release-slot-recovery: ${closed}. Recover the release with a catch-up dispatch for this day — the 03:00Z schedule is the workflow's catch-up cron, or dispatch it by hand with \`workflow_dispatch\`; the red clears at the next 02:10Z schedule, which judges the next slot.`
+}
+
 async function main() {
   const repo = String(process.env.GITHUB_REPOSITORY ?? '')
   const token = String(process.env.GITHUB_TOKEN ?? '')
@@ -167,6 +189,8 @@ async function main() {
     const verdict = releaseSlotVerdict({ runs, now })
     const line = { state: verdict.state, boundary: verdict.boundary, deadline: verdict.deadline, event: verdict.event, run: verdict.run === null ? null : verdict.run.id }
     process.stdout.write(`release-slot: ${JSON.stringify(line)}\n`)
+    const recovery = slotRecovery(verdict)
+    if (recovery !== null) process.stdout.write(`${recovery}\n`)
     process.exit(verdict.state === 'slot-dispatched' || verdict.state === 'slot-pending' ? 0 : 1)
   }
   try {

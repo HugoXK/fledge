@@ -37,7 +37,7 @@ export interface DriveState {
 }
 
 export interface DriveDecision {
-  action: 'open-pr' | 'enqueue' | 'report-blocked' | 'wait-ci' | 'none'
+  action: 'open-pr' | 'enqueue' | 'report-blocked' | 'wait-ci' | 'ci-ok-unsettled' | 'none'
   reason: string
   pr?: number
   headSha?: string
