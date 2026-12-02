@@ -615,23 +615,43 @@ carries, without a token and without a check-run write.
 ### A check run cannot be aimed at a suite (2026-12-02)
 
 `ci-ok` is a check run created with the workflow's `GITHUB_TOKEN`, and GitHub
-binds it to the check suite of the workflow run that created it. Creating a new
-suite through `POST /repos/{owner}/{repo}/check-suites` and posting the run
-afterwards does not move it: a probe on `74e08a30` created suite `126743068945`
-(app `15368`), posted check run `143407507091`, and the run came back in suite
-`126743046949` — the probe run's own suite. So the publisher cannot choose the
-suite, and no repository-side change makes a required `ci-ok` land in a newer
-one.
+binds it to the check suite of the workflow run that created it. Measured on
+`74e08a30` (probe run `46866016969`): `POST /repos/{owner}/{repo}/check-suites`
+created suite `126743068945` for app `15368`, and the `POST /check-runs` that
+followed returned run `143407507091` in suite `126743046949`, the probe run's own
+suite, created five seconds earlier. `POST /check-runs` takes no suite id, so on
+this path the publisher cannot choose the suite. That rules out *suite selection
+by the publishing workflow*, and it is the only route this note has measured.
 
-`#1473` read that shape as a merge block: six `ci-ok` runs (five green) in suite
-`126678451922`, and `PUT /pulls/1473/merge` answering `405 Required status check
-"ci-ok" is expected.` while `#1466` and `#1474` merged the same day with the same
-shape. That makes it a GitHub-side accounting fault on one head, not a rule this
-tree can fix; clearing it needs the repository owner to remove the required
-context, merge, and restore it. This note records the measurement so nobody
-re-derives it, and deliberately adds no assertion or fallback to the publisher:
-a silent fallback here would manufacture a green the merge endpoint does not
-read.
+It does not close the design space. A protection rule matches required context
+names in one namespace fed by both commit statuses and check runs, and a commit
+status carries no suite at all; publishing `ci-ok` as a status, and publishing it
+from a fresh workflow run whose own suite is then the newest at the head, are both
+untested here. This tree does neither today.
+
+`#1473` is the case that prompted the probe, and its mechanism stays open. What
+is measured: six `ci-ok` runs at `cabf2933` (five `success`, one `failure`) in
+suite `126678451922`, and `PUT /pulls/1473/merge` answering `405 Required status
+check "ci-ok" is expected.` while GitHub's own rollup for the same call reports
+`ci-ok` as `completed/success`. The newest run, `143392354510`, completed
+`success` at `10:29:29Z` and the head still blocks, so neither "the newest
+`ci-ok` wins" nor "the oldest suite wins" names the rule being applied.
+
+One explanation is ruled out, and it is the comparison this note first reached
+for. `#1474` (head `f6fa055e`) carried exactly one `ci-ok` run, `143278177343`,
+conclusion `failure`, in suite `126641144396`, and merged at `07:20:02Z` through a
+plain `merged` event while six newer app-`15368` suites existed at that head. The
+gate did not decide that merge, so the pair `#1473`/`#1474` cannot show that
+`#1473` alone is miscounted. Two readings remain open — that merge did not
+evaluate the required contexts, or the required context set differed at `07:20Z` —
+and neither has been checked. `#1473` is recorded here as an unresolved
+measurement, not as an attribution.
+
+Establishing the mechanism comes before any change to `main`'s required context
+set (`ci-ok`, `review-gate`, `pr-lint`): that set is the gate, so widening or
+narrowing it is a security decision, not a documentation one. The publisher gains
+no assertion or fallback from this note, deliberately: a fallback that published a
+green the merge endpoint does not read would hide exactly this class of fault.
 
 A job that keeps its required name and changes what it does is a separate hole
 (#1108): the publisher matches names, so a head could leave `mock-check` in place
