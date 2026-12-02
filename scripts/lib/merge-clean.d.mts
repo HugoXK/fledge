@@ -41,6 +41,11 @@ export interface MergeCandidateEntry {
   // The head SHA the caller re-read immediately before deciding, so a push
   // during the read produces `skip:head-moved` instead of a stale merge.
   observedHead?: string | null
+  // The labels the same fresh read answered (#1440). `null`/absent means the
+  // caller did not read them, which keeps the pre-#1440 behaviour; an array is
+  // compared with the hold/`review:changes` inputs above, and a difference
+  // reads `skip:labels-moved`.
+  observedLabels?: string[] | null
   defaultBranch?: string
   filesTruncated?: boolean
 }
@@ -55,6 +60,9 @@ export interface MergeCleanDecision {
   number: number
   head: string
   tier: string
+  // The label that moved the input, for `labels-moved`; the empty string
+  // otherwise, so the CLI prints it only when it says something.
+  detail: string
 }
 
 export declare const REQUIRED_CHECKS: readonly string[]

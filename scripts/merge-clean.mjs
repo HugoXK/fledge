@@ -13,9 +13,12 @@
 // `auto_merge` is still set (#1410), because a hold that only skips leaves the
 // native auto-merge armed and the label decorative. A `security-block` is part
 // of the hold set: a green T0/T1 tip carrying the Security veto is skipped, and
-// disarmed when armed, so the veto is never merged through. It re-reads the head immediately before deciding, so a push
-// that lands while the tier and the checks are read cannot be merged on a stale
-// verdict. A T2/T3 tip is never merged here: it still needs a PASS.
+// disarmed when armed, so the veto is never merged through. It re-reads the head
+// and the labels in one `GET /pulls/<n>` immediately before deciding, so neither
+// a push nor a `state:hold`/`review:changes` label that lands while the tier and
+// the checks are read can be merged on a stale verdict — the label case reads
+// `skip:labels-moved` and names the label (#1440). A T2/T3 tip is never merged
+// here: it still needs a PASS.
 //
 // The token is read from the environment and used only as a request header; it
 // is never printed. A merge is a direct squash merge pinned to the head SHA the
@@ -125,9 +128,12 @@ async function checkRuns(sha) {
   return runs
 }
 
-async function headOf(number) {
+// One request answers both staleness inputs (#1440): the head the merge is
+// pinned to and the labels the decision read. Two requests would leave the very
+// window this closes open between them.
+async function freshOf(number) {
   const body = await api(`/repos/${REPO}/pulls/${number}`)
-  return String(body?.head?.sha ?? '')
+  return { head: String(body?.head?.sha ?? ''), labels: labelsOf(body) }
 }
 
 function labelsOf(pr) {
@@ -165,8 +171,17 @@ async function decide(pr, defaultBranch) {
   const reviews = await reviewsOf(number)
   const changesRequested = labelledChanges || reviews.some((review) => String(review?.state ?? '') === 'CHANGES_REQUESTED')
   const checks = await checkRuns(String(pr?.head?.sha ?? ''))
-  const observedHead = await headOf(number)
-  return classifyMergeCandidate({ pr, tier: read.tier, checks, hold, changesRequested, observedHead, defaultBranch })
+  const fresh = await freshOf(number)
+  return classifyMergeCandidate({
+    pr,
+    tier: read.tier,
+    checks,
+    hold,
+    changesRequested,
+    observedHead: fresh.head,
+    observedLabels: fresh.labels,
+    defaultBranch,
+  })
 }
 
 function line(decision) {
@@ -175,7 +190,10 @@ function line(decision) {
   const action = decision.action === 'enqueue'
     ? 'enqueue'
     : decision.action === 'disarm' ? 'disarm' : `skip:${decision.reason}`
-  return `PR ${decision.number} head=${head} tier=${tier} action=${action}`
+  // `labels-moved` names the label that appeared, in the pass's own line shape:
+  // `action=skip:labels-moved (state:hold)`.
+  const detail = String(decision.detail ?? '') === '' ? '' : ` (${decision.detail})`
+  return `PR ${decision.number} head=${head} tier=${tier} action=${action}${detail}`
 }
 
 // #1410: clear an auto-merge a hold has made unsafe. GitHub's native auto-merge
