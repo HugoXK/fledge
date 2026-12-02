@@ -376,6 +376,38 @@ for (const [label, entry] of [
   })
 }
 
+// #1359, padded half: a value with whitespace around it is a non-blank string,
+// so a `typeof`/blankness guard lets it through and `probe(...)` sends the
+// padded bytes — an unauthenticated request GitHub answers `401`. That 401 pairs
+// with the new value's `200` and the run deletes the only backup and prints that
+// the old token is dead, although `'old-token'` (this fake answers `200` for the
+// trimmed form) is still live. The stored bytes have to be exactly what is
+// probed, so whitespace around the value is refused before anything is written.
+for (const [label, padded] of [
+  ['leading and trailing spaces', '  old-token  '],
+  ['a leading tab', '\told-token'],
+] as const) {
+  test(`rotate-github-token refuses a GITHUB_TOKEN entry padded with ${label} and proves nothing`, async () => {
+    const secrets = secretsFile()
+    writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [{ name: 'GITHUB_TOKEN', value: padded, purpose: 'dev' }] }))
+    const before = readFileSync(secrets.path)
+    const github = await githubUser((token) => (token === 'old-token' || token === NEW_TOKEN ? { status: 200, login: 'HugoXK' } : { status: 401 }))
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, 1, 'a padded old value is not the credential the file holds, so this is not a rotation')
+      assert.match(result.stderr, /the GITHUB_TOKEN entry has whitespace around its value; nothing was proven/)
+      assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+      assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+      assert.doesNotMatch(result.stdout, /old token is dead/, 'the run must not claim an old token died')
+      assert.doesNotMatch(result.stdout + result.stderr, /new-secret-token/, 'the new value stays out of the output')
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  })
+}
+
 // No GITHUB_TOKEN entry at all takes the same path: nothing is written, no
 // backup is made, and no proof is claimed for a token that does not exist.
 test('rotate-github-token refuses a secrets file with no GITHUB_TOKEN entry and proves nothing', async () => {

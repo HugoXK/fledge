@@ -185,6 +185,15 @@ const previous = entry.value
 if (typeof previous !== 'string' || previous.trim() === '') {
   fail('the GITHUB_TOKEN entry has no value; nothing was proven')
 }
+// #1359, padded half: whitespace around a real value is still a non-blank
+// string, and `probe(...)` sends the bytes exactly as stored — `probe('  tok  ')`
+// is an unauthenticated request GitHub answers 401, which pairs with the new
+// value's 200 and forges the proof again. The stored bytes are the bytes probed,
+// so the value must equal its trim; repairing it here would prove a credential
+// the file does not hold.
+if (previous !== previous.trim()) {
+  fail('the GITHUB_TOKEN entry has whitespace around its value; nothing was proven')
+}
 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-')
 const backup = `${path}.bak-${stamp}`
