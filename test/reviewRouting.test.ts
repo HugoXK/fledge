@@ -13,6 +13,7 @@ import {
   insertReviewRouting,
   reviewRoutingLoad,
 } from '../src/db/reviewRouting.js'
+import { MAX_RULES } from '../src/lib/codeowners.js'
 import { REVIEW_LOAD_LIMIT, buildReviewPacket, queueRoutedReview } from '../src/jobs/reviewRouting.js'
 import { makeTerminalJob, makeUser } from './helpers.js'
 
@@ -268,6 +269,56 @@ test('a failed read queues the review without inventing an owner', async () => {
     })
     assert.equal(enqueued, true, 'the review is not blocked by a routing read')
     assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no decision is fabricated')
+  } finally {
+    fixture.store.close()
+  }
+})
+
+// #1395 Security ② (follow-up): the caps bound the parse, not the decision.
+// The cost is Σ_rules (tokens+1) × (path+1) — a file and a changed-file list
+// both at the caps is ~2×10¹⁰ steps, so the decision must refuse to run the
+// matcher and fall back to the maintainer inside a second, with its own audit
+// token (`review.routing_budget`), not `routing_unavailable`.
+function capsInput() {
+  const tail = 'z'.repeat(17)
+  const pattern = `/${'a'.repeat(150)}${'*a'.repeat(16)}${tail}`
+  assert.equal(pattern.length, 200)
+  const rules = Array.from({ length: MAX_RULES }, (_, index) => `${pattern} @owner${String(index)}`).join('\n')
+  const path = `${'a'.repeat(238)}${tail}`
+  assert.equal(path.length, 255)
+  return { files: { CODEOWNERS: `${rules}\n` }, changedPaths: Array.from({ length: 3000 }, () => path) }
+}
+
+test('a decision at the caps falls back inside a second without running the matcher', () => {
+  const { files, changedPaths } = capsInput()
+  const started = performance.now()
+  const decision = buildReviewPacket({ changedPaths, files, maintainer: 'maintainer', load: {} })
+  const elapsed = performance.now() - started
+  assert.equal(decision.fallbackReason, 'routing-budget', 'the decision is refused, not run to the end')
+  assert.equal(decision.reviewer, 'maintainer', 'the maintainer is the fallback')
+  assert.deepEqual(decision.requiredOwners, [], 'no owner is invented from a decision that was not made')
+  assert.equal(decision.rulePath, null, 'no rule was matched')
+  assert.ok(elapsed < 1000, `the capped decision took ${elapsed.toFixed(1)}ms`)
+})
+
+test('an over-budget decision audits `review.routing_budget` and still queues the review', async () => {
+  const fixture = routingFixture()
+  try {
+    const { files, changedPaths } = capsInput()
+    let enqueued = 0
+    await queueRoutedReview({
+      store: fixture.store,
+      jobId: fixture.jobId,
+      reader: { codeowners: async () => files, changedPaths: async () => changedPaths },
+      enqueue: async () => {
+        enqueued += 1
+        return { ok: true }
+      },
+    })
+    assert.equal(enqueued, 1, 'the review is still queued when the decision falls back')
+    const actions = fixture.store.all<{ action: string }>("SELECT action FROM audit_log WHERE action LIKE 'review.%'")
+    assert.ok(actions.some((row) => row.action === 'review.routing_budget'), 'the budget fallback has its own audit token')
+    assert.equal(actions.some((row) => row.action === 'review.routing_unavailable'), false, 'it is not a read failure')
   } finally {
     fixture.store.close()
   }

@@ -119,6 +119,16 @@ test('a 3000-path decision against a file at the rule cap stays under a second',
   assert.ok(elapsed < 1000, `3000 paths took ${elapsed.toFixed(1)}ms`)
 })
 
+// #1395 Security ⑤: the matcher recursed once per path character, so a long
+// path threw `RangeError` and a legitimate path degraded to
+// `routing_unavailable`. 4096 is the longest path git permits.
+test('a 4096-character path matches without exhausting the stack', () => {
+  const path = `${'a'.repeat(4093)}.ts`
+  assert.equal(path.length, 4096)
+  const result = codeownersFor({ CODEOWNERS: '*.ts @owner\n' }, path)
+  assert.equal(result.kind, 'matched', 'a long path is matched, not refused')
+})
+
 test('the parser refuses an unbounded pattern, a star pile, an oversized file and too many rules', () => {
   const long = `/${'a'.repeat(MAX_PATTERN_LENGTH)} @owner\n`
   assert.throws(() => parseCodeowners(long), /longer than 200 characters/)

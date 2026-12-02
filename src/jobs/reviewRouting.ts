@@ -15,7 +15,7 @@ import {
   type ReviewRoutingRow,
   type FallbackReason,
 } from '../db/reviewRouting.js'
-import { CODEOWNERS_PATHS, compileCodeowners, matchCodeowners } from '../lib/codeowners.js'
+import { CODEOWNERS_PATHS, MAX_DECISION_SLOTS, compileCodeowners, decisionSlots, matchCodeowners } from '../lib/codeowners.js'
 import { log } from '../lib/log.js'
 import { randomToken, redact } from '../lib/secrets.js'
 import { nowIso } from '../lib/time.js'
@@ -72,6 +72,14 @@ export function buildReviewPacket(input: ReviewPacketInput): ReviewPacket {
   let sawTeam = false
   // #1395 Security ②: the file is parsed once per decision, not once per path.
   const parsed = compileCodeowners(input.files)
+  const maintainer = loginOf(input.maintainer)
+  // The caps bound the parse, not the decision: refuse to run the matrix when
+  // the accepted file and the accepted path list add up to more slots than one
+  // decision may spend. The fallback is audited by `queueRoutedReview` under
+  // its own token, never as a failed read.
+  if (parsed !== null && decisionSlots(parsed, input.changedPaths) > MAX_DECISION_SLOTS) {
+    return { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: maintainer, fallbackReason: 'routing-budget', loadAtDecision: null }
+  }
   for (const path of input.changedPaths) {
     const match = parsed === null ? { kind: 'missing' as const } : matchCodeowners(parsed, path)
     if (match.kind !== 'matched') continue
@@ -86,7 +94,6 @@ export function buildReviewPacket(input: ReviewPacketInput): ReviewPacket {
       } else if (TEAM.test(token)) sawTeam = true
     }
   }
-  const maintainer = loginOf(input.maintainer)
   if (rulePath === null) {
     return { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: maintainer, fallbackReason: 'no-rule-maintainer-fallback', loadAtDecision: null }
   }
@@ -175,9 +182,11 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
   if (input.store.activeJobForRepo(repo.id) !== undefined) return
   const workItem = job.work_item_id === null ? {} : { workItemId: job.work_item_id }
   let packet: ReviewPacket
+  let changedPathCount = 0
   try {
     const reader = input.reader ?? githubReader(input)
     const [files, changedPaths] = await Promise.all([reader.codeowners(repo, job.base_branch ?? repo.default_branch), reader.changedPaths(repo, job.pr_url)])
+    changedPathCount = changedPaths.length
     packet = buildReviewPacket({
       changedPaths,
       files,
@@ -190,6 +199,12 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     input.store.audit(job.user_id, 'review.routing_unavailable', `${job.id}: ${message}`)
     await input.enqueue(repo, workItem)
     return
+  }
+  if (packet.fallbackReason === 'routing-budget') {
+    // #1395 Security ②: an over-budget decision is refused with its own token,
+    // so an operator can tell it apart from a failed read (`routing_unavailable`).
+    log.warn('review routing decision exceeds the matching budget; maintainer fallback', { repo: repo.id, paths: changedPathCount })
+    input.store.audit(job.user_id, 'review.routing_budget', `${job.id}: ${String(changedPathCount)} changed paths over the matching budget; maintainer fallback`)
   }
   const reviewJobId = `job_${randomToken(10)}`
   try {

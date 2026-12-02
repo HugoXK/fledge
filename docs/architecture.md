@@ -222,8 +222,13 @@ dispatch identity is unchanged in this slice: #1396 makes the recorded owner's
 approval load-bearing in the merge gate and #1397 renders the row. `CODEOWNERS`
 is untrusted input, so matching is a bounded dynamic program rather than a
 compiled `RegExp`, and the parser caps pattern length, star count, rule count and
-file size (#1395 Security ①/②); an enqueue that throws removes the row instead of
-leaving a decision behind (#1395 Security ④).
+file size (#1395 Security ①/②). The caps bound the parse, not the match, so a
+decision estimates its DP slots first (`Σ_rules (tokens+1) × (path+1)`); above
+`MAX_DECISION_SLOTS` it names the maintainer with `routing-budget` and audits
+`review.routing_budget` without running the matrix. An enqueue that throws
+removes the row instead of leaving a decision behind (#1395 Security ④), and the
+matcher fills its table iteratively so a 4096-character path is matched rather
+than thrown (Security ⑤).
 ([0035](decisions/0035-review-routing-fallback.md))
 
 The job page carries one export link, `/repos/<id>/jobs/<jobId>/replay.json`

@@ -43,11 +43,15 @@ or `deploy/` lands with whichever maintainer happens to pick it up.
    never recomputed from the live file, so a later `CODEOWNERS` edit cannot
    rewrite the answer an opened pull request was reviewed under.
 5. **The fallback vocabulary is fixed here.** `owner-unavailable`,
-   `owner-overloaded`, `no-rule-maintainer-fallback`, `team-entry-unexpanded`.
-   Exactly one may be set; it is set with the fallback reviewer (the maintainer),
-   or with `reviewer = null` for `no-rule-maintainer-fallback`. An unmatched path
-   or a missing file both name the maintainer with
-   `no-rule-maintainer-fallback`.
+   `owner-overloaded`, `no-rule-maintainer-fallback`, `team-entry-unexpanded`,
+   `routing-budget`. Exactly one may be set; it is set with the fallback reviewer
+   (the maintainer), or with `reviewer = null` for
+   `no-rule-maintainer-fallback`. An unmatched path or a missing file both name
+   the maintainer with `no-rule-maintainer-fallback`. `routing-budget` is the
+   refusal to run an over-costly decision at all: the caps bound the parse, not
+   the match, so the estimated DP slots (`Σ_rules (tokens+1) × (path+1)`) are
+   checked first and an over-budget decision falls back to the maintainer and
+   audits `review.routing_budget`, not `routing_unavailable`.
 6. **The row is written before the review job is used.** The decision is inserted
    with the review job id before that job is enqueued; a refused enqueue removes
    the row again, and a failed insert refuses the transition rather than leaving

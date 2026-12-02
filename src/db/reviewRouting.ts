@@ -5,8 +5,8 @@
 
 import { nowIso } from '../lib/time.js'
 
-/** The four machine tokens the row may carry. Exactly one, or none. */
-export const FALLBACK_REASONS = ['owner-unavailable', 'owner-overloaded', 'no-rule-maintainer-fallback', 'team-entry-unexpanded'] as const
+/** The machine tokens the row may carry. Exactly one, or none. */
+export const FALLBACK_REASONS = ['owner-unavailable', 'owner-overloaded', 'no-rule-maintainer-fallback', 'team-entry-unexpanded', 'routing-budget'] as const
 export type FallbackReason = (typeof FALLBACK_REASONS)[number]
 
 /** The SQLite DDL, embedded into `SCHEMA` by `src/db.ts`. */

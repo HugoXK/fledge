@@ -22,6 +22,14 @@ export const MAX_PATTERN_STARS = 16
 export const MAX_RULES = 128
 /** Largest accepted file, in bytes. */
 export const MAX_FILE_BYTES = 64 * 1024
+/**
+ * Most DP slots one decision may spend before matching. The caps above bound
+ * the parse, not the decision: 128 rules × 3000 paths × 255 characters is
+ * 2×10¹⁰ steps at the measured ~3×10⁸ slots/s, so `buildReviewPacket` compares
+ * this estimate first and falls back instead of running the matrix
+ * (#1395 Security ②, follow-up).
+ */
+export const MAX_DECISION_SLOTS = 200_000_000
 
 export interface CodeownersRule {
   /** The pattern exactly as the file spells it, for reporting. */
@@ -149,65 +157,88 @@ function compilePattern(pattern: string): CompiledPattern {
   return { anchored, directory, tokens, literal }
 }
 
-// The memo table is reused across calls: a decision matches thousands of paths,
+// The slot table is reused across calls: a decision matches thousands of paths,
 // and one fresh array per (rule, path) pair would cost more than the matching.
-let memoValue = new Uint8Array(0)
-let memoStamp = new Uint32Array(0)
-let memoGeneration = 0
+let table = new Uint8Array(0)
 
+/**
+ * The DP is filled bottom-up, one row per pattern token, so the depth is
+ * `tokens × path` slots and never the call stack: a 4096-character path is a
+ * legal path, not a `RangeError` (#1395 Security ⑤).
+ */
 function matches(pattern: CompiledPattern, path: string): boolean {
   if (pattern.literal !== '' && !path.includes(pattern.literal)) return false
   const tokens = pattern.tokens
-  const width = path.length + 1
-  const size = (tokens.length + 1) * width
-  if (memoValue.length < size) {
-    memoValue = new Uint8Array(size)
-    memoStamp = new Uint32Array(size)
-    memoGeneration = 0
-  }
-  memoGeneration += 1
-  const generation = memoGeneration
-  const values = memoValue
-  const stamps = memoStamp
+  const length = path.length
+  const width = length + 1
+  const rows = tokens.length + 1
+  const size = rows * width
+  if (table.length < size) table = new Uint8Array(size)
+  const values = table
 
-  const step = (ti: number, si: number): boolean => {
-    const slot = ti * width + si
-    if (stamps[slot] === generation) return values[slot] === 1
-    stamps[slot] = generation
-    const answer = compute(ti, si)
-    values[slot] = answer ? 1 : 0
-    return answer
+  // Row `tokens.length`: the pattern is consumed. A directory pattern owns
+  // everything under its path, so a match may stop just before a `/`.
+  const finalRow = tokens.length * width
+  for (let si = length; si >= 0; si -= 1) {
+    values[finalRow + si] = si === length || (pattern.directory && path[si] === '/') ? 1 : 0
   }
 
-  const compute = (ti: number, si: number): boolean => {
-    if (ti === tokens.length) return si === path.length || (pattern.directory && path[si] === '/')
+  for (let ti = tokens.length - 1; ti >= 0; ti -= 1) {
+    const row = ti * width
+    const below = row + width
     const token = tokens[ti] as Token
-    switch (token.kind) {
-      case 'literal':
-        return si < path.length && path[si] === token.char && step(ti + 1, si + 1)
-      case 'one':
-        return si < path.length && path[si] !== '/' && step(ti + 1, si + 1)
-      case 'star':
-        return step(ti + 1, si) || (si < path.length && path[si] !== '/' && step(ti, si + 1))
-      case 'globstar':
-        return step(ti + 1, si) || (si < path.length && step(ti, si + 1))
-      case 'globstar-slash': {
-        if (step(ti + 1, si)) return true
-        for (let index = si; index < path.length; index += 1) {
-          if (path[index] === '/' && step(ti + 1, index + 1)) return true
-        }
-        return false
+    // `globstar-slash` may cross any number of segments after `si`; carrying
+    // the answer down from `si + 1` keeps each slot O(1), so the row stays
+    // inside the estimate `decisionSlots` charges for it.
+    let crossing = 0
+    for (let si = length; si >= 0; si -= 1) {
+      const char = si < length ? (path[si] as string) : ''
+      let answer = values[below + si] === 1
+      switch (token.kind) {
+        case 'literal':
+          answer = si < length && char === token.char && values[below + si + 1] === 1
+          break
+        case 'one':
+          answer = si < length && char !== '/' && values[below + si + 1] === 1
+          break
+        case 'star':
+          answer = answer || (si < length && char !== '/' && values[row + si + 1] === 1)
+          break
+        case 'globstar':
+          answer = answer || (si < length && values[row + si + 1] === 1)
+          break
+        case 'globstar-slash':
+          if (si < length && char === '/' && values[below + si + 1] === 1) crossing = 1
+          answer = answer || crossing === 1
+          break
       }
+      values[row + si] = answer ? 1 : 0
     }
   }
 
-  if (pattern.anchored) return step(0, 0)
-  for (let start = 0; start <= path.length; start += 1) {
-    if (start === 0 || path[start - 1] === '/') {
-      if (step(0, start)) return true
-    }
+  if (pattern.anchored) return values[0] === 1
+  // An unanchored pattern may start at any segment boundary.
+  for (let start = 0; start <= length; start += 1) {
+    if ((start === 0 || path[start - 1] === '/') && values[start] === 1) return true
   }
   return false
+}
+
+/** The DP slots a decision spends: `Σ_rules (tokens+1) × (path+1)`. */
+export function decisionSlots(parsed: CompiledCodeowners, changedPaths: readonly string[]): number {
+  let perCharacter = 0
+  for (const rule of parsed.rules) {
+    const pattern = compiled.get(rule)
+    if (pattern !== undefined) perCharacter += pattern.tokens.length + 1
+  }
+  let slots = 0
+  for (const changedPath of changedPaths) {
+    const added = perCharacter * (normalize(changedPath).length + 1)
+    if (added > MAX_DECISION_SLOTS) return added
+    slots += added
+    if (slots > MAX_DECISION_SLOTS) return slots
+  }
+  return slots
 }
 
 /**
