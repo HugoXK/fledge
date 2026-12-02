@@ -142,7 +142,11 @@ export function replayDocument(job: JobRow, events: JobEventRow[] = []): ReplayD
     }
     out[field] = scrub(parsed, `job.${field}`, unknown)
   }
-  return { schema: REPLAY_SCHEMA, job: out, events: replayEvents(events, unknown), unknown }
+  // #1431: the literal follows `REPLAY_TOP_LEVEL_KEYS`, and that order is the
+  // declared contract, so the timeline is computed first and named last instead
+  // of letting the object literal flip `events` in front of `unknown`.
+  const timeline = replayEvents(events, unknown)
+  return { schema: REPLAY_SCHEMA, job: out, unknown, events: timeline }
 }
 
 // `meta` is the most likely carrier of a pasted secret in the event stream, and
