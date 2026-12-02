@@ -612,46 +612,53 @@ built for a run that never publishes, plus an ordering assumption nobody checked
 function is what a test drives, with `checkRunPayload` and the `judgedBase` it
 carries, without a token and without a check-run write.
 
-### A check run cannot be aimed at a suite (2026-12-02)
+### Where a published `ci-ok` lands, measured (2026-12-02)
 
-`ci-ok` is a check run created with the workflow's `GITHUB_TOKEN`, and GitHub
-binds it to the check suite of the workflow run that created it. Measured on
-`74e08a30` (probe run `46866016969`): `POST /repos/{owner}/{repo}/check-suites`
-created suite `126743068945` for app `15368`, and the `POST /check-runs` that
-followed returned run `143407507091` in suite `126743046949`, the probe run's own
-suite, created five seconds earlier. `POST /check-runs` takes no suite id, so on
-this path the publisher cannot choose the suite. That rules out *suite selection
-by the publishing workflow*, and it is the only route this note has measured.
+A record of what was observed, with the ids to re-check it. No mechanism is
+concluded here, and nothing below is an instruction.
 
-It does not close the design space. A protection rule matches required context
-names in one namespace fed by both commit statuses and check runs, and a commit
-status carries no suite at all; publishing `ci-ok` as a status, and publishing it
-from a fresh workflow run whose own suite is then the newest at the head, are both
-untested here. This tree does neither today.
+What was created. Probe run `46866016969` on `probe/ci-ok-suite`, head
+`74e08a30`, with `checks: write` on `GITHUB_TOKEN` (app `15368`):
+`POST /repos/{owner}/{repo}/check-suites` at `10:55:17Z` returned suite
+`126743068945`, and the `POST /check-runs` at `10:55:18Z` returned run
+`143407507091` whose `check_suite.id` was `126743046949`. `POST /check-runs`
+takes no suite id, so a publisher cannot name a suite in the request itself.
 
-`#1473` is the case that prompted the probe, and its mechanism stays open. What
-is measured: six `ci-ok` runs at `cabf2933` (five `success`, one `failure`) in
-suite `126678451922`, and `PUT /pulls/1473/merge` answering `405 Required status
-check "ci-ok" is expected.` while GitHub's own rollup for the same call reports
-`ci-ok` as `completed/success`. The newest run, `143392354510`, completed
-`success` at `10:29:29Z` and the head still blocks, so neither "the newest
-`ci-ok` wins" nor "the oldest suite wins" names the rule being applied.
+What was observed. Suite `126743046949` was created at `10:55:14Z`, three
+seconds before the suite the probe created, and `GET
+/commits/74e08a30/check-suites` listed `126743068945` as app `15368`'s newest
+suite for that head. The run that was posted landed in the older one, and at
+each of the four heads sampled it landed in the earliest suite app `15368` had
+at that commit.
 
-One explanation is ruled out, and it is the comparison this note first reached
-for. `#1474` (head `f6fa055e`) carried exactly one `ci-ok` run, `143278177343`,
-conclusion `failure`, in suite `126641144396`, and merged at `07:20:02Z` through a
-plain `merged` event while six newer app-`15368` suites existed at that head. The
-gate did not decide that merge, so the pair `#1473`/`#1474` cannot show that
-`#1473` alone is miscounted. Two readings remain open — that merge did not
-evaluate the required contexts, or the required context set differed at `07:20Z` —
-and neither has been checked. `#1473` is recorded here as an unresolved
-measurement, not as an attribution.
+The same shape on `#1473`, head `cabf2933`: six `ci-ok` runs (five `success`,
+one `failure`) all carry `check_suite.id = 126678451922`, while a newer app
+`15368` suite at the same head, `126727534866`, carries none. The newest
+`ci-ok` at that head, `143392354510`, completed `success` at `10:29:29Z`.
+`PUT /pulls/1473/merge` answered `405 Required status check "ci-ok" is
+expected.` on every attempt from `10:09:45Z` onward, while the check-run list
+for that head reported `ci-ok` as `completed/success` on app `15368`. Runs that
+do own a fresh suite exist in the same repository: the `CI verdict` run
+`46861631507` on `75c8cf7` has suite `126731396468`.
 
-Establishing the mechanism comes before any change to `main`'s required context
-set (`ci-ok`, `review-gate`, `pr-lint`): that set is the gate, so widening or
-narrowing it is a security decision, not a documentation one. The publisher gains
-no assertion or fallback from this note, deliberately: a fallback that published a
-green the merge endpoint does not read would hide exactly this class of fault.
+One comparison was checked, and it explains nothing. `#1474`, head `f6fa055e`,
+carried exactly one `ci-ok` run, `143278177343`, conclusion `failure`, in suite
+`126641144396`, and six newer app-`15368` suites existed at that head before it
+merged at `07:20:02Z` through a plain `merged` event. That merge was therefore
+not evidently decided by the required contexts, and this pair cannot show what
+`#1473` alone did.
+
+What remains untested, each of which would narrow the rule: publishing `ci-ok`
+from a workflow run whose own suite is the newest at the head; publishing it as
+a commit status, which belongs to no suite and to the same required-context
+namespace; and reading the protection rule's own view of a head, which the API
+does not expose as a verdict.
+
+Any change to `main`'s required context set (`ci-ok`, `review-gate`,
+`pr-lint`) needs a mechanism first and is a security decision, not a
+documentation one. The publisher gains no assertion or fallback from this
+record: a fallback that published a green the merge endpoint does not read
+would hide this class of fault.
 
 A job that keeps its required name and changes what it does is a separate hole
 (#1108): the publisher matches names, so a head could leave `mock-check` in place
