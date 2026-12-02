@@ -14,7 +14,7 @@ import {
   markerFor,
   slotFor,
 } from '../scripts/lib/release-slot-watchdog.mjs'
-import type { SlotIssue, SlotRelease, SlotRun } from '../scripts/lib/release-slot-watchdog.mjs'
+import type { SlotIssue, SlotRelease, SlotRun, SlotWatchdogAction } from '../scripts/lib/release-slot-watchdog.mjs'
 
 const execFileAsync = promisify(execFile)
 const driverScript = fileURLToPath(new URL('../scripts/release-slot-watchdog.mjs', import.meta.url))
@@ -373,6 +373,89 @@ test('a successful run whose plan cannot be read is still a miss, not a decline'
   assert.match(decision.issue?.body ?? '', /45006001540/)
 })
 
+// --------------------- a run still in flight defers the slot (#1439)
+
+// The shape #1432 hit: its card was opened at 10:59Z while run 46403565357 was
+// still `in_progress` with no conclusion, and the body read "concluded `no
+// conclusion`" about a run that went green later that hour.
+const IN_FLIGHT: SlotRun = {
+  id: 46403565357,
+  event: 'schedule',
+  created_at: '2026-11-19T02:00:11Z',
+  status: 'in_progress',
+  conclusion: null,
+  head_sha: 'b'.repeat(40),
+}
+
+// Typed as the union member on purpose: `npm run typecheck` proves `defer` is an
+// answer the decision can give, not just a string this suite compares.
+const DEFER: SlotWatchdogAction = 'defer'
+
+test('a run still in flight defers the slot instead of opening a card', () => {
+  const decision = decideSlotWatchdog({ now: NOW, releases: [], runs: [IN_FLIGHT], issues: [], plan: null })
+  assert.equal(decision.action, DEFER)
+  assert.equal(decision.alarm, undefined)
+  assert.equal(decision.issue, undefined)
+  assert.match(decision.reason, /46403565357/)
+  assert.match(decision.reason, /in_progress/)
+  assert.equal(decision.observedRuns?.length, 1)
+})
+
+test('a run still queued defers too, naming the state rather than guessing', () => {
+  const queued = { ...IN_FLIGHT, status: 'queued' }
+  const decision = decideSlotWatchdog({ now: NOW, releases: [], runs: [queued], issues: [] })
+  assert.equal(decision.action, DEFER)
+  assert.match(decision.reason, /queued/)
+  assert.equal(decision.issue, undefined)
+})
+
+test('defer outranks a decline: one green run beside a live one is not a declined night', () => {
+  const decision = decideSlotWatchdog({
+    now: NOW,
+    releases: [],
+    runs: [run(45006001540, 'schedule', '2026-11-19T02:00:30Z'), IN_FLIGHT],
+    issues: [],
+    plan: DECLINED_FEATURES,
+  })
+  assert.equal(decision.action, DEFER)
+  assert.equal(decision.issue, undefined)
+  assert.equal(decision.planReason, undefined)
+})
+
+test('a completed failure beside a live run still defers, and the slot is judged after it concludes', () => {
+  const red = { ...run(45006001541, 'schedule', '2026-11-19T02:00:30Z'), conclusion: 'failure' }
+  const waiting = decideSlotWatchdog({ now: NOW, releases: [], runs: [red, IN_FLIGHT], issues: [] })
+  assert.equal(waiting.action, DEFER)
+  assert.equal(waiting.issue, undefined)
+  // Only the live run is named: the failed one is judged on the next tick, when
+  // nothing is in flight and the card is the honest one (`workflow-failed`).
+  assert.doesNotMatch(waiting.reason, /45006001541/)
+
+  const concluded = decideSlotWatchdog({
+    now: NOW,
+    releases: [],
+    runs: [red, { ...IN_FLIGHT, status: 'completed', conclusion: 'failure' }],
+    issues: [],
+  })
+  assert.equal(concluded.action, 'missed')
+  assert.equal(concluded.alarm, 'workflow-failed')
+  assert.match(concluded.issue?.body ?? '', /46403565357/)
+  assert.match(concluded.issue?.body ?? '', /45006001541/)
+})
+
+test('the night is judged normally once the live run concludes', () => {
+  const finished = { ...IN_FLIGHT, status: 'completed', conclusion: 'success' }
+  const decision = decideSlotWatchdog({
+    now: NOW,
+    releases: [],
+    runs: [run(45006001540, 'schedule', '2026-11-19T02:00:30Z'), finished],
+    issues: [],
+    plan: DECLINED_FEATURES,
+  })
+  assert.equal(decision.action, 'declined')
+  assert.equal(decision.issue, undefined)
+})
+
 test('a card that already records the slot still wins over a declined plan', () => {
   const marker = markerFor(SLOT)
   const decision = decideSlotWatchdog({
@@ -501,6 +584,20 @@ test('the driver reads the run\'s release-plan artifact and opens nothing on a d
     assert.equal(result.code, 0, result.stderr)
     assert.equal(recorded.posts.length, 0)
     assert.match(result.stdout, /declined/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('the driver opens no card while the slot\'s run is still in flight (#1439)', async () => {
+  const recorded: Recorded = { posts: [] }
+  const server = await serve(recorded, { runs: [IN_FLIGHT] })
+  try {
+    const result = await drive(server.url)
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(recorded.posts.length, 0)
+    assert.match(result.stdout, /defer/)
+    assert.match(result.stdout, /46403565357/)
   } finally {
     await server.close()
   }

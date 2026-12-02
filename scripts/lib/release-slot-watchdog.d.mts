@@ -50,6 +50,7 @@ export type SlotWatchdogAction =
   | 'shipped'
   | 'missed'
   | 'already-open'
+  | 'defer'
   | 'declined'
 
 export type SlotWatchdogAlarm = 'workflow-failed' | 'no-run' | 'plan-unavailable' | 'release-not-shipped' | 'blocked-missing-ci-ok'

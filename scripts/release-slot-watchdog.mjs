@@ -167,6 +167,12 @@ async function main() {
   console.log(`release-slot-watchdog: ${decision.action} — ${decision.reason}`)
 
   if (decision.action === 'invalid-clock') fail(decision.reason)
+  if (decision.action === 'defer') {
+    // #1439: a run is still in flight, so the night is not decided yet. Say
+    // which run the slot is waiting for and stop: no card and no marker.
+    console.log(`release-slot-watchdog: defer — ${decision.reason}; no card`)
+    return
+  }
   if (decision.action === 'declined') {
     // The planner's own answer, recorded in the run's artifact and this log:
     // a night the gate correctly declined says its piece without a card.

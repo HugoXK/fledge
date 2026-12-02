@@ -27,6 +27,13 @@
 //     the card names separately. A successful run whose plan cannot be read is
 //     still `missed`: silence would hide a real miss, so the alarm is the safe
 //     direction.
+//   - a run that has not finished has not missed anything (#1439). While any
+//     observed run is not `completed` its conclusion is empty, and a card that
+//     called that a failure would say "concluded `no conclusion`" about a night
+//     that was still running. The slot therefore `defer`s — the tick names the
+//     run it is waiting for and opens nothing — and it must do so before the
+//     decline test, whose `failed.length === 0` would otherwise read one green
+//     run plus one live run as "the planner declined".
 //   - the detector is read-only except for the card. It dispatches nothing,
 //     creates no tag or release, and writes no file.
 
@@ -254,10 +261,11 @@ function cardBody({ window, checkedAt, observed, alarm }) {
  *
  * Returns `{ action, reason, slot, day, graceEnds, checkedAt, ... }` with
  * `action` one of `invalid-clock`, `too-early`, `shipped`, `already-open`,
- * `declined` or `missed`; only `missed` carries `issue: { title, body }`, and it
- * also names its `alarm` (`workflow-failed`, `no-run`, `plan-unavailable` or
- * `release-not-shipped`). `declined` is a successful run whose `release-plan`
- * said `shouldRelease: false` (#1222).
+ * `defer`, `declined` or `missed`; only `missed` carries `issue: { title, body }`,
+ * and it also names its `alarm` (`workflow-failed`, `no-run`, `plan-unavailable`
+ * or `release-not-shipped`). `declined` is a successful run whose `release-plan`
+ * said `shouldRelease: false` (#1222). `defer` is a slot that still has a run in
+ * flight (#1439): it names the run and its state, and opens nothing.
  */
 export function decideSlotWatchdog(input = {}) {
   const { now = '', graceMinutes = GRACE_MINUTES, releases = [], runs = [], issues = [], plan = null, decision = null } = input
@@ -307,7 +315,23 @@ export function decideSlotWatchdog(input = {}) {
   }
 
   const observed = runsOf(runs, fromMs, toMs)
-  const failed = observed.filter((run) => run.conclusion !== 'success')
+  // #1439: a run that has not finished has no conclusion yet, so the night is
+  // not decided. Name the run the tick is waiting for and write nothing; this
+  // must precede the decline test below, which counts a live run as a silent
+  // one and would read "one success plus one in flight" as a decline.
+  const inFlight = observed.filter((run) => run.status !== 'completed')
+  if (inFlight.length > 0) {
+    const waiting = inFlight
+      .map((run) => `run ${run.id} is ${run.status === '' ? 'in an unknown state' : `\`${run.status}\``}`)
+      .join(', ')
+    return {
+      ...base,
+      action: 'defer',
+      reason: `the ${window.day} slot is not decided yet: ${waiting}`,
+      observedRuns: observed,
+    }
+  }
+  const failed = observed.filter((run) => run.status === 'completed' && run.conclusion !== 'success')
   const readPlan = planOf(plan)
 
   // A night the planner declined says so: a successful run whose own plan says
