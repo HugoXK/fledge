@@ -627,24 +627,37 @@ takes no suite id, so a publisher cannot name a suite in the request itself.
 What was observed. Suite `126743046949` was created at `10:55:14Z`, three
 seconds before the suite the probe created, and `GET
 /commits/74e08a30/check-suites` listed `126743068945` as app `15368`'s newest
-suite for that head. The run that was posted landed in the older one, and at
-each of the four heads sampled it landed in the earliest suite app `15368` had
-at that commit.
+suite for that head. The run that was posted landed in the older one. On the
+heads sampled, the posted run landed in the first suite app `15368` created at
+that commit, or among the suites sharing that earliest creation second:
+`cabf2933` and `f6fa055e` each list several suites with the same `created_at`,
+and this record does not tell same-second suites apart.
 
-The same shape on `#1473`, head `cabf2933`: six `ci-ok` runs (five `success`,
-one `failure`) all carry `check_suite.id = 126678451922`, while a newer app
-`15368` suite at the same head, `126727534866`, carries none. The newest
-`ci-ok` at that head, `143392354510`, completed `success` at `10:29:29Z`.
-`PUT /pulls/1473/merge` answered `405 Required status check "ci-ok" is
-expected.` on every attempt from `10:09:45Z` onward, while the check-run list
-for that head reported `ci-ok` as `completed/success` on app `15368`. Runs that
-do own a fresh suite exist in the same repository: the `CI verdict` run
-`46861631507` on `75c8cf7` has suite `126731396468`.
+The same shape on `#1473`, head `cabf2933`: `GET
+/commits/cabf2933/check-runs?filter=all` returns six `ci-ok` runs (five
+`success`, one `failure`), all carrying `check_suite.id = 126678451922`, while
+a newer app `15368` suite at the same head, `126727534866`, carries none. The
+newest `ci-ok` at that head, `143392354510`, completed `success` at
+`10:29:29Z`. What the merge endpoint answered is not one answer:
+`PUT /pulls/1473/merge` answered `502` at `10:09:45Z`, `gh pr merge --squash
+--match-head-commit` exited 1 with `base branch policy prohibits the merge` at
+`10:11:52Z`, `10:15:41Z` and `10:18:58Z`, GraphQL `mergePullRequest` answered
+`UNPROCESSABLE` with `Required status check "ci-ok" is expected.` at
+`10:12:15Z` and `10:19:12Z`, and `PUT` returned `405` with that same text only
+at `10:34:25Z` and `10:40:25Z`. All the while the check-run list for that head
+reported `ci-ok` as `completed/success` on app `15368`. Runs that do own a
+fresh suite exist in the same repository: the `CI verdict` run `46861631507`
+on `75c8cf7` has suite `126731396468`.
 
 One comparison was checked, and it explains nothing. `#1474`, head `f6fa055e`,
 carried exactly one `ci-ok` run, `143278177343`, conclusion `failure`, in suite
-`126641144396`, and six newer app-`15368` suites existed at that head before it
-merged at `07:20:02Z` through a plain `merged` event. That merge was therefore
+`126641144396`. `GET /commits/f6fa055e/check-suites?per_page=100` lists nine
+app-`15368` suites at that head: `126641144396` plus four created the same
+second (`126641144563`, `126641144722`, `126641144787`, `126641145003`, all
+`06:48:10Z`), then `126641825320` (`06:50:09Z`), `126645299576` (`07:00:10Z`),
+`126646225869` (`07:02:38Z`) and `126649377976` (`07:11:23Z`), four of them
+created after `06:48:10Z`, all before it merged at `07:20:02Z` through a plain
+`merged` event. That merge was therefore
 not evidently decided by the required contexts, and this pair cannot show what
 `#1473` alone did.
 
