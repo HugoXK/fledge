@@ -183,7 +183,7 @@ const taskPause: Operation = {
     if (job === undefined || job.repo_id !== repo.id) return { status: 'failed', errorCode: 'job_not_found', errorMessage: 'the job does not exist in this project' }
     const prepared = await context.jobs.preparePause(job.id)
     if (!prepared.ok) return { status: 'failed', errorCode: 'job_not_pausable', errorMessage: prepared.error }
-    return { status: 'succeeded', result: { jobId: job.id, stopped: prepared.stop.stopped ?? 0 }, commit: prepared.apply }
+    return { status: 'succeeded', result: { jobId: job.id, stopped: prepared.stop.stopped ?? 0 }, commit: prepared.apply, afterCommit: prepared.afterCommit }
   },
 }
 

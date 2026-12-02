@@ -5,7 +5,7 @@
 // is a grandfathered file that may not grow, so the logic sits beside it.
 
 import type { JobRow, Store } from '../db.js'
-import { jobLedgerTotals } from '../db/jobTotals.js'
+import { jobLedgerTotals, type JobLedgerTotals } from '../db/jobTotals.js'
 import { log } from '../lib/log.js'
 import { endSpan, jobTraceId, startSpan, type SpanHandle } from '../lib/otel.js'
 
@@ -70,18 +70,27 @@ export class JobSpans {
   private closeRoot(job: JobRow, status: string): void {
     const root = this.open.get(job.id)
     if (root === undefined) return
+    // The ledger read is the only step that can fail. It runs, and is caught,
+    // before the handle is dropped and before any child is exported: a locked
+    // read must still end the root (saying unknown, not zero) and must not leave
+    // a `finalize` child whose parent never closed.
+    let totals: JobLedgerTotals | null = null
+    try {
+      totals = jobLedgerTotals(this.store, job.id)
+    } catch (error) {
+      log.warn('job span ledger read failed', { trace: job.id, error: String(error) })
+    }
     this.open.delete(job.id)
     const spanStatus = status === 'succeeded' ? 'OK' : 'ERROR'
     const finalize = startSpan('job.stage', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id, 'fledge.stage': 'finalize' }, { traceId: root.traceId, parent: root })
     endSpan(finalize, spanStatus, undefined, { 'fledge.stage.outcome': status })
-    const totals = jobLedgerTotals(this.store, job.id)
-    const attributes: Record<string, string | number | boolean> = { 'fledge.cost.known': totals.known }
-    if (totals.usd !== null) {
+    const attributes: Record<string, string | number | boolean> = { 'fledge.cost.known': totals?.known ?? false }
+    if (totals !== null && totals.usd !== null) {
       attributes['fledge.cost.usd'] = totals.usd
       attributes['fledge.cost.currency'] = 'USD'
     }
-    if (totals.inputTokens !== null) attributes['gen_ai.usage.input_tokens'] = totals.inputTokens
-    if (totals.outputTokens !== null) attributes['gen_ai.usage.output_tokens'] = totals.outputTokens
+    if (totals !== null && totals.inputTokens !== null) attributes['gen_ai.usage.input_tokens'] = totals.inputTokens
+    if (totals !== null && totals.outputTokens !== null) attributes['gen_ai.usage.output_tokens'] = totals.outputTokens
     endSpan(root, spanStatus, undefined, attributes)
   }
 }

@@ -6,6 +6,8 @@ import { Jobs } from '../src/jobs/service.js'
 import type { Runner, RunnerContext, RunnerResult } from '../src/jobs/runner.js'
 import { configureOtel, flushOtel } from '../src/lib/otel.js'
 import { metricsSnapshot } from '../src/lib/metrics.js'
+import { managementActor } from '../src/management/actor.js'
+import { ManagementService } from '../src/management/service.js'
 import { makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
 
 // #1407: one root span per job, one child per stage, and the job span closes with
@@ -161,12 +163,47 @@ test('a cancelled job closes its root span instead of keeping it open', async ()
     assert.equal(attrs(stage(harness.spans, 'finalize')!)['fledge.stage.outcome'], 'cancelled')
   }, { runner: waiting })
 })
-test('a locked ledger read does not throw out of the span close', async () => {
+test('a throwing ledger read still exports the job root span exactly once', async () => {
   await withCollector('spans-locked', async (harness) => {
     const row = { id: 'job_span_locked', repo_id: harness.repoId, created_at: '2026-12-02T01:00:00.000Z', started_at: null } as JobRow
     const spans = new JobSpans({ all: () => { throw new Error('database is locked') }, getJob: () => row } as unknown as Store)
     spans.root(row)
     assert.doesNotThrow(() => spans.close(row, 'succeeded'), 'the post-commit close never escapes into finish()')
+    assert.doesNotThrow(() => spans.close(row, 'succeeded'), 'a second close is a no-op')
+    await flushOtel()
+    const roots = harness.spans.filter((span) => span.name === 'job.run')
+    assert.equal(roots.length, 1, 'the root span is exported exactly once, not lost with the read')
+    const root = roots[0]
+    assert.ok(root !== undefined)
+    assert.equal(attrs(root)['fledge.cost.known'], false, 'a failed ledger read says unknown, not zero')
+    const ids = new Set(harness.spans.map((span) => span.spanId))
+    for (const span of harness.spans) {
+      if (span.parentSpanId !== undefined) assert.ok(ids.has(span.parentSpanId), `${span.name} is not exported without its parent`)
+    }
   })
+})
+
+test('a management pause closes the job root span like the route does', async () => {
+  const waiting: Runner = { name: 'otel-job-mgmt-pause', async run(): Promise<RunnerResult> { return { status: 'running' } } }
+  await withCollector('spans-mgmt-pause', async (harness) => {
+    const jobId = (await enqueue(harness)).job?.id ?? ''
+    const repo = harness.store.getRepo(harness.repoId)
+    assert.ok(repo !== undefined)
+    const actor = managementActor({ store: harness.store, userId: repo.user_id, repo, channel: 'web', requestId: 'req-span-pause' })
+    const management = new ManagementService(harness.store, harness.jobs)
+    const outcome = await management.run(actor, {
+      operation: 'task.pause',
+      target: { projectId: harness.repoId, jobId },
+      arguments: {},
+      expectedRevision: management.revisionOf('job', jobId),
+      idempotencyKey: 'span-pause',
+    })
+    assert.equal(outcome.ok, true, 'the pause itself succeeds')
+    assert.equal(harness.store.getJob(jobId)?.status, 'paused')
+    await flushOtel()
+    const roots = harness.spans.filter((span) => span.name === 'job.run')
+    assert.equal(roots.length, 1, 'the paused job exports the root span it opened at dispatch')
+    assert.equal(attrs(stage(harness.spans, 'finalize')!)['fledge.stage.outcome'], 'paused')
+  }, { runner: waiting })
 })
 

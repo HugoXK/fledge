@@ -358,7 +358,12 @@ is not yet, and the gap is named rather than approximated:
   of `succeeded`, `failed` or `running` (the terminal status for `finalize`). The
   job's cost and token attributes are the sums of its `quota_ledger` rows, a
   read-only aggregation, so the trace and the console cannot disagree; a job with
-  no priced row says `fledge.cost.known=false` rather than reporting zero.
+  no priced row says `fledge.cost.known=false` rather than reporting zero. The
+  span status is coarser than the job status by design: `succeeded` closes as
+  `OK`, and `failed`, `cancelled`, `paused` and `quota_exhausted` all close as
+  `ERROR`; the exact terminal status is on the `finalize` child's
+  `fledge.stage.outcome` and on the job row, so a trace reader must not read the
+  span status as the job's.
 - **`fledge.stage` is omitted on the model call.** The gateway's request scope
   carries the job, the user and the model, not a stage, and the ADR forbids
   inventing one; the attribute lands when a stage is threaded through the job
