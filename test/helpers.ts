@@ -55,7 +55,7 @@ export function testConfig(overrides: Partial<Omit<Config, 'backup' | 'metrics'>
       requestsPerMinute: 120,
     },
     metrics: { token: '' },
-    otel: { endpoint: '', serviceName: 'fledge', traceUiBaseUrl: '' },
+    otel: { endpoint: '', serviceName: 'fledge', sampler: 'parentbased_traceidratio', samplerArg: 1, traceUiBaseUrl: '' },
     shutdown: { graceSeconds: 0 },
     autoMerge: { reconcileMinutes: 5, minReviewScore: 80 },
     ops: { alertCooldownMinutes: 360, automationIdleAlertMinutes: 30 },

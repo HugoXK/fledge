@@ -7,6 +7,7 @@ type AttributeValue = string | number | boolean
 export interface SpanHandle {
   traceId: string
   spanId: string
+  parentSpanId?: string
   name: string
   attributes: Record<string, AttributeValue>
   startedAt: number
@@ -19,6 +20,21 @@ export interface SpanOptions {
   /** Share one trace across the spans of a job; a missing id mints a new trace. */
   traceId?: string
   kind?: number
+  /** The span this one is a child of: its trace is inherited and a parent-based sampler reads its decision. */
+  parent?: SpanHandle
+  /** Milliseconds since the epoch; absent means "now". */
+  startedAt?: number
+}
+
+// #1407: volume is a setting, not a side effect of the endpoint. These are the four
+// OpenTelemetry samplers the tree implements; `parentbased_traceidratio` is the
+// default because a job's children must share the decision its root took.
+export type OtelSampler = 'always_on' | 'always_off' | 'traceidratio' | 'parentbased_traceidratio'
+
+export const OTEL_SAMPLERS: readonly OtelSampler[] = ['always_on', 'always_off', 'traceidratio', 'parentbased_traceidratio']
+
+export function parseOtelSampler(value: unknown): OtelSampler {
+  return typeof value === 'string' && (OTEL_SAMPLERS as readonly string[]).includes(value) ? (value as OtelSampler) : 'parentbased_traceidratio'
 }
 
 // #1406: ADR 0034 fixes one trace per job. A job's id is already stable and
@@ -46,6 +62,8 @@ interface FinishedSpan extends SpanHandle {
 
 let endpoint = ''
 let serviceName = 'fledge'
+let sampler: OtelSampler = 'parentbased_traceidratio'
+let samplerArg = 1
 let buffer: FinishedSpan[] = []
 let timer: NodeJS.Timeout | null = null
 let flushing = false
@@ -54,9 +72,12 @@ function hex(bytes: number): string {
   return randomBytes(bytes).toString('hex')
 }
 
-export function configureOtel(input: { endpoint?: string; serviceName?: string }): void {
+export function configureOtel(input: { endpoint?: string; serviceName?: string; sampler?: string; samplerArg?: number }): void {
   endpoint = (input.endpoint ?? '').replace(/\/$/, '')
   serviceName = input.serviceName ?? 'fledge'
+  sampler = parseOtelSampler(input.sampler)
+  const ratio = input.samplerArg ?? 1
+  samplerArg = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 1
   if (timer !== null) {
     clearInterval(timer)
     timer = null
@@ -69,14 +90,38 @@ export function configureOtel(input: { endpoint?: string; serviceName?: string }
   timer.unref()
 }
 
+// Deterministic in the trace id, so every span of one trace reaches the same answer
+// in any process and after a restart. The first 32 bits stand in for the draw.
+function ratioSampled(traceId: string): boolean {
+  if (samplerArg >= 1) return true
+  if (samplerArg <= 0) return false
+  return Number.parseInt(traceId.slice(0, 8), 16) / 0x1_0000_0000 < samplerArg
+}
+
+function sampledFor(traceId: string, parent: SpanHandle | undefined): boolean {
+  if (endpoint === '') return false
+  switch (sampler) {
+    case 'always_on':
+      return true
+    case 'always_off':
+      return false
+    case 'traceidratio':
+      return ratioSampled(traceId)
+    case 'parentbased_traceidratio':
+      return parent === undefined ? ratioSampled(traceId) : parent.sampled
+  }
+}
+
 export function startSpan(name: string, attributes: Record<string, AttributeValue> = {}, options: SpanOptions = {}): SpanHandle {
+  const traceId = options.traceId ?? options.parent?.traceId ?? hex(16)
   return {
-    traceId: options.traceId ?? hex(16),
+    traceId,
     spanId: hex(8),
+    ...(options.parent === undefined ? {} : { parentSpanId: options.parent.spanId }),
     name,
     attributes,
-    startedAt: Date.now(),
-    sampled: endpoint !== '',
+    startedAt: options.startedAt ?? Date.now(),
+    sampled: sampledFor(traceId, options.parent),
     kind: options.kind ?? 1,
   }
 }
@@ -148,6 +193,7 @@ export function otlpPayload(spans: FinishedSpan[]): unknown {
             spans: spans.map((span) => ({
               traceId: span.traceId,
               spanId: span.spanId,
+              ...(span.parentSpanId === undefined ? {} : { parentSpanId: span.parentSpanId }),
               name: span.name,
               kind: span.kind,
               startTimeUnixNano: String(span.startedAt * 1_000_000),

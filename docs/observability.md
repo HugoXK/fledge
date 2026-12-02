@@ -299,8 +299,8 @@ list — an attribute that is not on this page is not part of the contract.
 
 | Span kind | Span name | Required attributes |
 |---|---|---|
-| job | `job.run` | `fledge.job.id`, `fledge.repo.id` |
-| stage | `job.stage` | `fledge.job.id`, `fledge.stage` |
+| job | `job.run` | `fledge.job.id`, `fledge.repo.id`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (the ledger's totals for the job) |
+| stage | `job.stage` | `fledge.job.id`, `fledge.repo.id`, `fledge.stage`, `fledge.stage.outcome` |
 | model call | `<gen_ai.operation.name> <gen_ai.request.model>` (`chat <model>`) | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` |
 | tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` (`execute_tool <tool>`) | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `fledge.job.id`, `fledge.stage` |
 | bridge call | `bridge.dispatch` | `fledge.job.id`, `fledge.repo.id`, `fledge.bridge.kind`, `fledge.bridge.span_id` (when the bridge answers a child context) |
@@ -335,7 +335,7 @@ What an operator can rely on:
 - **No content is recorded.** Prompt and response appear only as the sha256 of
   their bytes and their length; a body that cannot be hashed is omitted, never
   recorded as text.
-### What ships today (#1406)
+### What ships today (#1406, #1407)
 
 The model-call and bridge-call rows of the table above are emitted (the bridge
 row with its two legacy attribute names still in place); the job, stage and tool
@@ -352,6 +352,13 @@ rows are not yet, and the gaps are named rather than approximated:
   `fledge.cost.*` values are the row's own numbers, and its token counts come
   from the same `usage` block, so a span never claims a cost the ledger did not
   record.
+- **Job and stage.** One `job.run` span per job, opened at dispatch and closed
+  where the terminal transition is committed; `dispatch` and `finalize` hang off
+  it as `job.stage` children with `parentSpanId` links and a `fledge.stage.outcome`
+  of `succeeded`, `failed` or `running` (the terminal status for `finalize`). The
+  job's cost and token attributes are the sums of its `quota_ledger` rows, a
+  read-only aggregation, so the trace and the console cannot disagree; a job with
+  no priced row says `fledge.cost.known=false` rather than reporting zero.
 - **`fledge.stage` is omitted on the model call.** The gateway's request scope
   carries the job, the user and the model, not a stage, and the ADR forbids
   inventing one; the attribute lands when a stage is threaded through the job
@@ -375,8 +382,10 @@ rows are not yet, and the gaps are named rather than approximated:
   call. A bridge that ignores the header, or answers none, is a working bridge and
   the dispatch stays a success.
 - **Volume is a setting.** `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`
-  control it beside the endpoint; a sampled-out job is still counted, still
-  billed and still on the job page. A broken exporter is logged and dropped, and
+  control it beside the endpoint; the default keeps every span when an endpoint
+  is set, and an unknown sampler name falls back to that default. The decision is
+  taken where a span starts, a stage inherits its job's decision, and a
+  sampled-out job is still counted, still billed and still on the job page. A broken exporter is logged and dropped, and
   never fails a job.
 
 ## Operational alerts
