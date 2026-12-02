@@ -1,0 +1,1 @@
+The release image refreshes Alpine's OpenSSL libraries (libcrypto3, libssl3) from the 3.24 repository at build time, so a deployed image no longer ships the 3.5.9-r0 build the image scan reports under CVE-2026-124709.

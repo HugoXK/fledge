@@ -257,6 +257,12 @@ dropped digest is a red suite rather than a silent tag. Dependabot's Docker
 ecosystem is the next slice; until it lands, the bump is manual and still needs a
 rebuild, the image scan and the smoke check.
 
+The runtime stage also refreshes `libcrypto3` and `libssl3` from the alpine
+repository (`apk upgrade --no-cache libcrypto3 libssl3`, before `USER node`), so
+the scanned image carries the patched OpenSSL rather than the one built into the
+pinned digest. That one line is repository state, not the digest: the image's
+OpenSSL can move without a diff, which is the price of patching it here.
+
 Both stages install with `npm ci --ignore-scripts` (#868): a dependency install
 script runs inside the build before anything is compiled or copied, so it would
 be a way to rewrite the tree the image is built from. The one package in this
