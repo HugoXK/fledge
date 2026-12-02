@@ -10,8 +10,8 @@ import { decideSlotWatchdog, decisionFromArtifactZip } from '../scripts/lib/rele
 // not conclude success. The table below is the contract: the writer (the Decide
 // step), the reader (the slot watchdog) and this suite share one closed set.
 
-const PLAN_RELEASE = { shouldRelease: true, reason: 'two features and one fix since v0.6.0' }
-const PLAN_DECLINE = { shouldRelease: false, reason: 'no fragments since the last tag' }
+const PLAN_RELEASE = { shouldRelease: true, nextVersion: '0.6.1', reason: 'two features and one fix since v0.6.0' }
+const PLAN_DECLINE = { shouldRelease: false, nextVersion: '0.6.1', reason: 'no fragments since the last tag' }
 
 test('the decision table: five values, three green conclusions', () => {
   const table = [
@@ -85,7 +85,7 @@ test('#1480 B2: the default manual preview records a green preview', () => {
     plan: PLAN_RELEASE,
     ciOk: 'success',
     ciOkRun: { id: 99, status: 'completed' },
-    releasePr: null,
+    openReleasePr: null,
   })
   assert.equal(drive.action, 'none')
   assert.equal(drive.dryRun, true)
