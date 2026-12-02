@@ -483,7 +483,12 @@ API's `Date` header, never the host's. A rerun of the same day opens nothing,
 because the card carries a marker built from the slot. A night the planner
 declined — a green run whose own `release-plan` says `shouldRelease: false` —
 opens no card, while a failed run, no run at all, and a plan that cannot be read
-still do, and the card names which alarm it is. The detector writes nothing else:
+still do, and the card names which alarm it is. A run that has not finished yet
+is not a miss (#1439): while any run for the slot is still `queued` or
+`in_progress` the tick reports `defer` with that run's id and state and opens no
+card, because a run is only judged once it concludes — the decline check waits
+for the same reason, so one green run beside a live one is not read as a
+declined night. The detector writes nothing else:
 it dispatches no workflow and creates no tag, release or deploy.
 
 A run that publishes nothing also says why, in its own record (#1432): the
