@@ -29,6 +29,7 @@ test('a missed slot names the catch-up dispatch', () => {
   const recovery = slotRecovery(verdict)
   assert.ok(recovery !== null)
   assert.match(recovery, /catch-up dispatch/)
+  assert.match(recovery, /03:00Z/, 'the recovery names the cron that is the catch-up, not a promise the watchdog cannot keep')
   assert.match(recovery, /cannot pass/)
 })
 

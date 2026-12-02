@@ -421,13 +421,19 @@ it dispatches no workflow and creates no tag, release or deploy.
 
 A run that publishes nothing also says why, in its own record (#1432): the
 `Decide` step writes `release-decision.json` — one of `pushed`,
-`declined-no-fragments`, `blocked-missing-ci-ok` or `failed`, with the
-`shouldRelease` it worked from and the `ci-ok` reads it made — uploads it as the
-`release-decision` artifact, and concludes `success` only for the first two. A
-run whose rule was met but whose `ci-ok` read never settled is therefore red, and
-the watchdog's card names `blocked-missing-ci-ok` instead of guessing whether the
-gate was asked. A night that carries no decision artifact — every run before this
-change — keeps the older `plan-unavailable` wording.
+`declined-no-fragments`, `preview`, `blocked-missing-ci-ok` or `failed`, with the
+`shouldRelease` it worked from, the `ci-ok` reads it made and the drive's own
+reason — uploads it as the `release-decision` artifact, and concludes `success`
+only for the first three. A run whose rule was met but whose `ci-ok` read never
+settled is therefore red, and it records `blocked-missing-ci-ok` with the bound in
+its reason (`still pending … after 3 reads`), so the value the watchdog reads is
+the one the workflow actually produces; an orphan release branch records `failed`
+with its own reason even when the planner also declined, so the record never says
+"declined" over a red run. `preview` is the default `workflow_dispatch` dry run:
+it computed what it would have done and wrote nothing, because that is what the
+operator asked for. The watchdog's card names the decision instead of guessing
+whether the gate was asked. A night that carries no decision artifact — every run
+before this change — keeps the older `plan-unavailable` wording.
 
 #### Reading the slot back (#1035)
 
@@ -446,8 +452,9 @@ by hand with `node scripts/trigger-release.mjs --check-slot` and the same
 A failing verdict also prints the recovery that can act on it (#1374). The check
 reads one `[02:00Z, 02:05Z]` window, so re-running it re-reads the same closed
 window and cannot pass; the printed `release-slot-recovery:` line says so and
-names the path that does close the red — a catch-up dispatch for a missed day,
-and the next `02:10Z` schedule, which judges the next slot, for either state. The
+names the path that does close the red — a catch-up dispatch for a missed day
+(the workflow's `03:00Z` cron is that catch-up, or dispatch it by hand), and the
+next `02:10Z` schedule, which judges the next slot, for either state. The
 verdict itself stays strict: `slot-late` is still a failure (the 2026-11-30
 ruling).
 

@@ -229,8 +229,12 @@ export async function decideWithCiRetry({ state, decide = decideDrive, readCiOk,
   const minutes = Math.round((paused * (total - 1)) / 60_000)
   const lastRunId = Number(current?.ciOkRun?.id ?? 0)
   const lastNote = Number.isSafeInteger(lastRunId) && lastRunId > 0 ? ` (run ${String(lastRunId)})` : ''
+  // A named action, not a bare `none`: the Decide step reads the action, and a
+  // `none` here is indistinguishable from a planner decline and from a dry run —
+  // which is how the met-rule-with-unsettled-`ci-ok` night was recorded as a
+  // refusal while the card stayed silent (#1480 B1).
   return {
-    action: 'none',
+    action: 'ci-ok-unsettled',
     reason: `the latest ci-ok on main is still ${String(current?.ciOk ?? 'missing')}${lastNote} after ${String(total)} reads over ${String(minutes)} minutes, so no release this slot`,
     ciOkReads: reads,
     ciOkWaitedMs: paused * (reads - 1),

@@ -299,7 +299,7 @@ jobs:
             // value the slot watchdog reads back. A green run that pushed nothing
             // without saying why was the silence this record removes: only
             // `pushed` and `declined-no-fragments` may conclude success.
-            const recorded = decideRelease({ action: decision.action, plan })
+            const recorded = decideRelease({ action: decision.action, plan, reason: decision.reason ?? "", dryRun: decision.dryRun === true })
             const reads = [String(state.ciOk), String(last.ciOk)].filter((value, index, all) => all.indexOf(value) === index)
             const record = {
               decision: recorded.decision,

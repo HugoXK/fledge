@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { RELEASE_DECISIONS, conclusionFor, decideRelease, readReleaseDecision } from '../scripts/lib/release-decision.mjs'
+import { decideDrive, decideWithCiRetry } from '../scripts/lib/release-drive.mjs'
 import { decideSlotWatchdog, decisionFromArtifactZip } from '../scripts/lib/release-slot-watchdog.mjs'
 
 // #1432: a `daily-release` run that publishes nothing must say which of four
@@ -12,12 +13,19 @@ import { decideSlotWatchdog, decisionFromArtifactZip } from '../scripts/lib/rele
 const PLAN_RELEASE = { shouldRelease: true, reason: 'two features and one fix since v0.6.0' }
 const PLAN_DECLINE = { shouldRelease: false, reason: 'no fragments since the last tag' }
 
-test('the decision table: four values, two green conclusions', () => {
+test('the decision table: five values, three green conclusions', () => {
   const table = [
     { input: { action: 'open-pr', plan: PLAN_RELEASE }, decision: 'pushed', conclusion: 'success' },
     { input: { action: 'enqueue', plan: PLAN_RELEASE }, decision: 'pushed', conclusion: 'success' },
     { input: { action: 'none', plan: PLAN_DECLINE }, decision: 'declined-no-fragments', conclusion: 'success' },
+    // #1480 B2: the default `workflow_dispatch` preview writes nothing on
+    // purpose, so it is green and not a `failed` run with no reason to give.
+    { input: { action: 'none', plan: PLAN_RELEASE, dryRun: true }, decision: 'preview', conclusion: 'success' },
     { input: { action: 'wait-ci', plan: PLAN_RELEASE }, decision: 'blocked-missing-ci-ok', conclusion: 'failure' },
+    // #1480 B1: the retry bound is the value the workflow actually reaches.
+    { input: { action: 'ci-ok-unsettled', plan: PLAN_RELEASE, reason: 'still missing after 3 reads' }, decision: 'blocked-missing-ci-ok', conclusion: 'failure' },
+    // #1480 B3: the drive's refusal outranks the planner's decline.
+    { input: { action: 'report-blocked', plan: PLAN_DECLINE }, decision: 'failed', conclusion: 'failure' },
     { input: { action: 'report-blocked', plan: PLAN_RELEASE }, decision: 'failed', conclusion: 'failure' },
     { input: { action: 'none', plan: PLAN_RELEASE }, decision: 'failed', conclusion: 'failure' },
   ]
@@ -28,8 +36,9 @@ test('the decision table: four values, two green conclusions', () => {
     assert.ok(recorded.reason.length > 0, `${row.decision} carries its reason, so the run is never silent`)
   }
   assert.deepEqual(conclusionFor('declined-no-fragments'), 'success', 'a declined night is the gate working')
-  assert.throws(() => conclusionFor('shipped'), /unknown release decision/, 'a fifth value is a contract change, not a typo that passes')
-  assert.deepEqual([...RELEASE_DECISIONS], ['pushed', 'declined-no-fragments', 'blocked-missing-ci-ok', 'failed'])
+  assert.deepEqual(conclusionFor('preview'), 'success', 'a preview wrote nothing because the operator asked it not to')
+  assert.throws(() => conclusionFor('shipped'), /unknown release decision/, 'a sixth value is a contract change, not a typo that passes')
+  assert.deepEqual([...RELEASE_DECISIONS], ['pushed', 'declined-no-fragments', 'preview', 'blocked-missing-ci-ok', 'failed'])
 })
 
 test('red first: a met rule plus an unsettled ci-ok read is not success and not silent', () => {
@@ -40,6 +49,58 @@ test('red first: a met rule plus an unsettled ci-ok read is not success and not 
   assert.notEqual(conclusionFor(recorded.decision), 'success')
   assert.match(recorded.reason, /ci-ok/)
   assert.notEqual(recorded.decision, 'declined-no-fragments', 'a wait is never read as a decline')
+})
+
+test('#1480 B1: what the retry helper actually hands the writer is the gate that was never asked', () => {
+  // The gap #1480 named: the table above supplied `wait-ci` by hand, but the
+  // workflow only ever sees the helper's answer after the bound. Drive the
+  // helper itself, then feed its result to the writer exactly as `Decide` does.
+  const reads = { count: 0 }
+  return decideWithCiRetry({
+    state: { plan: PLAN_RELEASE, ciOk: 'pending' },
+    // decideDrive returns `wait-ci` for a met rule with a pending `ci-ok`.
+    decide: (state) => (state.ciOk === 'success' ? { action: 'open-pr', reason: 'open it' } : { action: 'wait-ci', reason: 'ci-ok is pending' }),
+    readCiOk: async () => {
+      reads.count += 1
+      return { ciOk: 'pending', ciOkRun: { id: 1234 } }
+    },
+    wait: async () => {},
+    attempts: 3,
+    intervalMs: 0,
+  }).then((decision) => {
+    assert.equal(decision.action, 'ci-ok-unsettled', 'the bound is named, not returned as a bare `none`')
+    assert.equal(decision.ciOkReads, 3)
+    const recorded = decideRelease({ action: decision.action, plan: PLAN_RELEASE, reason: decision.reason })
+    assert.equal(recorded.decision, 'blocked-missing-ci-ok', 'the met-rule night is recorded as a gate that was never asked')
+    assert.equal(conclusionFor(recorded.decision), 'failure')
+    assert.match(recorded.reason, /still pending/, 'the drive reason reaches the record, not the planner sentence')
+    assert.match(recorded.reason, /3 reads/, 'and how many reads produced it')
+    assert.equal(reads.count, 2, 'three reads in all: the state it was handed, then two more')
+  })
+})
+
+test('#1480 B2: the default manual preview records a green preview', () => {
+  const drive = decideDrive({
+    dryRun: true,
+    plan: PLAN_RELEASE,
+    ciOk: 'success',
+    ciOkRun: { id: 99, status: 'completed' },
+    releasePr: null,
+  })
+  assert.equal(drive.action, 'none')
+  assert.equal(drive.dryRun, true)
+  const recorded = decideRelease({ action: drive.action, plan: PLAN_RELEASE, reason: drive.reason, dryRun: drive.dryRun === true })
+  assert.equal(recorded.decision, 'preview')
+  assert.equal(conclusionFor(recorded.decision), 'success', 'a preview that wrote nothing is not a red run')
+  assert.match(recorded.reason, /dry run/)
+})
+
+test('#1480 B3: an orphan branch is a refusal even when the planner says decline', () => {
+  const driveReason = 'orphan-branch: release/v0.6.1 at abc has no pull request in any state and no v0.6.1 tag; the slot is wedged'
+  const recorded = decideRelease({ action: 'report-blocked', plan: PLAN_DECLINE, reason: driveReason })
+  assert.equal(recorded.decision, 'failed', 'the record may not read `declined` while the run is red')
+  assert.equal(recorded.reason, driveReason, 'the drive reason is the record reason')
+  assert.equal(conclusionFor(recorded.decision), 'failure')
 })
 
 test('the decision reader refuses a record instead of defaulting to a decline', () => {

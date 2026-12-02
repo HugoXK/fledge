@@ -168,7 +168,7 @@ export function slotRecovery(verdict) {
   if (state === 'slot-late') {
     return `release-slot-recovery: ${closed}. The release shipped late, so this red belongs to this slot only: the next 02:10Z schedule judges the next slot and clears \`main\`.`
   }
-  return `release-slot-recovery: ${closed}. Recover the release with a catch-up dispatch for this day (the slot watchdog names it); the red clears at the next 02:10Z schedule, which judges the next slot.`
+  return `release-slot-recovery: ${closed}. Recover the release with a catch-up dispatch for this day — the 03:00Z schedule is the workflow's catch-up cron, or dispatch it by hand with \`workflow_dispatch\`; the red clears at the next 02:10Z schedule, which judges the next slot.`
 }
 
 async function main() {

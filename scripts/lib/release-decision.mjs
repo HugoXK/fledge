@@ -16,6 +16,8 @@
 //   - `blocked-missing-ci-ok` — the rule was met but the drive waited for a
 //     `ci-ok` read that never settled. Not a decline: a gate that was never
 //     asked. Red.
+//   - `preview` — a manual dry run: the drive computed what it would have done
+//     and wrote nothing, because that is what the operator asked for. Green.
 //   - `failed` — the drive refused for any other reason (an orphan branch, a
 //     release pull request that is not the mechanical one, an unreadable plan).
 //     Red.
@@ -27,10 +29,10 @@
 // result and the planner's plan; the tests pass the same shapes.
 
 /** The closed vocabulary a `daily-release` run may report. */
-export const RELEASE_DECISIONS = ['pushed', 'declined-no-fragments', 'blocked-missing-ci-ok', 'failed']
+export const RELEASE_DECISIONS = ['pushed', 'declined-no-fragments', 'preview', 'blocked-missing-ci-ok', 'failed']
 
 /** The values that may conclude `success`; every other value reds the run. */
-const GREEN_DECISIONS = new Set(['pushed', 'declined-no-fragments'])
+const GREEN_DECISIONS = new Set(['pushed', 'declined-no-fragments', 'preview'])
 
 /** The step conclusion a decision must produce. */
 export function conclusionFor(decision) {
@@ -39,25 +41,45 @@ export function conclusionFor(decision) {
 }
 
 /**
- * Decide what this run reports, from the drive's action and the planner's plan.
+ * Decide what this run reports, from the drive's action, the planner's plan and
+ * the drive's own reason.
  *
- * `action` is `decideWithCiRetry`'s answer (`open-pr`, `enqueue`, `wait-ci`,
- * `report-blocked`, `none`). A plan that says `shouldRelease: false` is a decline
- * before anything else is read, because that answer is the planner's and not the
- * drive's.
+ * The order matters, and each step is a case a green preview or a stale decline
+ * was recorded for before (#1480):
+ *   1. the drive's refusal beats the planner's decline, because the drive sees
+ *      states the plan cannot (`report-blocked` for an orphan branch);
+ *   2. a wait that hit its bound is `blocked-missing-ci-ok`, never a decline and
+ *      never a silent refusal — `decideWithCiRetry` names that bound
+ *      `ci-ok-unsettled`;
+ *   3. the planner's decline is the planner's answer, recorded as such;
+ *   4. a manual dry run writes nothing on purpose, so it is `preview`, not a red;
+ * then the two actions that mean the slot has its release.
+ *
+ * `reason` is the drive's sentence when it has one: the record explains the run
+ * without the reader having to open the workflow log.
  */
-export function decideRelease({ action = '', plan = null } = {}) {
-  const reason = typeof plan?.reason === 'string' ? plan.reason : ''
-  if (plan !== null && typeof plan === 'object' && plan.shouldRelease === false) {
-    return { decision: 'declined-no-fragments', reason: reason === '' ? 'the planner declined: nothing to release' : reason }
-  }
+export function decideRelease({ action = '', plan = null, reason = '', dryRun = false } = {}) {
   const verb = String(action)
+  const driveReason = typeof reason === 'string' ? reason : ''
+  const plannerReason = typeof plan?.reason === 'string' ? plan.reason : ''
+  if (verb === 'report-blocked') {
+    return { decision: 'failed', reason: driveReason === '' ? 'the drive refused to act on this slot' : driveReason }
+  }
+  if (verb === 'wait-ci' || verb === 'ci-ok-unsettled') {
+    return {
+      decision: 'blocked-missing-ci-ok',
+      reason: driveReason === '' ? 'the rule was met but no `ci-ok` conclusion settled on the tip to release' : driveReason,
+    }
+  }
+  if (plan !== null && typeof plan === 'object' && plan.shouldRelease === false) {
+    return { decision: 'declined-no-fragments', reason: plannerReason === '' ? 'the planner declined: nothing to release' : plannerReason }
+  }
   if (verb === 'open-pr') return { decision: 'pushed', reason: 'the release pull request was opened for this slot' }
   if (verb === 'enqueue') return { decision: 'pushed', reason: 'the slot already has its release pull request, and this run enqueued it' }
-  if (verb === 'wait-ci') {
-    return { decision: 'blocked-missing-ci-ok', reason: 'the rule was met but no `ci-ok` conclusion settled on the tip to release' }
+  if (dryRun === true) {
+    return { decision: 'preview', reason: driveReason === '' ? 'a manual dry run recorded the action it would have taken and wrote nothing' : driveReason }
   }
-  return { decision: 'failed', reason: reason === '' ? `the drive refused with action \`${verb === '' ? '(none)' : verb}\`` : reason }
+  return { decision: 'failed', reason: driveReason === '' ? `the drive refused with action \`${verb === '' ? '(none)' : verb}\`` : driveReason }
 }
 
 /**
