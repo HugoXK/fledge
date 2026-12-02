@@ -796,10 +796,13 @@ read, the destination is fixed against the allowlist **before** the file is
 opened (`:115`), no value reaches stdout, stderr or a failure message (the
 JSON-error path reports a position only), the old value counts as dead only on a
 `401`+`200` pair inside one run, and the backup is removed only on that pair. An
-entry with no old value is refused with `the GITHUB_TOKEN entry has no value;
-nothing was proven`: `probe('')` is an unauthenticated request that GitHub
-answers `401`, so a blank entry would otherwise forge the very pair the proof
-rests on.
+entry is refused unless its old value is a **non-blank string** — mere presence
+is not enough — with `the GITHUB_TOKEN entry has no value; nothing was proven`.
+The guard is `typeof entry.value !== 'string' || entry.value.trim() === ''`, not
+a conversion: `String(...)` would turn a JSON `0`, `false`, `{}` or `[1]` into
+`'0'`, `'false'`, `'[object Object]'` or `'1'`, all non-blank, and those reach
+`probe(...)` as unauthenticated requests GitHub answers `401` — as does
+`probe('')` for a blank string — which is the very pair the proof rests on.
 
 Exit codes of `npm run secret:scan`, the tool this section documents:
 
