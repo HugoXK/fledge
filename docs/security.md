@@ -781,6 +781,29 @@ A refused account writes nothing at all, so the secrets file is unchanged. The
 rotation itself — minting the new PAT and revoking the old one — stays an owner
 action on the host that holds the secrets file.
 
+**Alert 139 is an accepted true positive, and the flow it names stays.** Code
+scanning flags `scripts/rotate-github-token.mjs:128`, where a value read from the
+secrets file becomes an `Authorization` header. That flow is the evidence the
+rotation rests on: only the old value can answer `401` for itself, and the other
+channels are refused in the same file under `#71` — argv and the environment at
+`:6-9`, the `0600` file only at `:104-105`. A child process or a `curl` rewrite
+would hide the dataflow and leave the alert true while removing the proof, so the
+disposition is a **signed exception on the alert-139 card (`#1359`)**, not a
+dismissal: the owner records `Signed-off-by:` with a date there, and a Dev never
+writes alert state — the alert stays open. The exception is bounded by the
+controls in this file: the token file is `0600` and owner-readable before it is
+read, the destination is fixed against the allowlist **before** the file is
+opened (`:115`), no value reaches stdout, stderr or a failure message (the
+JSON-error path reports a position only), the old value counts as dead only on a
+`401`+`200` pair inside one run, and the backup is removed only on that pair. An
+entry is refused unless its old value is a **non-blank string** — mere presence
+is not enough — with `the GITHUB_TOKEN entry has no value; nothing was proven`.
+The guard is `typeof entry.value !== 'string' || entry.value.trim() === ''`, not
+a conversion: `String(...)` would turn a JSON `0`, `false`, `{}` or `[1]` into
+`'0'`, `'false'`, `'[object Object]'` or `'1'`, all non-blank, and those reach
+`probe(...)` as unauthenticated requests GitHub answers `401` — as does
+`probe('')` for a blank string — which is the very pair the proof rests on.
+
 Exit codes of `npm run secret:scan`, the tool this section documents:
 
 | code | meaning |

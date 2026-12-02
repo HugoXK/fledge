@@ -284,6 +284,183 @@ test('rotate-github-token deletes its backup only when the old value is 401 and 
   }
 })
 
+// #1359: the 401+200 pair proves *the old token is dead* only if an old token
+// ever existed. `previous` is read but never validated, so an entry whose value
+// is `""` — or blank spaces, which `String(...)` keeps — reaches `probe('')`.
+// GitHub answers an unauthenticated request with 401, the new value answers 200,
+// and the pair therefore "passes": the run deletes its only backup and prints
+// that the old token is dead, although there was no old token at all.
+for (const [label, blank] of [['empty', ''], ['blank', '   ']] as const) {
+  test(`rotate-github-token refuses a GITHUB_TOKEN entry with a ${label} old value and proves nothing`, async () => {
+    const secrets = secretsFile()
+    writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [{ name: 'GITHUB_TOKEN', value: blank, purpose: 'dev' }] }))
+    const before = readFileSync(secrets.path)
+    const github = await githubUser()
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, 1, 'a blank old value cannot prove anything, so this is not a rotation')
+      assert.match(result.stderr, /the GITHUB_TOKEN entry has no value; nothing was proven/)
+      assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+      assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+      assert.doesNotMatch(result.stdout, /old token is dead/, 'the run must not claim an old token died')
+      assert.doesNotMatch(result.stdout + result.stderr, /new-secret-token/, 'the new value stays out of the output')
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  })
+}
+
+// #1359, non-string half: `String(entry.value ?? '')` makes any non-null value
+// non-blank, so `0`, `false`, `{}` and `[1]` all pass `previous.trim() === ''`
+// and reach `probe('0')` / `probe('[object Object]')` — an unauthenticated
+// request GitHub answers 401. Paired with the new value's 200 that is the one
+// pair the script reads as proof: the backup is deleted and the run prints that
+// the old token is dead, although no token was ever proven dead. The entry has
+// to hold a non-blank *string*; any other JSON type is the same refusal.
+for (const [label, value] of [
+  ['numeric 0', 0],
+  ['boolean false', false],
+  ['object', {}],
+  ['array', [1]],
+] as const) {
+  test(`rotate-github-token refuses a GITHUB_TOKEN entry whose value is ${label} and proves nothing`, async () => {
+    const secrets = secretsFile()
+    writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [{ name: 'GITHUB_TOKEN', value, purpose: 'dev' }] }))
+    const before = readFileSync(secrets.path)
+    const github = await githubUser()
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, 1, 'a non-string old value cannot prove anything, so this is not a rotation')
+      assert.match(result.stderr, /the GITHUB_TOKEN entry has no value; nothing was proven/)
+      assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+      assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+      assert.doesNotMatch(result.stdout, /old token is dead/, 'the run must not claim an old token died')
+      assert.doesNotMatch(result.stdout + result.stderr, /new-secret-token/, 'the new value stays out of the output')
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  })
+}
+
+// #1359, absent-value half: a `null` value and a missing `value` key are the
+// two shapes `?? ''` was there to catch. Without that fallback (or with a guard
+// that stringifies first) both reach `probe('null')` / `probe('undefined')` as
+// unauthenticated requests GitHub answers `401` — the forged pair again. The
+// guard has to refuse them by type, before the backup and before either probe.
+for (const [label, entry] of [
+  ['null', { name: 'GITHUB_TOKEN', value: null, purpose: 'dev' }],
+  ['a missing value key', { name: 'GITHUB_TOKEN', purpose: 'dev' }],
+] as const) {
+  test(`rotate-github-token refuses a GITHUB_TOKEN entry with ${label} and proves nothing`, async () => {
+    const secrets = secretsFile()
+    writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [entry] }))
+    const before = readFileSync(secrets.path)
+    const github = await githubUser()
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, 1, 'an absent old value cannot prove anything, so this is not a rotation')
+      assert.match(result.stderr, /the GITHUB_TOKEN entry has no value; nothing was proven/)
+      assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+      assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+      assert.doesNotMatch(result.stdout, /old token is dead/, 'the run must not claim an old token died')
+      assert.doesNotMatch(result.stdout + result.stderr, /new-secret-token/, 'the new value stays out of the output')
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  })
+}
+
+// #1359, padded half: a value with whitespace around it is a non-blank string,
+// so a `typeof`/blankness guard lets it through and `probe(...)` sends the
+// padded bytes — an unauthenticated request GitHub answers `401`. That 401 pairs
+// with the new value's `200` and the run deletes the only backup and prints that
+// the old token is dead, although `'old-token'` (this fake answers `200` for the
+// trimmed form) is still live. The stored bytes have to be exactly what is
+// probed, so whitespace around the value is refused before anything is written.
+for (const [label, padded] of [
+  ['leading and trailing spaces', '  old-token  '],
+  ['a leading tab', '\told-token'],
+] as const) {
+  test(`rotate-github-token refuses a GITHUB_TOKEN entry padded with ${label} and proves nothing`, async () => {
+    const secrets = secretsFile()
+    writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [{ name: 'GITHUB_TOKEN', value: padded, purpose: 'dev' }] }))
+    const before = readFileSync(secrets.path)
+    const github = await githubUser((token) => (token === 'old-token' || token === NEW_TOKEN ? { status: 200, login: 'HugoXK' } : { status: 401 }))
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, 1, 'a padded old value is not the credential the file holds, so this is not a rotation')
+      assert.match(result.stderr, /the GITHUB_TOKEN entry has whitespace around its value; nothing was proven/)
+      assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+      assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+      assert.doesNotMatch(result.stdout, /old token is dead/, 'the run must not claim an old token died')
+      assert.doesNotMatch(result.stdout + result.stderr, /new-secret-token/, 'the new value stays out of the output')
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  })
+}
+
+// No GITHUB_TOKEN entry at all takes the same path: nothing is written, no
+// backup is made, and no proof is claimed for a token that does not exist.
+test('rotate-github-token refuses a secrets file with no GITHUB_TOKEN entry and proves nothing', async () => {
+  const secrets = secretsFile()
+  writeFileSync(secrets.path, JSON.stringify({ version: 1, secrets: [{ name: 'OTHER_TOKEN', value: 'still-here', purpose: 'dev' }] }))
+  const before = readFileSync(secrets.path)
+  const github = await githubUser()
+  try {
+    const file = tokenFile(secrets.dir, 'token', 0o600)
+    const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+    assert.equal(result.code, 1, 'a missing entry is not a rotation')
+    assert.match(result.stderr, /GITHUB_TOKEN entry not found/)
+    assert.deepEqual(backups(secrets.dir), [], 'a rotation that never starts makes no backup')
+    assert.deepEqual(readFileSync(secrets.path), before, 'the secrets file is byte-identical after the refusal')
+    assert.doesNotMatch(result.stdout, /old token is dead/)
+  } finally {
+    secrets.cleanup()
+    await github.close()
+  }
+})
+
+// #1359: the disposition rests on the one fact the contract above proves, so no
+// value — old, new or blank — may leave the run through its output, and the run
+// starts no child that could carry one in argv or the environment.
+test('rotate-github-token prints no token value on any exit path and starts no child', async () => {
+  const cases: Array<{ label: string; answer: (token: string, call: number) => UserReply; code: number }> = [
+    { label: 'exit 0', answer: (token) => (token === NEW_TOKEN ? { status: 200, login: 'HugoXK' } : { status: 401 }), code: 0 },
+    { label: 'exit 1', answer: () => ({ status: 401 }), code: 1 },
+    { label: 'exit 2', answer: () => ({ status: 200, login: 'HugoXK' }), code: 2 },
+  ]
+  const script = readFileSync(SCRIPT, 'utf8')
+  // The token cannot reach a child's argv or environment because this script
+  // starts no child process at all; naming the import keeps that true if a later
+  // edit reaches for one.
+  assert.doesNotMatch(script, /node:child_process|spawn\(|execFile\(/, 'the script starts no child, so no value can reach an argv or an environment')
+  for (const item of cases) {
+    const secrets = secretsFile()
+    const github = await githubUser(item.answer)
+    try {
+      const file = tokenFile(secrets.dir, 'token', 0o600)
+      const result = await runRotate(['--token-file', file], { SECRETS_PATH: secrets.path, GITHUB_API_URL: github.url })
+      assert.equal(result.code, item.code, `${item.label}: unexpected exit code (${result.stderr})`)
+      const output = result.stdout + result.stderr
+      assert.doesNotMatch(output, /old-token/, `${item.label}: the old value never reaches the output`)
+      assert.doesNotMatch(output, /new-secret-token/, `${item.label}: the new value never reaches the output`)
+      assert.doesNotMatch(output, /ghp_|github_pat_/, `${item.label}: no token-shaped fragment reaches the output`)
+    } finally {
+      secrets.cleanup()
+      await github.close()
+    }
+  }
+})
+
 // A 401 for the old value on its own is not evidence of anything: a proxy, a
 // rate limit or a typo produces one too. When the new value does not answer 200
 // in this run the result says INCONCLUSIVE and the backup stays.
