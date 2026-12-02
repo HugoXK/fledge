@@ -14,7 +14,7 @@ import {
   reviewRoutingLoad,
 } from '../src/db/reviewRouting.js'
 import { MAX_DECISION_SLOTS, MAX_RULES } from '../src/lib/codeowners.js'
-import { REVIEW_LOAD_LIMIT, buildReviewPacket, queueRoutedReview } from '../src/jobs/reviewRouting.js'
+import { REVIEW_LOAD_LIMIT, buildReviewPacket, changedPathsFromListing, queueRoutedReview } from '../src/jobs/reviewRouting.js'
 import { makeTerminalJob, makeUser } from './helpers.js'
 
 const AUTH = { '.github/CODEOWNERS': '/src/auth/ @Auth-Owner\n/src/jobs/ @jobs-owner\n' }
@@ -304,6 +304,32 @@ test('an incomplete changed-file list queues without recording a partial decisio
   } finally {
     fixture.store.close()
   }
+})
+
+// #1495: `listPullRequestFiles` -> `ChangedPaths` is one production mapping,
+// `changedPathsFromListing`. The end-to-end case above injects a reader, so it
+// binds the refusal and not the mapping: with the flag hard-coded to `true`
+// there it stayed green, and every path past the cap would be silently
+// unmatched. These cases bind the mapping itself, in both polarities.
+test('a capped listing maps to complete: false with its prefix intact', () => {
+  const files = [{ filename: 'src/auth/session.ts' }, { filename: 'src/jobs/service.ts' }]
+  const mapped = changedPathsFromListing({ files, complete: false })
+  assert.equal(mapped.complete, false, 'a capped listing is never reported as the whole change')
+  assert.deepEqual(mapped.paths, ['src/auth/session.ts', 'src/jobs/service.ts'], 'the prefix is carried as seen: not cut, not padded')
+})
+
+test('a whole listing maps to complete: true with one path per file', () => {
+  const files = [{ filename: 'README.md' }, { filename: 'src/auth/session.ts' }, { filename: 'src/jobs/service.ts' }]
+  const mapped = changedPathsFromListing({ files, complete: true })
+  assert.equal(mapped.complete, true)
+  assert.equal(mapped.paths.length, files.length)
+})
+
+test('an empty listing is only complete when the client says so', () => {
+  const capped = changedPathsFromListing({ files: [], complete: false })
+  assert.deepEqual(capped.paths, [])
+  assert.equal(capped.complete, false, 'an empty capped listing must not read as complete')
+  assert.deepEqual(changedPathsFromListing({ files: [], complete: true }), { paths: [], complete: true })
 })
 
 // #1395 Security ② (follow-up): the caps bound the parse, not the decision.

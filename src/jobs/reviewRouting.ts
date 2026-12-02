@@ -127,6 +127,16 @@ export interface ChangedPaths {
   complete: boolean
 }
 
+/**
+ * The one place `listPullRequestFiles` becomes `ChangedPaths`. The cap flag is
+ * carried, never assumed: a listing that stopped at the page walk is a prefix
+ * of the change, so reading it as whole would route every path past the cap as
+ * if no rule named it.
+ */
+export function changedPathsFromListing(listed: { files: { filename: string }[]; complete: boolean }): ChangedPaths {
+  return { paths: listed.files.map((file) => file.filename), complete: listed.complete }
+}
+
 /** What the decision needs from GitHub; injectable so the wiring is testable. */
 export interface RoutingReader {
   codeowners(repo: RepoRow, ref: string): Promise<Readonly<Record<string, string>>>
@@ -173,7 +183,7 @@ function githubReader(input: QueueRoutedReviewInput): RoutingReader {
       if (!parsed.ok) throw new Error(parsed.reason)
       const github = await clientFor(repo)
       const listed = await github.listPullRequestFiles(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
-      return { paths: listed.files.map((file) => file.filename), complete: listed.complete }
+      return changedPathsFromListing(listed)
     },
   }
 }
