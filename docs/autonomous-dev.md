@@ -605,9 +605,33 @@ missing base, and a run whose evidence cannot be read publishes `failure` with t
 reason rather than silence. The skip is logged with the branch of the decision
 that fired, so a later reader can tell a skip from a failure. The payload is one
 callable function (`payloadDecision`) that reads the unsettled required jobs
-before it builds anything — that order is what keeps a half-settled run from
-publishing a verdict — so a test drives `checkRunPayload` and the `judgedBase` it
-carries without a token and without a check-run write.
+before it builds anything. `main()` returns before `publish()` on an unsettled
+run, so the other order cannot publish a wrong verdict; its cost is a payload
+built for a run that never publishes, plus an ordering assumption nobody checked
+— `test/ciOkRunOrder.test.ts` is what enforces the order now (#1377). The same
+function is what a test drives, with `checkRunPayload` and the `judgedBase` it
+carries, without a token and without a check-run write.
+
+### A check run cannot be aimed at a suite (2026-12-02)
+
+`ci-ok` is a check run created with the workflow's `GITHUB_TOKEN`, and GitHub
+binds it to the check suite of the workflow run that created it. Creating a new
+suite through `POST /repos/{owner}/{repo}/check-suites` and posting the run
+afterwards does not move it: a probe on `74e08a30` created suite `126743068945`
+(app `15368`), posted check run `143407507091`, and the run came back in suite
+`126743046949` — the probe run's own suite. So the publisher cannot choose the
+suite, and no repository-side change makes a required `ci-ok` land in a newer
+one.
+
+`#1473` read that shape as a merge block: six `ci-ok` runs (five green) in suite
+`126678451922`, and `PUT /pulls/1473/merge` answering `405 Required status check
+"ci-ok" is expected.` while `#1466` and `#1474` merged the same day with the same
+shape. That makes it a GitHub-side accounting fault on one head, not a rule this
+tree can fix; clearing it needs the repository owner to remove the required
+context, merge, and restore it. This note records the measurement so nobody
+re-derives it, and deliberately adds no assertion or fallback to the publisher:
+a silent fallback here would manufacture a green the merge endpoint does not
+read.
 
 A job that keeps its required name and changes what it does is a separate hole
 (#1108): the publisher matches names, so a head could leave `mock-check` in place
