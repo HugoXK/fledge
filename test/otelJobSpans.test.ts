@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Store } from '../src/db.js'
+import { Store, type JobRow } from '../src/db.js'
+import { JobSpans } from '../src/jobs/jobSpans.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner, RunnerContext, RunnerResult } from '../src/jobs/runner.js'
 import { configureOtel, flushOtel } from '../src/lib/otel.js'
@@ -11,7 +12,7 @@ import { makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from '.
 // the quota ledger's own numbers. Each case dispatches against a fake runner and
 // reads the OTLP payload the exporter would post.
 
-interface Span { traceId: string; spanId: string; parentSpanId?: string; name: string; attributes: Array<{ key: string; value: Record<string, unknown> }>; status: { code: number } }
+interface Span { traceId: string; spanId: string; parentSpanId?: string; name: string; startTimeUnixNano: string; attributes: Array<{ key: string; value: Record<string, unknown> }>; status: { code: number } }
 
 const attrs = (span: Span): Record<string, unknown> => Object.fromEntries(span.attributes.map(({ key, value }) => [key, value.stringValue ?? value.intValue ?? value.doubleValue ?? value.boolValue]))
 const stage = (spans: Span[], name: string): Span | undefined => spans.find((span) => attrs(span)['fledge.stage'] === name)
@@ -130,3 +131,42 @@ test('with no endpoint configured a job runs and exports nothing', async () => {
     store.close()
   }
 })
+
+test('the job span starts when the attempt started, not when the job was created', async () => {
+  await withCollector('spans-start', async (harness) => {
+    const created = '2026-12-02T01:51:20.489Z'
+    const started = '2026-12-02T04:51:20.499Z'
+    // Both dispatch sites hand over the row they claimed, captured before
+    // startJobAttempt writes started_at, so the span must read the row again.
+    const stale = { id: 'job_span_start', repo_id: harness.repoId, created_at: created, started_at: null } as JobRow
+    const fresh = { ...stale, started_at: started }
+    const spans = new JobSpans({ all: () => [], getJob: () => fresh } as unknown as Store)
+    spans.root(stale)
+    spans.close(stale, 'succeeded')
+    await flushOtel()
+    const root = harness.spans.find((span) => span.name === 'job.run')
+    assert.ok(root !== undefined)
+    assert.equal(root.startTimeUnixNano, String(Date.parse(started) * 1_000_000), 'the span starts at started_at, not created_at')
+  })
+})
+
+test('a cancelled job closes its root span instead of keeping it open', async () => {
+  const waiting: Runner = { name: 'otel-job-cancel', async run(): Promise<RunnerResult> { return { status: 'running' } } }
+  await withCollector('spans-cancel', async (harness) => {
+    const jobId = (await enqueue(harness)).job?.id ?? ''
+    assert.equal((await harness.jobs.cancelJob(jobId, 'stop')).ok, true)
+    await flushOtel()
+    const root = harness.spans.find((span) => span.name === 'job.run')
+    assert.ok(root !== undefined, 'the cancelled job exports the root span it opened at dispatch')
+    assert.equal(attrs(stage(harness.spans, 'finalize')!)['fledge.stage.outcome'], 'cancelled')
+  }, { runner: waiting })
+})
+test('a locked ledger read does not throw out of the span close', async () => {
+  await withCollector('spans-locked', async (harness) => {
+    const row = { id: 'job_span_locked', repo_id: harness.repoId, created_at: '2026-12-02T01:00:00.000Z', started_at: null } as JobRow
+    const spans = new JobSpans({ all: () => { throw new Error('database is locked') }, getJob: () => row } as unknown as Store)
+    spans.root(row)
+    assert.doesNotThrow(() => spans.close(row, 'succeeded'), 'the post-commit close never escapes into finish()')
+  })
+})
+

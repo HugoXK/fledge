@@ -4,14 +4,15 @@
 // the code that opens a span is not the code that closes it. `src/jobs/service.ts`
 // is a grandfathered file that may not grow, so the logic sits beside it.
 
-import type { JobRow } from '../db.js'
-import { jobLedgerTotals, type LedgerReader } from '../db/jobTotals.js'
+import type { JobRow, Store } from '../db.js'
+import { jobLedgerTotals } from '../db/jobTotals.js'
+import { log } from '../lib/log.js'
 import { endSpan, jobTraceId, startSpan, type SpanHandle } from '../lib/otel.js'
 
 export class JobSpans {
   private readonly open = new Map<string, SpanHandle>()
 
-  constructor(private readonly ledger: LedgerReader) {}
+  constructor(private readonly store: Store) {}
 
   /**
    * The root span of a job, opened at dispatch and starting at the job row's own
@@ -22,7 +23,11 @@ export class JobSpans {
   root(job: JobRow): SpanHandle {
     const existing = this.open.get(job.id)
     if (existing !== undefined) return existing
-    const startedAt = Date.parse(job.started_at ?? job.created_at)
+    // The dispatch sites hand over the row they claimed, captured before
+    // `startJobAttempt` writes `started_at`; read the row again so a queued
+    // job's span starts at dispatch instead of including its queue wait.
+    const row = this.store.getJob(job.id) ?? job
+    const startedAt = Date.parse(row.started_at ?? row.created_at)
     const span = startSpan('job.run', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id }, {
       traceId: jobTraceId(job.id),
       startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
@@ -51,15 +56,25 @@ export class JobSpans {
   /**
    * The terminal transition is the job's last stage; the root then closes with the
    * ledger's own numbers. A job with no row says unknown, not a zero nobody measured.
+   * The transition has already committed when this runs, so a failed ledger read
+   * must not fail the callback, hold the lease or lose the job result.
    */
   close(job: JobRow, status: string): void {
+    try {
+      this.closeRoot(job, status)
+    } catch (error) {
+      log.warn('job span close failed', { trace: job.id, error: String(error) })
+    }
+  }
+
+  private closeRoot(job: JobRow, status: string): void {
     const root = this.open.get(job.id)
     if (root === undefined) return
     this.open.delete(job.id)
     const spanStatus = status === 'succeeded' ? 'OK' : 'ERROR'
     const finalize = startSpan('job.stage', { 'fledge.job.id': job.id, 'fledge.repo.id': job.repo_id, 'fledge.stage': 'finalize' }, { traceId: root.traceId, parent: root })
     endSpan(finalize, spanStatus, undefined, { 'fledge.stage.outcome': status })
-    const totals = jobLedgerTotals(this.ledger, job.id)
+    const totals = jobLedgerTotals(this.store, job.id)
     const attributes: Record<string, string | number | boolean> = { 'fledge.cost.known': totals.known }
     if (totals.usd !== null) {
       attributes['fledge.cost.usd'] = totals.usd

@@ -299,7 +299,7 @@ list — an attribute that is not on this page is not part of the contract.
 
 | Span kind | Span name | Required attributes |
 |---|---|---|
-| job | `job.run` | `fledge.job.id`, `fledge.repo.id`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (the ledger's totals for the job) |
+| job | `job.run` | `fledge.job.id`, `fledge.repo.id`, `fledge.cost.known` always; `fledge.cost.usd`, `fledge.cost.currency`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` only when the ledger knows them (the job's own totals; an unknown total is omitted, never reported as zero) |
 | stage | `job.stage` | `fledge.job.id`, `fledge.repo.id`, `fledge.stage`, `fledge.stage.outcome` |
 | model call | `<gen_ai.operation.name> <gen_ai.request.model>` (`chat <model>`) | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` |
 | tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` (`execute_tool <tool>`) | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `fledge.job.id`, `fledge.stage` |
@@ -337,9 +337,9 @@ What an operator can rely on:
   recorded as text.
 ### What ships today (#1406, #1407)
 
-The model-call and bridge-call rows of the table above are emitted (the bridge
-row with its two legacy attribute names still in place); the job, stage and tool
-rows are not yet, and the gaps are named rather than approximated:
+The model-call, bridge-call and job/stage rows of the table above are emitted
+(the bridge row with its two legacy attribute names still in place); the tool row
+is not yet, and the gap is named rather than approximated:
 
 - **Model call.** One `chat <model>` CLIENT span per gateway request, in the
   job's trace (`fledge.job.id` derives the trace id, so two processes that know a

@@ -49,7 +49,7 @@ that job's `traceId`, and a stage's children are the calls it caused.
 
 | Span kind | Span name | Required attributes |
 |---|---|---|
-| job | `job.run` | `fledge.job.id`, `fledge.repo.id`, and the ledger's totals for the job: `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (all Fledge-specific except the two `gen_ai.usage.*` names) |
+| job | `job.run` | `fledge.job.id`, `fledge.repo.id`, `fledge.cost.known` always; `fledge.cost.usd`, `fledge.cost.currency`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` optional, present only when the ledger knows them (an unknown total is omitted, never reported as zero; all Fledge-specific except the two `gen_ai.usage.*` names) |
 | stage | `job.stage` | `fledge.job.id`, `fledge.repo.id`, `fledge.stage`, `fledge.stage.outcome` (all Fledge-specific) |
 | model call | `<gen_ai.operation.name> <gen_ai.request.model>` — for a chat completion, `chat <model>` | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (all six OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage`, `fledge.cost.usd`, `fledge.cost.currency`, `fledge.cost.known`, `fledge.content.prompt.sha256`, `fledge.content.prompt.length`, `fledge.content.response.sha256`, `fledge.content.response.length` (all Fledge-specific) |
 | tool call | `<gen_ai.operation.name> <gen_ai.tool.name>` — for a tool execution, `execute_tool <tool>` | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id` (OpenTelemetry GenAI conventions), `fledge.job.id`, `fledge.stage` (Fledge-specific) |

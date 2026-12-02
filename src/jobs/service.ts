@@ -479,8 +479,11 @@ export class Jobs {
     // #616: the postmortem opens a transaction of its own, so it cannot run
     // inside the receipt transaction this `apply` is called from. It is the one
     // write that must happen after the commit, and it is only for a cancel: a
-    // pause has no postmortem by design.
-    const afterCommit = status === 'cancelled' ? (): void => this.notePostmortem(jobId) : undefined
+    // pause has no postmortem by design; both branches close the root span here.
+    const afterCommit = (): void => {
+      this.jobSpans.close(job, status)
+      if (status === 'cancelled') this.notePostmortem(jobId)
+    }
     return { ok: true, stop, apply, afterCommit }
   }
 
@@ -532,6 +535,9 @@ export class Jobs {
     const prepared = await this.prepareStop(jobId, reason, 'paused')
     if (!prepared.ok) return prepared
     prepared.apply()
+    try { prepared.afterCommit?.() } catch (error) {
+      log.warn('after-commit callback failed', { trace: jobId, error: String(error) })
+    }
     return { ok: true, ...prepared.stop }
   }
 
@@ -554,6 +560,7 @@ export class Jobs {
     })
     if (!result.ok || result.job === undefined) return { ok: false, error: result.error ?? '恢复失败。' }
     this.store.updateJob(jobId, { status: 'cancelled', error: `resumed as ${result.job.id}`, finished_at: nowIso() })
+    this.jobSpans.close(job, 'cancelled')
     this.store.audit(job.user_id, 'job.resumed', `${jobId} -> ${result.job.id}`)
     this.store.recordJobEvent({ jobId, repoId: job.repo_id, userId: job.user_id, kind: 'job.resumed', meta: `resumed as ${result.job.id}` })
     this.store.recordJobEvent({ jobId: result.job.id, repoId: job.repo_id, userId: job.user_id, kind: 'job.resumed_from', meta: jobId })
@@ -1655,7 +1662,6 @@ export class Jobs {
         else this.store.updateRepo(repo.id, { last_status: 'failed' })
         this.store.notify(user.id, 'job', `${kind === 'review' ? '审核' : '任务'} ${job.id} 启动失败：${redact(message)}`, startCode)
         this.store.audit(user.id, 'job.failed', `${job.id}: ${redact(message).slice(0, 300)}`)
-        // #1407: a dispatch that threw ends the job here, not through `finish`.
         this.jobSpans.close(job, 'failed')
       } else {
         this.store.refuseJobAttempt(job.id, attemptEpoch, `late failure report from inline: ${message}`.slice(0, 300))
@@ -1805,8 +1811,7 @@ export class Jobs {
       if (owner !== null) this.store.refuseJobAttempt(jobId, owner.epoch, `lease epoch ${String(owner.epoch)} lost: job is ${this.store.getJob(jobId)?.status ?? 'gone'}`)
       return false
     }
-    // #1407: the terminal transition is the job's last stage; the root span
-    // closes with it, before the mails and webhooks the record causes.
+    // #1407: close() cannot throw out of here, so a span never changes the outcome.
     this.jobSpans.close(job, result.status)
     // #379: the finding ledger is written inside the guarded transition, so a
     // replayed callback never reaches this line and the counts it produces are
