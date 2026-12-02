@@ -10,6 +10,7 @@ import type { ChangeStory } from '../src/lib/changeStory.js'
 import type { Runner, RunnerContext } from '../src/jobs/runner.js'
 import { flashOf, formBody, json, makeTerminalJob, makeUser, MemoryMailer, sessionFor, startFakeServer, testConfig } from './helpers.js'
 import { adminSearchPage, appReposPage, dashboardPage, jobPage, landingPage, metricsPage, repoPage, settingsPage, workspacePage } from '../src/views/pages.js'
+import { routeSourceText } from './routeSources.js'
 import { quotaMoney } from '../src/views/layout.js'
 import { localizeMessage } from '../src/i18n.js'
 import { WORK_ITEM_STATES } from '../src/lib/workItems.js'
@@ -2030,6 +2031,16 @@ function bannerTexts(source: string): { texts: BannerText[]; bypasses: string[] 
       push(parsed.message, at)
       continue
     }
+    // #1225: a route outside `src/app.ts` may not build the banner query itself,
+    // so it answers through the app's builder: `banner(page, key, message)`.
+    // Reading the third argument keeps the English-form check on the routes that
+    // moved, instead of passing them by because the query is built one call down.
+    if (arg.startsWith('banner(')) {
+      const message = splitTopLevel(balanced(arg, 'banner('.length - 1).body)[2]
+      if (message === undefined) bypasses.push(`a banner() call with no readable message at offset ${at}`)
+      else push(message, at)
+      continue
+    }
     let found = false
     const parts = scanInterpolations(arg, 0).sort((left, right) => left.start - right.start)
     for (let position = 0; position < parts.length; position += 1) {
@@ -2062,7 +2073,9 @@ function bannerTexts(source: string): { texts: BannerText[]; bypasses: string[] 
 }
 
 test('every redirect banner value has an English form', () => {
-  const source = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8')
+  // #1225: the settings routes moved to `src/routes/settings.ts`; the walk reads
+  // every file a route may be registered in.
+  const source = routeSourceText()
   const { texts, bypasses } = bannerTexts(source)
   assert.deepEqual(
     bypasses,

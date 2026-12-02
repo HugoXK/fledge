@@ -28,15 +28,16 @@ import { isAdminRole, requireAdmin, requireApproved, requireSuperAdmin, requireV
 import { dedupeRepoNames, instanceLimitRefusal, repoLimitRefusal, type LimitRefusal } from './lib/limits.js'
 import { isTrialFilter } from './lib/trials.js'
 import { createMailer, type Mailer } from './email/mailer.js'
-import { approvedEmail, errorReportMail, feedbackMail, rejectedEmail, testEmail } from './email/templates.js'
+import { approvedEmail, errorReportMail, feedbackMail, rejectedEmail } from './email/templates.js'
 import { attemptLeadDelivery, publicIssueDraft, retryPendingLeadDeliveries, verifyTriageToken } from './feedback/lead.js'
 import { triageProblems } from './feedback/lifecycle.js'
 import { notifyFeedbackReporter, notifyReleasedFeedback } from './feedback/notify.js'
 import { notifyEmail } from './email/recipient.js'
 import { authenticateApiToken } from './lib/apiToken.js'
 import { policyRouteHandlers } from './lib/policyRoutes.js'
+import { registerSettingsRoutes } from './routes/settings.js'
 import { registerGateway } from './gateway/gateway.js'
-import { assertSafeModelUrl, normalizeDataPolicyUrl, normalizeProviderRegion } from './gateway/modelUrl.js'
+import { normalizeProviderRegion } from './gateway/modelUrl.js'
 import { assertSafeNotificationWebhook } from './lib/webhook.js'
 import { quotaView } from './gateway/quota.js'
 import { parseAttributionJson } from './lib/attribution.js'
@@ -61,7 +62,7 @@ import { decisionKindLabel, isDecisionKind } from './lib/taskDecision.js'
 import fastifyRateLimit from '@fastify/rate-limit'
 import { rateLimitKey, RateLimiter, RouteLimiters } from './lib/rateLimit.js'
 import { decryptSecret, encryptSecret, randomId, randomToken, redact, safeEqual, sha256Hex } from './lib/secrets.js'
-import { expiryFromDays, GATEWAY_SCOPE, isTokenScope, JOBS_READ_SCOPE, patExpiryDays } from './lib/tokens.js'
+import { JOBS_READ_SCOPE } from './lib/tokens.js'
 import { AGREEMENT_VERSION, agreementHashFor } from './users/agreements.js'
 import { addMinutes, nowIso } from './lib/time.js'
 import { parseEvidenceJson } from './lib/evidence.js'
@@ -131,7 +132,6 @@ import {
   schedulePage,
   scheduleConsolePage,
   agentWorkspacePage,
-  settingsPage,
   inboxSection,
   jobAttribution,
   errorPage,
@@ -5093,7 +5093,27 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
 
   const policyRoutes = policyRouteHandlers({ config, store, form, ownedRepo, approvedCsrfGuard, banner: withMessageParam }) // #1393: bodies in lib; the registrations below are what the route sweep reads
   app.post('/repos/:id/policy', { config: { rateLimit: destructiveLimit } }, policyRoutes.repo)
-  app.post('/settings/policy', { config: { rateLimit: destructiveLimit } }, policyRoutes.user)
+  // #1225: the settings registrations live in their own module and declare how
+  // they are authorised; the policy handler above is shared with the repository
+  // route, so the module receives it instead of a second copy.
+  registerSettingsRoutes(app, {
+    config,
+    store,
+    mailer,
+    sessions,
+    limits,
+    form,
+    formList,
+    viewOf,
+    htmlPage,
+    testOwnModel,
+    approvedCsrfGuard,
+    requireRecentAuth,
+    banner: withMessageParam,
+    policyRoutes,
+    destructiveLimit,
+    destructiveClassLimit,
+  })
 
   app.post('/repos/:id/models/apply', async (request, reply) => {
     const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true, true)
@@ -5147,270 +5167,6 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     store.deleteRepo(repo.id)
     store.audit(viewer.user.id, 'repo.deleted', `${repo.owner}/${repo.name}`)
     return reply.redirect(`/dashboard?notice=${encodeURIComponent('仓库连接已删除；GitHub 仓库不受影响。')}`)
-  })
-
-  app.get('/settings', async (request, reply) => {
-    const viewer = requireApproved(request)
-    return reply.type('text/html').send(
-      settingsPage({
-        config,
-        locale: request.locale ?? 'zh',
-        viewer: viewOf(viewer),
-        tokens: store.listApiTokens(viewer.user.id).filter((token) => token.kind === 'pat'),
-        sessions: store.listSessions(viewer.user.id),
-        currentSessionHash: viewer.sessionHash,
-        providers: store.listModelProviders(viewer.user.id).map((provider) => ({ ...provider, models: store.listProviderModels(provider.id) })),
-        feedback: store.listFeedbackTriageForUser(viewer.user.id, 10),
-        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? { allowPaths: null, denyPaths: null } },
-        discoveredProvider: queryText(request, 'discoveredProvider'),
-        discovered: (queryText(request, 'discovered') ?? '').split(',').filter((value) => value !== ''),
-        notice: request.flash?.notice?.text,
-        error: request.flash?.error?.text,
-      }),
-    )
-  })
-
-  app.post('/settings/providers', async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const body = form(request)
-    try {
-      const label = (body.label ?? '').trim().slice(0, 80)
-      const baseUrl = (body.baseUrl ?? '').trim()
-      const key = (body.apiKey ?? '').trim()
-      if (label === '' || baseUrl === '' || key === '') throw new Error('请填写名称、Base URL 和 API Key')
-      const canPrivate = config.allowPrivateModelUrls || viewer.user.allow_private_models === 1 || viewer.user.role === 'superadmin'
-      const allowPrivate = canPrivate && (config.allowPrivateModelUrls || body.allowPrivate === '1')
-      const safeUrl = await assertSafeModelUrl(baseUrl, allowPrivate)
-      const region = normalizeProviderRegion(body.region)
-      const dataPolicyUrl = normalizeDataPolicyUrl(body.dataPolicyUrl)
-      const allowed = body.allowed !== '0'
-      const provider = store.createModelProvider({
-        id: randomId('prv'),
-        userId: viewer.user.id,
-        label,
-        baseUrl: safeUrl,
-        keyEnc: encryptSecret(key, config.tokenEncryptionKey),
-        allowPrivate,
-        region,
-        dataPolicyUrl,
-        allowed,
-      })
-      store.audit(viewer.user.id, 'model.provider.added', `${provider.id} ${label} private=${allowPrivate ? 'on' : 'off'} region=${region || 'any'} allowed=${allowed ? 'on' : 'off'}`)
-      return reply.redirect(`/settings?notice=${encodeURIComponent('模型提供方已添加。添加模型时会由 Fledge 测试连接。')}#model-providers`)
-    } catch (error) {
-      return reply.redirect(`/settings?error=${encodeURIComponent(error instanceof Error ? error.message : String(error))}#model-providers`)
-    }
-  })
-
-  app.post('/settings/providers/:id/update', async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const id = String((request.params as Record<string, string>).id)
-    const provider = store.modelProviderById(id, viewer.user.id)
-    if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
-    const body = form(request)
-    try {
-      const label = (body.label ?? '').trim().slice(0, 80) || provider.label
-      const baseUrl = (body.baseUrl ?? '').trim() || provider.base_url
-      const canPrivate = config.allowPrivateModelUrls || viewer.user.allow_private_models === 1 || viewer.user.role === 'superadmin'
-      const allowPrivate = canPrivate && body.allowPrivate === '1'
-      const safeUrl = await assertSafeModelUrl(baseUrl, allowPrivate)
-      const key = (body.apiKey ?? '').trim() !== '' ? (body.apiKey ?? '').trim() : decryptSecret(provider.key_enc, config.tokenEncryptionKey)
-      const region = body.region === undefined ? provider.region : normalizeProviderRegion(body.region)
-      const dataPolicyUrl = body.dataPolicyUrl === undefined ? provider.data_policy_url : normalizeDataPolicyUrl(body.dataPolicyUrl)
-      const allowed = body.allowed === undefined ? provider.allowed === 1 : body.allowed === '1'
-      if (safeUrl !== provider.base_url || key !== decryptSecret(provider.key_enc, config.tokenEncryptionKey)) {
-        for (const model of store.listProviderModels(provider.id)) {
-          await testOwnModel(safeUrl, key, model.model)
-        }
-      }
-      store.updateModelProvider(provider.id, viewer.user.id, {
-        label,
-        base_url: safeUrl,
-        key_enc: encryptSecret(key, config.tokenEncryptionKey),
-        allow_private: allowPrivate ? 1 : 0,
-        region,
-        data_policy_url: dataPolicyUrl,
-        allowed: allowed ? 1 : 0,
-      })
-      store.audit(viewer.user.id, 'model.provider.updated', `${provider.id} ${label} private=${allowPrivate ? 'on' : 'off'} region=${region || 'any'} allowed=${allowed ? 'on' : 'off'}`)
-      return reply.redirect(`/settings?notice=${encodeURIComponent('模型提供方已更新。')}#model-providers`)
-    } catch (error) {
-      return reply.redirect(`/settings?error=${encodeURIComponent(`提供方测试失败，未保存：${error instanceof Error ? error.message : String(error)}`)}#model-providers`)
-    }
-  })
-
-  app.post('/settings/providers/:id/discover', async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const id = String((request.params as Record<string, string>).id)
-    const provider = store.modelProviderById(id, viewer.user.id)
-    if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
-    try {
-      const key = decryptSecret(provider.key_enc, config.tokenEncryptionKey)
-      const response = await fetch(`${provider.base_url.replace(/\/$/, '')}/models`, {
-        headers: { authorization: `Bearer ${key}` },
-        signal: AbortSignal.timeout(20_000),
-      })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const payload = await response.json() as { data?: Array<{ id?: unknown }> }
-      const models = Array.isArray(payload.data) ? payload.data.map((entry) => entry.id).filter((value): value is string => typeof value === 'string').slice(0, 100) : []
-      if (models.length === 0) throw new Error('提供方没有返回模型')
-      return reply.redirect(`/settings?discoveredProvider=${encodeURIComponent(provider.id)}&discovered=${encodeURIComponent(models.join(','))}&notice=${encodeURIComponent(`发现 ${models.length} 个模型。`)}#model-providers`)
-    } catch (error) {
-      return reply.redirect(`/settings?error=${encodeURIComponent(`读取模型失败：${error instanceof Error ? error.message : String(error)}`)}#model-providers`)
-    }
-  })
-
-  app.post('/settings/providers/:id/models/bulk', async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const id = String((request.params as Record<string, string>).id)
-    const provider = store.modelProviderById(id, viewer.user.id)
-    if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
-    const requested = [...new Set(formList(request, 'models'))].slice(0, 50)
-    if (requested.length === 0) return reply.redirect(`/settings?error=${encodeURIComponent('请选择至少一个模型。')}#model-providers`)
-    const key = decryptSecret(provider.key_enc, config.tokenEncryptionKey)
-    const existing = new Set(store.listProviderModels(provider.id).map((model) => model.model))
-    let added = 0
-    const failed: string[] = []
-    for (const model of requested) {
-      if (existing.has(model)) continue
-      try {
-        await testOwnModel(provider.base_url, key, model)
-        store.createProviderModel({ id: randomId('pvm'), providerId: provider.id, model, label: model })
-        store.audit(viewer.user.id, 'model.added', `${provider.id}/${model}`)
-        added += 1
-      } catch {
-        failed.push(model)
-      }
-    }
-    const message = `${added} 个模型已通过测试并保存${failed.length === 0 ? '' : `；失败：${failed.join(', ')}`}`
-    return reply.redirect(`/settings?${failed.length === 0 ? 'notice' : 'error'}=${encodeURIComponent(message)}#model-providers`)
-  })
-
-  app.post('/settings/providers/:id/delete', { config: { rateLimit: destructiveClassLimit } }, async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const id = String((request.params as Record<string, string>).id)
-    const provider = store.modelProviderById(id, viewer.user.id)
-    if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
-    // #525: the delete removes configuration the owner may not have recorded,
-    // and the lookup above only proves the provider is theirs - a stolen cookie
-    // is still theirs. The actor's own scope keeps a refusal local to the owner.
-    if (requireRecentAuth(request, reply, viewer, 'model.provider.remove')) return reply
-    // #849: the selection rows for this provider's models disappear with it. Without
-    // the flag those repositories silently fall to the platform default, which spends
-    // platform quota and offers no restart, so mark them dirty before the delete.
-    const affected = store.listRepos(viewer.user.id).filter((repo) =>
-      store.listRepoModelSelection(repo.id).some((selection) => selection.provider_id === provider.id),
-    )
-    store.deleteModelProvider(id, viewer.user.id)
-    for (const repo of affected) store.updateRepo(repo.id, { models_dirty: 1 })
-    store.audit(viewer.user.id, 'model.provider.removed', `${id} ${provider.label}${affected.length === 0 ? '' : ` repos=${affected.length}`}`)
-    const t = translator(request.locale ?? 'zh')
-    const notice = affected.length === 0
-      ? t('模型提供方已删除。', 'Model provider deleted.')
-      : t(
-        `模型提供方已删除；${affected.length} 个仓库的模型选择已失效，请重新应用模型并重启工作区。`,
-        `Model provider deleted; the model selection of ${affected.length} repositories is no longer valid. Apply the models and restart the workspace again.`,
-      )
-    return reply.redirect(`/settings?notice=${encodeURIComponent(notice)}#model-providers`)
-  })
-
-  app.post('/settings/providers/:id/models', async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const id = String((request.params as Record<string, string>).id)
-    const provider = store.modelProviderById(id, viewer.user.id)
-    if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
-    const body = form(request)
-    try {
-      const model = (body.model ?? '').trim().slice(0, 120)
-      const label = (body.label ?? '').trim().slice(0, 120) || model
-      if (model === '') throw new Error('请填写模型 ID')
-      const key = decryptSecret(provider.key_enc, config.tokenEncryptionKey)
-      await testOwnModel(provider.base_url, key, model)
-      const created = store.createProviderModel({ id: randomId('pvm'), providerId: provider.id, model, label })
-      store.audit(viewer.user.id, 'model.added', `${created.id} ${provider.label}/${model}`)
-      return reply.redirect(`/settings?notice=${encodeURIComponent('模型已通过连接测试并保存。')}#model-providers`)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      return reply.redirect(`/settings?error=${encodeURIComponent(`连接测试失败，未保存：${message}`)}#model-providers`)
-    }
-  })
-
-  app.post('/settings/providers/:id/models/:modelId/delete', async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const modelId = String((request.params as Record<string, string>).modelId)
-    // #849: same silent fallback one level down — deleting a single provider model
-    // drops the selections that point at it, so flag the repositories that used it.
-    const affected = store.listRepos(viewer.user.id).filter((repo) =>
-      store.listRepoModelSelection(repo.id).some((selection) => selection.id === modelId),
-    )
-    const removed = store.deleteProviderModel(modelId, viewer.user.id)
-    if (!removed) return reply.code(404).send({ error: '模型不存在。' })
-    for (const repo of affected) store.updateRepo(repo.id, { models_dirty: 1 })
-    store.audit(viewer.user.id, 'model.removed', `${modelId}${affected.length === 0 ? '' : ` repos=${affected.length}`}`)
-    const t = translator(request.locale ?? 'zh')
-    const notice = affected.length === 0
-      ? t('模型已删除。', 'Model deleted.')
-      : t(
-        `模型已删除；${affected.length} 个仓库的模型选择已失效，请重新应用模型并重启工作区。`,
-        `Model deleted; the model selection of ${affected.length} repositories is no longer valid. Apply the models and restart the workspace again.`,
-      )
-    return reply.redirect(`/settings?notice=${encodeURIComponent(notice)}#model-providers`)
-  })
-
-  app.post('/settings/notifications', async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    const body = form(request)
-    const rawEmail = (body.email ?? '').trim().slice(0, 254)
-    const clear = body.clear === '1'
-    if (!clear && rawEmail !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-      return reply.redirect(`/settings?error=${encodeURIComponent('通知邮箱格式不正确。')}`)
-    }
-    const jobUpdates = body.jobUpdates === '1'
-    const dailyDigest = body.dailyDigest === '1'
-    const jobSuccess = body.jobSuccess === '1'
-    // #1069: the window is two `HH:MM` values in the digest timezone. A lone
-    // time, an equal pair or a malformed value is refused rather than saved as
-    // a silent full-day mute.
-    const quietStart = (body.quietStart ?? '').trim()
-    const quietEnd = (body.quietEnd ?? '').trim()
-    const quietTime = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
-    if ((quietStart === '') !== (quietEnd === '')) {
-      return reply.redirect(`/settings?error=${encodeURIComponent('安静时段需要同时填写开始和结束，或都留空。')}`)
-    }
-    if (quietStart !== '' && (!quietTime.test(quietStart) || !quietTime.test(quietEnd))) {
-      return reply.redirect(`/settings?error=${encodeURIComponent('安静时段的时间格式不正确。')}`)
-    }
-    if (quietStart !== '' && quietStart === quietEnd) {
-      return reply.redirect(`/settings?error=${encodeURIComponent('安静时段的开始和结束不能相同。')}`)
-    }
-    if (clear) store.setNotifyEmail(viewer.user.id, null)
-    else if (rawEmail !== '') store.setNotifyEmail(viewer.user.id, rawEmail)
-    store.setEmailJobUpdates(viewer.user.id, jobUpdates)
-    store.setEmailDailyDigest(viewer.user.id, dailyDigest)
-    store.setEmailJobSuccess(viewer.user.id, jobSuccess)
-    store.setUserQuietHours(viewer.user.id, quietStart === '' ? null : quietStart, quietEnd === '' ? null : quietEnd)
-    const saved = store.userById(viewer.user.id)
-    store.audit(viewer.user.id, 'settings.email', `email=${saved?.notify_email === null || saved?.notify_email === undefined ? 'github' : 'custom'} jobs=${jobUpdates ? 'on' : 'off'} digest=${dailyDigest ? 'on' : 'off'} success=${jobSuccess ? 'on' : 'off'} quiet=${quietStart === '' ? 'off' : `${quietStart}-${quietEnd}`}`)
-    if (body.action === 'test') {
-      const updated = saved
-      const to = updated === undefined ? '' : notifyEmail(updated)
-      if (to === '') return reply.redirect(`/settings?error=${encodeURIComponent('请先填写通知邮箱。')}`)
-      const key = `email_test:${viewer.user.id}`
-      const last = store.getSetting(key)
-      if (last !== undefined && Date.now() - Date.parse(last) < 60_000) {
-        return reply.redirect(`/settings?error=${encodeURIComponent('测试邮件每分钟最多发送一次。')}`)
-      }
-      store.setSetting(key, new Date().toISOString())
-      try {
-        await mailer.send({ to, ...testEmail(viewer.user, config.baseUrl) })
-        store.audit(viewer.user.id, 'settings.email.test')
-        return reply.redirect(`/settings?notice=${encodeURIComponent('测试邮件已发送。')}`)
-      } catch (error) {
-        store.deleteSetting(key)
-        return reply.redirect(`/settings?error=${encodeURIComponent(`测试邮件发送失败：${error instanceof Error ? error.message : String(error)}`)}`)
-      }
-    }
-    return reply.redirect(`/settings?notice=${encodeURIComponent('通知设置已保存。')}`)
   })
 
   app.post('/feedback', { config: { rateLimit: feedbackLimit } }, async (request, reply) => {
@@ -5571,100 +5327,6 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     })
     const updated = store.feedbackTriageByRef(ref)
     return { ok: true, status, issueDraft: updated === undefined ? null : publicIssueDraft(updated) }
-  })
-
-  app.post('/settings/tokens', { config: { rateLimit: destructiveLimit } }, async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    if (requireRecentAuth(request, reply, viewer, 'token.create')) return reply
-    const body = form(request)
-    const name = (body.name ?? '').trim().slice(0, 80) || 'default'
-    // #355: a posted `scope` may only name a scope the code enforces, so an
-    // unknown value is refused instead of being written as-is.
-    const scope = (body.scope ?? '').trim() === '' ? GATEWAY_SCOPE : body.scope!.trim()
-    if (!isTokenScope(scope)) return reply.redirect(`/settings?error=${encodeURIComponent('不支持这个 token 范围。')}`)
-    // A token without a deadline is an operator decision, not a user choice.
-    const operator = viewer.user.role === 'admin' || viewer.user.role === 'superadmin'
-    const never = body.expiryDays === 'never'
-    if (never && !operator) return reply.redirect(`/settings?error=${encodeURIComponent('只有管理员可以创建永不过期的 token。')}`)
-    const days = patExpiryDays(body.expiryDays, config.tokens.patExpiryDays)
-    const expiresAt = days === null ? null : expiryFromDays(days)
-    const raw = `flg_${randomToken(32)}`
-    store.createApiToken({
-      id: randomId('tok'),
-      userId: viewer.user.id,
-      kind: 'pat',
-      name,
-      tokenHash: sha256Hex(raw),
-      prefix: raw.slice(0, 8),
-      repoId: null,
-      scope,
-      expiresAt,
-    })
-    store.audit(viewer.user.id, 'token.created', `${name} scope=${scope} expires=${expiresAt ?? 'never'}`)
-    return reply.type('text/html').send(
-      settingsPage({
-        config,
-        locale: request.locale ?? 'zh',
-        viewer: viewOf(viewer),
-        tokens: store.listApiTokens(viewer.user.id).filter((token) => token.kind === 'pat'),
-        sessions: store.listSessions(viewer.user.id),
-        currentSessionHash: viewer.sessionHash,
-        providers: store.listModelProviders(viewer.user.id).map((provider) => ({ ...provider, models: store.listProviderModels(provider.id) })),
-        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? { allowPaths: null, denyPaths: null } },
-        newToken: raw,
-        notice: '新 token 只显示这一次，请现在复制保存。',
-      }),
-    )
-  })
-
-  app.post('/settings/tokens/:id/revoke', { config: { rateLimit: destructiveLimit } }, async (request, reply) => {
-    const viewer = approvedCsrfGuard(request)
-    if (requireRecentAuth(request, reply, viewer, 'token.revoke')) return reply
-    store.revokeApiToken(String((request.params as Record<string, string>).id), viewer.user.id)
-    store.audit(viewer.user.id, 'token.revoked')
-    return reply.redirect(`/settings?notice=${encodeURIComponent('Token 已撤销。')}`)
-  })
-
-  // #356: a stolen cookie otherwise stays valid for the rest of its 30 days with
-  // no way to see or end it. Every route here is scoped to the viewer's own rows:
-  // a hash that is not theirs deletes nothing and answers the same way a
-  // non-existent one does, so the page cannot be used to probe another account.
-  // Each mutation takes the same limiter window as the other mutating form posts
-  // and answers the same 429 page: CSRF proves the request came from our page, it
-  // does not bound how many a stolen cookie may send.
-  app.post('/settings/sessions/:hash/revoke', async (request, reply) => {
-    if (!limits.take('login', `session-revoke:${rateLimitKey(request)}`)) return htmlPage(reply, 429, errorPage(config, request.viewer ?? null, 429, '请求过多', '请稍后再试。', request.locale))
-    const viewer = approvedCsrfGuard(request)
-    const hash = String((request.params as Record<string, string>).hash)
-    if (hash === viewer.sessionHash) {
-      return reply.redirect(`/settings?error=${encodeURIComponent('这是当前会话。请用“轮换当前会话”换一个新 cookie，或用退出登录结束它。')}#sessions`)
-    }
-    if (!store.deleteSessionOfUser(viewer.user.id, hash)) {
-      return reply.redirect(`/settings?error=${encodeURIComponent('这个会话不存在，或不属于你。')}#sessions`)
-    }
-    store.audit(viewer.user.id, 'session.revoked', `one ${hash.slice(0, 8)}…`)
-    return reply.redirect(`/settings?notice=${encodeURIComponent('会话已撤销，那个 cookie 现在就会被拒绝。')}#sessions`)
-  })
-
-  app.post('/settings/sessions/revoke-others', async (request, reply) => {
-    if (!limits.take('login', `session-revoke-others:${rateLimitKey(request)}`)) return htmlPage(reply, 429, errorPage(config, request.viewer ?? null, 429, '请求过多', '请稍后再试。', request.locale))
-    const viewer = approvedCsrfGuard(request)
-    const removed = store.deleteOtherSessions(viewer.user.id, viewer.sessionHash)
-    store.audit(viewer.user.id, 'session.revoked', `others=${removed}`)
-    return reply.redirect(`/settings?notice=${encodeURIComponent(removed === 0 ? '没有其他会话需要退出。' : `已退出 ${removed} 个其他会话。`)}#sessions`)
-  })
-
-  app.post('/settings/sessions/rotate', async (request, reply) => {
-    if (!limits.take('login', `session-rotate:${rateLimitKey(request)}`)) return htmlPage(reply, 429, errorPage(config, request.viewer ?? null, 429, '请求过多', '请稍后再试。', request.locale))
-    const viewer = approvedCsrfGuard(request)
-    const raw = sessions.start(viewer.user.id, request)
-    const hash = sha256Hex(raw)
-    store.deleteSession(viewer.sessionHash)
-    // The rotated session is a new row, so it starts recent: `sessions.start`
-    // recorded `recent_auth_at` for it and the viewer has to carry the same fact.
-    sessions.setCookies(reply, raw, { sessionHash: hash, user: viewer.user, csrfToken: sessions.csrfFor(hash), recentAuthAt: new Date().toISOString(), preview: viewer.preview })
-    store.audit(viewer.user.id, 'session.rotated')
-    return reply.redirect(`/settings?notice=${encodeURIComponent('已换成新的会话 cookie，旧 cookie 已作废。')}#sessions`)
   })
 
   app.post('/notifications/read', async (request, reply) => {

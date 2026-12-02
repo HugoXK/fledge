@@ -7,6 +7,7 @@ import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { OPAQUE_ADDRESS_KEY, rateLimitKey } from '../src/lib/rateLimit.js'
 import { MemoryMailer, testConfig } from './helpers.js'
+import { routeSourceText } from './routeSources.js'
 
 async function withApp(run: (built: Awaited<ReturnType<typeof buildApp>>) => Promise<void>, overrides: Partial<Config> = {}): Promise<void> {
   const config = testConfig(overrides)
@@ -208,8 +209,9 @@ test('a configured proxy hop is trusted: the appended client address, not the pe
   }, { trustProxy: ['10.0.0.1', '10.0.0.2'] })
 })
 
-test('every throttle in src/app.ts takes its key from the normalized client address', () => {
-  const source = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8')
+test('every throttle in the app sources takes its key from the normalized client address', () => {
+  // #1225: the settings throttles live in `src/routes/settings.ts` now.
+  const source = routeSourceText()
   const takes = source.split('\n').map((line) => line.trim()).filter((line) => line.includes('.take('))
   // #708 removed the pinned call count that used to sit here. A total is a
   // property of the file, not of the rule, so every throttle added by a later
@@ -228,12 +230,13 @@ test('every throttle in src/app.ts takes its key from the normalized client addr
 
 
 test('the destructive routes ask the route-level limiter for their bucket, on the same normalized key', () => {
-  const source = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8')
+  const source = routeSourceText()
   // @fastify/rate-limit models a limit only as a three-argument route with
   // `config.rateLimit`, which is also the shape CodeQL's Fastify model reads; a
   // helper that calls a hand-rolled limiter is invisible to both.
   const limited = source.split('\n').filter((line) => line.includes('config: { rateLimit: destructiveLimit }'))
-  assert.deepEqual(limited.map((line) => /app\.post\('([^']+)'/.exec(line)?.[1]), [
+  // Sorted: the twelve are split over two files, and the read order is not the rule.
+  assert.deepEqual(limited.map((line) => /app\.post\('([^']+)'/.exec(line)?.[1]).sort(), [
     '/repos/:id/skill-source',
     '/repos/:id/instance/stop',
     '/repos/:id/settings',
@@ -246,7 +249,7 @@ test('the destructive routes ask the route-level limiter for their bucket, on th
     '/admin/users/:id/reject',
     '/admin/users/:id/quota',
     '/admin/users/:id/delete',
-  ], 'the twelve destructive registrations must carry the route-level limit')
+  ].sort(), 'the twelve destructive registrations must carry the route-level limit')
   const block = /const destructiveLimit = \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   assert.match(block, /max: 60,/, 'the ceiling has to stay stated in code')
   assert.match(block, /timeWindow: 60_000,/, 'the window has to stay stated in code')

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { routeSourceFiles } from './routeSources.js'
 
 // The route reader both checks share: `test/apiDocRoutes.test.ts` (#1289) checks
 // that `docs/api.md` carries no row the app does not serve, and
@@ -8,8 +9,6 @@ import { readFileSync } from 'node:fs'
 // keeps a second, weaker scanner out of the tree.
 
 const API_DOC = readFileSync(new URL('../docs/api.md', import.meta.url), 'utf8')
-const APP_SOURCE = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8')
-
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
 const VERB_FORMS = new Set(METHODS.map((method) => method.toLowerCase()))
 
@@ -18,6 +17,11 @@ const VERB_FORMS = new Set(METHODS.map((method) => method.toLowerCase()))
 function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '')
 }
+
+// #1225: every file that may register a route, not only `src/app.ts`; the
+// settings surface moved to `src/routes/settings.ts`. Stripped per file, so a
+// comment opener inside one file cannot close on the next.
+const APP_SOURCE = routeSourceFiles().map(({ text }) => withoutComments(text)).join('\n')
 
 // `/repos/:id/instance` and `/repos/:repo/instance` are the same route: the
 // parameter name is documentation, not contract. A trailing slash is not a
