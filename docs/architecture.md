@@ -3118,10 +3118,30 @@ that is already inside a transaction cannot leave a half row. Rows written befor
 the chain keep a NULL hash and are reported unverified, not forged; the first
 hashed row is recorded in the `audit_chain_start_id` setting.
 
+Hashing forward proves the middle of the chain and cannot prove its end: a copy
+that drops the newest rows is still internally consistent. The tail is therefore
+anchored too (#1310). Two settings carry it: `audit_chain_head` holds
+`<id>:<hash>` of the row the chain claims to end at, in one value so an id from
+one row and a hash from another cannot be paired, and `audit_chain_anchor_since`
+records that the anchor exists. `Store.audit` refuses the append when the stored
+tail is not the recorded head — a truncated chain cannot be extended into
+looking whole — and moves the head forward with each row it writes.
+
+An existing database is anchored once by `migrateAuditAnchor` on the first start
+of a build that knows about the anchor, under three rules: both settings absent
+and a hashed tail present writes the head and the marker; a head present without
+the marker keeps the head byte-identical and stamps only the marker; a marker
+without a head, or no hashed tail at all, is a no-op. The marker is never
+re-stamped, so restarting never re-anchors a tail someone has already edited. A
+NULL-hash or absent tail under a recorded head is a mismatch, and the verifier
+fails an anchored copy with zero hashed rows rather than reporting a clean empty
+copy.
+
 `npm run audit:verify -- --db <copy.db>` uses a read-only `DatabaseSync` and the
 shared `verifyAuditChain` function, exits non-zero at the first edit, delete or
-reorder and prints `--json` for a machine. The chain is not a signature: an
-administrator who rewrites every following hash can rebuild it.
+reorder and prints `--json` for a machine, including the anchor (`headId`,
+`headHash`, `headAnchored`). The chain is not a signature: an administrator who
+rewrites every following hash and the head can rebuild it.
 
 ## Deployment records
 

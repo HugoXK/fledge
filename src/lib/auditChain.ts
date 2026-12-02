@@ -36,16 +36,37 @@ export interface AuditChainVerification {
   /** Rows before the first hashed row; they are unverified, never forged. */
   unverifiedBeforeStart: number
   startId: number | null
+  /** #1310: the tail the chain was anchored at, split out of `<id>:<hash>`. */
+  headId: number | null
+  headHash: string | null
+  /** #1310: whether `audit_chain_anchor_since` is recorded. */
+  headAnchored: boolean
   errors: AuditChainError[]
 }
 
-export function verifyAuditChain(rows: AuditChainRow[], startId: number | null = null): AuditChainVerification {
+// #1310: the head anchor is stored as `<id>:<hash>` in one setting, so a copy
+// cannot end up with an id from one row and a hash from another. A malformed value
+// is reported as a hash-only head: the comparison below then fails on it rather
+// than silently passing.
+function parseHead(head: string | null): { headId: number | null; headHash: string | null } {
+  if (head === null) return { headId: null, headHash: null }
+  const separator = head.indexOf(':')
+  if (separator <= 0) return { headId: null, headHash: head }
+  const id = Number(head.slice(0, separator))
+  return { headId: Number.isInteger(id) ? id : null, headHash: head.slice(separator + 1) }
+}
+
+// `head` and `anchored` are the recorded tail anchor (#1310). Absent for a
+// pre-upgrade copy, which keeps the verdicts this function always returned: there
+// is no head to compare against, and the first hashed row is the boundary.
+export function verifyAuditChain(rows: AuditChainRow[], startId: number | null = null, head: string | null = null, anchored = false): AuditChainVerification {
   const ordered = [...rows].sort((left, right) => left.id - right.id)
   const errors: AuditChainError[] = []
   let previousHash: string | null = null
   let start: number | null = null
   let checked = 0
   let unverifiedBeforeStart = 0
+  let lastHashed: AuditChainRow | undefined
 
   for (const row of ordered) {
     if (row.hash === null) {
@@ -65,6 +86,7 @@ export function verifyAuditChain(rows: AuditChainRow[], startId: number | null =
     }
     if (row.hash !== auditHash(row)) errors.push({ id: row.id, reason: 'hash does not match the stored fields' })
     previousHash = row.hash
+    lastHashed = row
     checked += 1
   }
 
@@ -73,5 +95,28 @@ export function verifyAuditChain(rows: AuditChainRow[], startId: number | null =
     else if (start !== startId) errors.push({ id: startId, reason: `the chain start setting names #${String(startId)} but the first hashed row is #${String(start)}` })
   }
 
-  return { ok: errors.length === 0, total: ordered.length, checked, unverifiedBeforeStart, startId: start, errors }
+  const { headId, headHash } = parseHead(head)
+  // #1310: the three states an anchor can be in that are not "clean". A recorded
+  // head without the marker is a copy whose marker was deleted, and a marker
+  // without a head means there is nothing to compare against: both are tampered
+  // copies, not fresh ones, so they fail rather than pass quietly.
+  if (head !== null && !anchored) {
+    errors.push({ id: headId ?? startId ?? 0, reason: 'the head setting exists but audit_chain_anchor_since is missing' })
+  }
+  if (anchored && head === null) {
+    errors.push({ id: startId ?? 0, reason: 'the chain is anchored but the head setting is missing' })
+  }
+  if (anchored && head !== null) {
+    // A tail that is gone and a tail whose hash is NULL are the same answer here:
+    // there is no row the head can name, so the anchor no longer covers the chain.
+    const tail = lastHashed === undefined ? null : `${String(lastHashed.id)}:${String(lastHashed.hash)}`
+    if (tail !== head) {
+      errors.push({
+        id: headId ?? startId ?? 0,
+        reason: `the recorded head ${head} is not the stored tail (${tail ?? 'no hashed row remains'}); the chain was truncated or re-anchored`,
+      })
+    }
+  }
+
+  return { ok: errors.length === 0, total: ordered.length, checked, unverifiedBeforeStart, startId: start, headId, headHash, headAnchored: anchored, errors }
 }
