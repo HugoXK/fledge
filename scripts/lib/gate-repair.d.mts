@@ -89,3 +89,8 @@ export declare function repairPlan(input: {
   // live `Review gate` run at the SHA decides whenever it was created.
   verdictAt?: string
 }): RepairPlan
+
+// #1489: the bounded wait before the second snapshot read. Read from
+// `GATE_REPAIR_REREAD_MS`; absent or unparseable means the 20 s default, and the
+// answer is always an integer inside `[0, 60000]`.
+export declare function rereadWaitMs(raw: string | undefined): number

@@ -1278,11 +1278,61 @@ while the merge gate kept refusing.
   standing check's actual conclusion (`cancelled` vs `failure`) instead of a fixed
   word, because a suite whose newest check is `cancelled` was being described as a
   failed run.
-  `cannot be repainted` stays for the case where no run is coming. This tip ships
-  the plan decision; re-triggering the repair when the awaited run settles is a
-  separate workflow-trigger change, so until that lands the human action after a
-  `STATE=wait` is to re-run `review-gate-repair` at that SHA once the live run has
-  finished.
+  `cannot be repainted` stays for the case where no run is coming. The trigger
+  that answers a settled `STATE=wait` is `review-gate-retrigger`
+  (`.github/workflows/review-gate-retrigger.yml`, `workflow_run` on `pr-lint`
+  completed, #1169), so the action after a `STATE=wait` is to let that run settle
+  rather than re-run `review-gate-repair` by hand.
+
+  What the plan decides from is a **snapshot**, and the snapshot is taken while
+  another workflow may still be settling at the same SHA (#1489). On `#1485` the
+  repair job read a standing `pr-lint` red (attempt 1, failure `15:58:24Z`),
+  answered `cannot be repainted` at `16:23:38Z`, and the re-run it was waiting on
+  published `success` inside the same suite 39 s later: attempt 2 replaces the
+  red check run in suite 11, so by then there was nothing left to repaint — but
+  the job had already failed, and the tip kept a red repair context under three
+  green required checks until someone re-ran the job by hand. A `blocked` plan
+  therefore waits once — `GATE_REPAIR_REREAD_MS`, 20 s by default and clamped to
+  `[0, 60000]` — reads the snapshot again and makes the plan again: a newer
+  attempt that is green answers `nothing to do`, one that is still running
+  answers `STATE=wait`, and only a world that did not move keeps `blocked`.
+  The 20 s default is a compromise and is stated as one: `#1485` measured 24 s
+  from the failed repair to attempt 2's start and 39 s to its green, so a
+  re-read at the default lands *before* that attempt exists and answers
+  `blocked` again. It is not raised to cover the gap because a longer wait
+  cannot see an in-progress re-attempt of the same run either (a re-run keeps
+  the run's `created_at`, so `liveRunBehindRed` stays blind to it) and because
+  every `blocked` reason would pay it, including the ones no settling run can
+  change. The re-read catches the world that settles within seconds; the class
+  fix for the slower one is the exit-0 shape below.
+  The wait is bounded on purpose. It is one extra read inside the job's
+  five-minute timeout, not a poller: it happens at most once, raises no
+  `run_attempt`, and a second `blocked` is reported as the refusal it is (see
+  below). The plan already reads a superseded red inside one suite correctly
+  (`test/gateRepairSnapshotPlan.test.ts`), so the re-read serves only the case
+  the plan cannot see from one read: a conclusion that had not landed yet.
+
+  A `blocked` answer that survives the re-read is a fact about the tip, not a
+  failure of the job, and a PASS must not answer it with a red of its own
+  (#1489 Rev 2). On `#1485` the one failure the merge report had to clear was
+  `review-gate-repair` itself — the repair job's check — while the blocking
+  `pr-lint` red stood on its own context; repainting that repair context is
+  deliberately outside `REPAIRABLE_CONTEXTS`, so a red there was the last thing
+  `teams/bin/check-verdict.sh` refused, on a job that had correctly done
+  everything it could. So a `blocked` plan with `expected === 'success'` prints
+  one `::warning::gate-repair: <sha> cannot be repainted — <reason>` line (`%`,
+  CR and LF escaped as `%25`/`%0D`/`%0A` by `scripts/lib/annotation.mjs`, so a
+  reason carrying a response body in it cannot close the command and open a
+  second one), writes the summary `gate-repair: blocked — see the job log` and
+  exits 0. The blocking red stays visible on the context that owns it and the
+  merge script still refuses on that, so nothing is softened. A `blocked`
+  rejection (`expected === 'failure'`) keeps exit 1: there the `review-gate` red
+  the job paints is the only place the refusal is visible, and every other
+  failure (missing token, repository or number, an API read that failed, a
+  re-run that could not be posted) is unchanged. The summary word is passed in
+  rather than derived from the exit code for exactly this case — a green run
+  whose summary said `ok` would be the one line a human reads telling them
+  nothing is wrong.
 
 The comment path is the job `review-gate-comment`, never `review-gate`, and since
 #1350 it lives in its own file, `.github/workflows/review-gate-comment.yml`. Two

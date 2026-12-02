@@ -236,6 +236,24 @@ function liveGateRun(runs, spec, currentRunId) {
 function startedAt(check) {
   return Date.parse(check.started_at ?? check.completed_at ?? '') || 0
 }
+
+// #1489: how long the job waits before it reads the snapshot a second time, and
+// only when the first read answered `blocked`. The number is a compromise, not a
+// guarantee: `#1485` measured 24 s from the failed repair to attempt 2's start and
+// 39 s to its green, so the 20 s default sits *below* that window — a re-read with
+// it lands before the moving run exists and answers `blocked` again. It is still
+// worth the read: a world that settled inside 20 s (a `pr-lint` that was seconds
+// from finishing) is answered by it, and the class fix for a slower world is the
+// `blocked` PASS exiting 0 with a warning (#1489 Rev 2 AC3), not a longer poll. The
+// cap is what keeps this a re-read rather than a poller, and the floor lets a test
+// drive the second read without spending the wait.
+export function rereadWaitMs(raw) {
+  if (raw === undefined || raw === '') return 20_000
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return 20_000
+  return Math.min(Math.max(Math.trunc(parsed), 0), 60_000)
+}
+
 // The newest check run of each suite stands at the SHA. Ties break on the id,
 // because a re-run can start in the same second as the run it replaces. A payload
 // that does not name its suite (an older caller or a fixture) falls back to the
