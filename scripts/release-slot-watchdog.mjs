@@ -16,7 +16,7 @@
 // out of it. An unreadable artifact is not a decline: the night is reported as a
 // miss, because silence would hide a real one.
 
-import { GRACE_MINUTES, decideSlotWatchdog, planFromArtifactZip, slotFor } from './lib/release-slot-watchdog.mjs'
+import { GRACE_MINUTES, decideSlotWatchdog, decisionFromArtifactZip, planFromArtifactZip, slotFor } from './lib/release-slot-watchdog.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const REPO = process.env.GITHUB_REPOSITORY ?? ''
@@ -86,20 +86,36 @@ function runsInWindow(runs, apiDate) {
  * there is nothing to read: the decision then reports the miss rather than a
  * decline. A download error is logged and treated as unknown, never as silence.
  */
-async function readPlan(runs) {
+function readPlan(runs) {
+  return readArtifact(runs, 'release-plan', (bytes) => planFromArtifactZip(bytes) ?? undefined)
+}
+
+/**
+ * The decision the slot's own runs recorded (#1432). A run that went red says
+ * why in this artifact; when no run published one the watchdog keeps the wording
+ * it had before, so an older night is not re-read as a new cause.
+ */
+function readDecision(runs) {
+  return readArtifact(runs, 'release-decision', (bytes) => {
+    const read = decisionFromArtifactZip(bytes)
+    return read.ok ? read : undefined
+  })
+}
+
+async function readArtifact(runs, name, parse) {
   const green = runs
-    .filter((run) => String(run?.conclusion ?? '') === 'success' && Number(run?.id ?? 0) > 0)
+    .filter((run) => Number(run?.id ?? 0) > 0 && (String(run?.conclusion ?? '') === 'success' || (name === 'release-decision' && String(run?.conclusion ?? '') === 'failure')))
     .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
   for (const run of green) {
     try {
       const listed = await request(`/repos/${REPO}/actions/runs/${Number(run.id)}/artifacts?per_page=100`)
       const artifacts = Array.isArray(listed.data?.artifacts) ? listed.data.artifacts : []
-      const artifact = artifacts.find((entry) => entry?.name === 'release-plan' && entry?.expired !== true)
+      const artifact = artifacts.find((entry) => entry?.name === name && entry?.expired !== true)
       if (artifact === undefined) continue
-      const plan = planFromArtifactZip(await download(`/repos/${REPO}/actions/artifacts/${Number(artifact.id)}/zip`))
-      if (plan !== null) return plan
+      const value = parse(await download(`/repos/${REPO}/actions/artifacts/${Number(artifact.id)}/zip`))
+      if (value !== undefined && value !== null) return value
     } catch (error) {
-      console.error(`release-slot-watchdog: could not read the release-plan artifact of run ${Number(run.id)}: ${error instanceof Error ? error.message : String(error)}`)
+      console.error(`release-slot-watchdog: could not read the ${name} artifact of run ${Number(run.id)}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   return null
@@ -134,10 +150,9 @@ async function main() {
   // The plan is only asked for once the grace window has passed: a night still
   // inside it is `too-early` and must cost no artifact read.
   const window = slotFor(apiDate, GRACE_MINUTES)
-  const plan =
-    window !== null && Date.parse(apiDate) >= Date.parse(window.graceEnds)
-      ? await readPlan(runsInWindow(workflowRuns, apiDate))
-      : null
+  const slotRuns = window !== null && Date.parse(apiDate) >= Date.parse(window.graceEnds) ? runsInWindow(workflowRuns, apiDate) : []
+  const plan = slotRuns.length === 0 ? null : await readPlan(slotRuns)
+  const decisionRecord = slotRuns.length === 0 ? null : await readDecision(slotRuns)
 
   const decision = decideSlotWatchdog({
     now: apiDate,
@@ -146,6 +161,7 @@ async function main() {
     runs: workflowRuns,
     issues,
     plan,
+    decision: decisionRecord,
   })
 
   console.log(`release-slot-watchdog: ${decision.action} — ${decision.reason}`)

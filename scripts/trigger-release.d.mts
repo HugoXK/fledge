@@ -69,3 +69,8 @@ export function dispatchWithProof(input: DispatchReleaseInput): Promise<Dispatch
 export function dispatchWindow(now: string): DispatchWindow
 export function slotWindow(now: string): { boundary: string; deadline: string }
 export function releaseSlotVerdict(input: { runs: ReleaseRun[]; now: string; deadlineMinutes?: number }): ReleaseSlotVerdict
+
+/** #1374: the recovery a failing verdict can act on, or null when the verdict
+ * is not a failure. A re-run cannot fill a closed slot, so the line names the
+ * path that does. */
+export function slotRecovery(verdict: ReleaseSlotVerdict | null | undefined): string | null

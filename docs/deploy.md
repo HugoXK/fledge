@@ -419,6 +419,16 @@ opens no card, while a failed run, no run at all, and a plan that cannot be read
 still do, and the card names which alarm it is. The detector writes nothing else:
 it dispatches no workflow and creates no tag, release or deploy.
 
+A run that publishes nothing also says why, in its own record (#1432): the
+`Decide` step writes `release-decision.json` — one of `pushed`,
+`declined-no-fragments`, `blocked-missing-ci-ok` or `failed`, with the
+`shouldRelease` it worked from and the `ci-ok` reads it made — uploads it as the
+`release-decision` artifact, and concludes `success` only for the first two. A
+run whose rule was met but whose `ci-ok` read never settled is therefore red, and
+the watchdog's card names `blocked-missing-ci-ok` instead of guessing whether the
+gate was asked. A night that carries no decision artifact — every run before this
+change — keeps the older `plan-unavailable` wording.
+
 #### Reading the slot back (#1035)
 
 The dispatch is proven, not assumed (#1035). `scripts/trigger-release.mjs` reads
@@ -432,6 +442,14 @@ promise — "we could not look" is not evidence that nobody came. The check only
 reads the runs API; it dispatches nothing and changes no release record. Run it
 by hand with `node scripts/trigger-release.mjs --check-slot` and the same
 `GITHUB_REPOSITORY` / `GITHUB_TOKEN` variables.
+
+A failing verdict also prints the recovery that can act on it (#1374). The check
+reads one `[02:00Z, 02:05Z]` window, so re-running it re-reads the same closed
+window and cannot pass; the printed `release-slot-recovery:` line says so and
+names the path that does close the red — a catch-up dispatch for a missed day,
+and the next `02:10Z` schedule, which judges the next slot, for either state. The
+verdict itself stays strict: `slot-late` is still a failure (the 2026-11-30
+ruling).
 
 A release that changes user-facing behaviour updates `README.md`,
 `README.zh.md` and the relevant `docs/` page in the same pull request. The
