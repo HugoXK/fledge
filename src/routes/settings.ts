@@ -13,6 +13,9 @@ import { type RouteLimiters, rateLimitKey } from '../lib/rateLimit.js'
 import { decryptSecret, encryptSecret, randomId, randomToken, sha256Hex } from '../lib/secrets.js'
 import { expiryFromDays, GATEWAY_SCOPE, isTokenScope, patExpiryDays } from '../lib/tokens.js'
 import { errorPage, settingsPage } from '../views/pages.js'
+import { DENSITY_COOKIE, isDensity } from '../views/density.js'
+import { isTheme, THEME_COOKIE } from '../views/theme.js'
+import { setUserDensity, setUserTheme } from '../users/appearance.js'
 import { type RouteHandler, routeRegistrar } from './registerRoute.js'
 
 type PageViewer = Pick<Viewer, 'user' | 'csrfToken' | 'preview'>
@@ -83,6 +86,32 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
         error: request.flash?.error?.text,
       }),
     )
+  })
+
+  // #1486: the appearance card edits the stored preference, so both choices
+  // arrive together and a refusal writes neither half. The descriptor's
+  // `csrf: 'required'` is vocabulary only (`registerRoute.ts` forwards `config`
+  // alone), so the guard runs here before anything is read or written.
+  app.post('/settings/appearance', { auth: 'approved', csrf: 'required' }, async (request, reply) => {
+    const viewer = approvedCsrfGuard(request)
+    const body = form(request)
+    const theme = (body.theme ?? '').trim()
+    const density = (body.density ?? '').trim()
+    if (!isTheme(theme) || !isDensity(density)) {
+      return reply.redirect(banner('/settings', 'error', '外观选择无效，没有保存。'), 303)
+    }
+    const cookieOptions = {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: config.baseUrl.startsWith('https://'),
+      maxAge: 365 * 86_400,
+    }
+    reply.setCookie(THEME_COOKIE, theme, cookieOptions)
+    reply.setCookie(DENSITY_COOKIE, density, cookieOptions)
+    setUserTheme(store, viewer.user.id, theme)
+    setUserDensity(store, viewer.user.id, density)
+    return reply.redirect(banner('/settings', 'notice', '外观已保存。'), 303)
   })
 
   app.post('/settings/providers', { auth: 'approved', csrf: 'required' }, async (request, reply) => {

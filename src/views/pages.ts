@@ -17,6 +17,7 @@ import { RELATION_KINDS, relationKindLabel, type RelationKind } from '../lib/rel
 import { DECISION_KINDS, DEFAULT_DECISION, decisionKindLabel } from '../lib/taskDecision.js'
 import { DISCOVERY_INTERVALS, ITERATION_INTERVALS, REVIEW_INTERVALS, intervalLabel, normalizeInterval } from '../lib/intervals.js'
 import { escapeHtml, layout, money, quotaMoney, type PageNotification, type Viewer } from './layout.js'
+import { appearanceCard } from './appearanceCard.js'
 import { badge, deliveryStatusLabel, failureActionLabel, instanceReason, permissionLabel, readinessBadge, repoRoleLabel, roleLabel, statusLabel, triggerLabel } from './statusText.js'
 import { jobStrategyBlock, type JobStrategyView } from './strategy.js'
 import { renderState, stateCell, type StateAction } from './states.js'
@@ -2884,6 +2885,7 @@ export function settingsPage(input: {
       <button class="btn" type="submit">${escapeHtml(t('创建 token', 'Create token'))}</button></form>
     <p class="fine">${escapeHtml(t('范围就是能力边界：gateway 只能调用 /v1 模型接口，jobs:read 只能读 /api/v1/jobs，两者不通用。', 'The scope is the capability boundary: gateway may call /v1 only, jobs:read may read /api/v1/jobs only, and neither substitutes for the other.'))}</p>
     </div>
+${appearanceCard({ locale, user, csrfField: csrf(viewer) })}
 
   <section class="sub" id="notifications">
     <h2>${escapeHtml(t('邮件通知', 'Email notifications'))}</h2>

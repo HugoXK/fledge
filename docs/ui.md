@@ -701,7 +701,13 @@ and `/density/comfortable` set the `fledge_density` cookie and redirect through
 `safeLocalPath`, an unknown mode is a 404, and `<html data-density>` carries the
 value (comfortable when nothing is saved). A signed-in choice also lands in
 `users.density` (#1238) and is read before the cookie, so a second device that
-never chose gets the stored value; a signed-out request writes no row. Compact trims only the cell padding —
+never chose gets the stored value; a signed-out request writes no row. The
+`/settings` Appearance card (`#appearance`) is the form for that stored choice:
+`POST /settings/appearance` carries the theme and the density together, writes
+both cookies and both columns on a valid pair, and a value the resolvers do not
+know is refused with the error banner without writing either half. The card
+renders the stored row, so a NULL column shows the compiled default while the
+header's two toggles remain the cookie-only path. Compact trims only the cell padding —
 a control inside a cell keeps its box. Below 641px the tables are the card stack
 (#130), the `thead` is hidden and the 44px touch floor is untouched, so neither
 the bound nor the density rules apply in that band.
