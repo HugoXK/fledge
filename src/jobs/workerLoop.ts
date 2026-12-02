@@ -89,7 +89,7 @@ export class WorkerLoop {
     const idleWaitMs = this.options.idleWaitMs ?? 1_000
     try {
       while (!this.stopping) {
-        for (const id of [...this.held.keys()]) this.releaseIfFinished(id)
+        for (const id of this.held.keys()) this.releaseIfFinished(id)
         const outcome = await this.tick()
         if (outcome === 'empty' && !this.stopping) await Promise.race([sleep(idleWaitMs), this.stopSignal])
       }
