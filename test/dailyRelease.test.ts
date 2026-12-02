@@ -524,6 +524,10 @@ test('the surface this branch adds is declared, and the workflow runs no other r
   // growing back into the release path shows up here as an import.
   const machinery = new Set([
     'scripts/lib/release-drive.mjs',
+    // #1432: the closed set the Decide step records (pushed,
+    // declined-no-fragments, blocked-missing-ci-ok, failed) and the conclusion
+    // each one must produce; its table is test/releaseDecision.test.ts.
+    'scripts/lib/release-decision.mjs',
     // #909: the one rule that reads the GitHub Release state, shared with
     // release.yml; its table is test/releaseLookup.test.ts and both step bodies.
     'scripts/lib/release-lookup.mjs',
