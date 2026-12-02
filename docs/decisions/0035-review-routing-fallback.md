@@ -51,7 +51,12 @@ or `deploy/` lands with whichever maintainer happens to pick it up.
    refusal to run an over-costly decision at all: the caps bound the parse, not
    the match, so the estimated DP slots (`Σ_rules (tokens+1) × (path+1)`) are
    checked first and an over-budget decision falls back to the maintainer and
-   audits `review.routing_budget`, not `routing_unavailable`.
+   audits `review.routing_budget`, not `routing_unavailable`. The budget is
+   `MAX_DECISION_SLOTS = 1×10⁸`, calibrated to the iterative matcher's measured
+   ~1.5×10⁸ slots/s: the worst admitted decision costs ~0.67 s instead of the
+   ~2×10¹⁰-slot shape, which would run for over two minutes. A new matcher
+   changes that rate, so the constant is pinned by a test rather than left to
+   drift with the comment (#1395 Security ⑥).
 6. **The row is written before the review job is used.** The decision is inserted
    with the review job id before that job is enqueued; a refused enqueue removes
    the row again, and a failed insert refuses the transition rather than leaving

@@ -224,8 +224,10 @@ is untrusted input, so matching is a bounded dynamic program rather than a
 compiled `RegExp`, and the parser caps pattern length, star count, rule count and
 file size (#1395 Security ①/②). The caps bound the parse, not the match, so a
 decision estimates its DP slots first (`Σ_rules (tokens+1) × (path+1)`); above
-`MAX_DECISION_SLOTS` it names the maintainer with `routing-budget` and audits
-`review.routing_budget` without running the matrix. An enqueue that throws
+`MAX_DECISION_SLOTS` (1×10⁸, calibrated to the iterative matcher's measured
+~1.5×10⁸ slots/s so the worst admitted decision stays under a second) it names
+the maintainer with `routing-budget` and audits `review.routing_budget` without
+running the matrix. An enqueue that throws
 removes the row instead of leaving a decision behind (#1395 Security ④), and the
 matcher fills its table iteratively so a 4096-character path is matched rather
 than thrown (Security ⑤).

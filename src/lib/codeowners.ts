@@ -25,11 +25,13 @@ export const MAX_FILE_BYTES = 64 * 1024
 /**
  * Most DP slots one decision may spend before matching. The caps above bound
  * the parse, not the decision: 128 rules × 3000 paths × 255 characters is
- * 2×10¹⁰ steps at the measured ~3×10⁸ slots/s, so `buildReviewPacket` compares
- * this estimate first and falls back instead of running the matrix
- * (#1395 Security ②, follow-up).
+ * ~2×10¹⁰ slots, which the iterative matcher turns at a measured
+ * ~1.5×10⁸ slots/s — over two minutes. This estimate keeps the worst admitted
+ * decision under a second (~0.67 s at that rate), so `buildReviewPacket`
+ * compares it first and falls back instead of running the matrix
+ * (#1395 Security ②/⑥, follow-up).
  */
-export const MAX_DECISION_SLOTS = 200_000_000
+export const MAX_DECISION_SLOTS = 100_000_000
 
 export interface CodeownersRule {
   /** The pattern exactly as the file spells it, for reporting. */

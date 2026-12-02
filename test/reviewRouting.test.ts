@@ -13,7 +13,7 @@ import {
   insertReviewRouting,
   reviewRoutingLoad,
 } from '../src/db/reviewRouting.js'
-import { MAX_RULES } from '../src/lib/codeowners.js'
+import { MAX_DECISION_SLOTS, MAX_RULES } from '../src/lib/codeowners.js'
 import { REVIEW_LOAD_LIMIT, buildReviewPacket, queueRoutedReview } from '../src/jobs/reviewRouting.js'
 import { makeTerminalJob, makeUser } from './helpers.js'
 
@@ -299,6 +299,17 @@ test('a decision at the caps falls back inside a second without running the matc
   assert.deepEqual(decision.requiredOwners, [], 'no owner is invented from a decision that was not made')
   assert.equal(decision.rulePath, null, 'no rule was matched')
   assert.ok(elapsed < 1000, `the capped decision took ${elapsed.toFixed(1)}ms`)
+})
+
+// #1395 Security ⑥: the budget must be calibrated to the iterative matcher, not
+// the recursive one it replaced (~1.5×10⁸ slots/s here, so 1×10⁸ slots keeps
+// the worst admitted decision under a second). Pinning the constant keeps that
+// guarantee in CI without a wall-clock sample that is load-flaky.
+test('the decision budget is calibrated to the iterative matcher', () => {
+  assert.ok(
+    MAX_DECISION_SLOTS <= 100_000_000,
+    `MAX_DECISION_SLOTS is ${String(MAX_DECISION_SLOTS)}; the worst admitted decision must stay under a second`,
+  )
 })
 
 test('an over-budget decision audits `review.routing_budget` and still queues the review', async () => {
