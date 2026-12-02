@@ -15,7 +15,9 @@ import {
 } from '../src/db/reviewRouting.js'
 import { MAX_DECISION_SLOTS, MAX_RULES } from '../src/lib/codeowners.js'
 import { REVIEW_LOAD_LIMIT, buildReviewPacket, changedPathsFromListing, queueRoutedReview } from '../src/jobs/reviewRouting.js'
-import { makeTerminalJob, makeUser } from './helpers.js'
+import { encryptSecret } from '../src/lib/secrets.js'
+import { GithubApp } from '../src/repos/app.js'
+import { json, makeTerminalJob, makeUser, startFakeServer, testConfig } from './helpers.js'
 
 const AUTH = { '.github/CODEOWNERS': '/src/auth/ @Auth-Owner\n/src/jobs/ @jobs-owner\n' }
 
@@ -330,6 +332,113 @@ test('an empty listing is only complete when the client says so', () => {
   assert.deepEqual(capped.paths, [])
   assert.equal(capped.complete, false, 'an empty capped listing must not read as complete')
   assert.deepEqual(changedPathsFromListing({ files: [], complete: true }), { paths: [], complete: true })
+})
+
+// #1498 coverage: the mapping has one production call site, inside
+// `githubReader.changedPaths`, and the unit cases above cannot reach it. These
+// cases drive that reader against a fake API in both polarities, so the line
+// that decides whether the mapping is used at all is bound rather than waived:
+// a capped listing must still reach the refusal, and a whole listing must still
+// produce a decision.
+test('the GitHub-backed reader carries the cap flag through the production call site', async () => {
+  const codeowners = Buffer.from('/src/jobs/ @jobs-owner\n', 'utf8').toString('base64')
+  const api = await startFakeServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://fake')
+    const cappedFiles = /^\/repos\/octo\/capped\/pulls\/3\/files$/.exec(url.pathname)
+    if (cappedFiles !== null) {
+      // Every page full and the walk stops at the cap, so the listing is a prefix.
+      const page = Number(url.searchParams.get('page') ?? '1')
+      return json(
+        response,
+        200,
+        Array.from({ length: 100 }, (_, index) => ({ filename: `page-${page}/file-${index}.ts`, status: 'modified', additions: 1, deletions: 0 })),
+      )
+    }
+    if (/^\/repos\/octo\/whole\/pulls\/5\/files$/.test(url.pathname)) {
+      const page = Number(url.searchParams.get('page') ?? '1')
+      if (page === 1) {
+        return json(response, 200, [
+          { filename: 'src/jobs/a.ts', status: 'modified', additions: 1, deletions: 0 },
+          { filename: 'src/jobs/b.ts', status: 'modified', additions: 1, deletions: 0 },
+        ])
+      }
+      return json(response, 200, [])
+    }
+    if (url.pathname.startsWith('/repos/octo/whole/contents/')) {
+      return json(response, 200, { content: codeowners, encoding: 'base64' })
+    }
+    return json(response, 404, { message: 'Not Found' })
+  })
+  const config = testConfig()
+  config.github.apiBase = api.url
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const repo = (name: string): ReturnType<Store['createRepo']> =>
+      store.createRepo({
+        id: `repo_${name}_reader`,
+        userId: user.id,
+        owner: 'octo',
+        name,
+        defaultBranch: 'main',
+        tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey),
+        permission: 'admin',
+        repoRole: 'maintainer',
+        goal: '',
+        autoIterate: false,
+        intervalMinutes: 1440,
+        canReview: true,
+        reviewerEnabled: true,
+      })
+    const queue = async (name: string, number: number): Promise<{ enqueued: number; prUrl: string }> => {
+      const row = repo(name)
+      const job = makeTerminalJob(store, {
+        id: `job_${name}_iterate`,
+        repoId: row.id,
+        userId: user.id,
+        trigger: 'manual',
+        goal: 'iterate',
+        callbackHash: 'h',
+        platformTokenHash: '',
+        kind: 'iterate',
+      })
+      // A pull request link must live on the API base's web origin, so the fake
+      // host stands in for github.com here.
+      const prUrl = `${api.url}/octo/${name}/pull/${String(number)}`
+      store.updateJob(job.id, { pr_url: prUrl })
+      let enqueued = 0
+      await queueRoutedReview({
+        store,
+        config,
+        githubApp: new GithubApp(config),
+        jobId: job.id,
+        enqueue: async () => {
+          enqueued += 1
+          return { ok: true }
+        },
+      })
+      return { enqueued, prUrl }
+    }
+
+    const capped = await queue('capped', 3)
+    assert.equal(capped.enqueued, 1, 'the capped listing still queues its review')
+    assert.equal(getReviewRouting(store, 'repo_capped_reader', capped.prUrl), undefined, 'no decision is recorded from a capped listing')
+    const refusal = store
+      .all<{ detail: string }>("SELECT detail FROM audit_log WHERE action = 'review.routing_unavailable'")
+      .at(-1)
+    assert.ok(refusal !== undefined, 'the capped listing reaches the refusal through the production call site')
+    assert.match(refusal.detail, /incomplete/)
+
+    const whole = await queue('whole', 5)
+    assert.equal(whole.enqueued, 1, 'a whole listing queues its review')
+    const decision = getReviewRouting(store, 'repo_whole_reader', whole.prUrl)
+    assert.ok(decision !== undefined, 'a whole listing still produces a decision')
+    assert.equal(decision.reviewer, 'jobs-owner', 'the decision sees every path the client returned')
+    assert.equal(decision.fallback_reason, null)
+  } finally {
+    store.close()
+    await api.close()
+  }
 })
 
 // #1395 Security ② (follow-up): the caps bound the parse, not the decision.
