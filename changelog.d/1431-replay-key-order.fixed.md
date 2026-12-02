@@ -1,1 +1,0 @@
-The `replay.json` export now serializes its envelope in the order it declares — `schema`, `job`, `unknown`, `events` — instead of listing `events` before `unknown`, and `docs/architecture.md` states that a path inside an event names its id in brackets (`events[<id>].meta`).

@@ -5,6 +5,35 @@ All notable changes to Fledge are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] — 2026-12-03
+
+### Added
+
+- Fledge can now drain its job queue from a second process: `node dist/worker.js` claims through the same queue seam the server uses, renews its lease once a minute, and exits `0` when it held nothing, `2` when it force-released a running job back to `queued`, and `1` when it could not start. `node scripts/worker-state.mjs [--db <path>]` prints the live leases — owner, job, deadline, and whether the deadline has passed — from a read-only connection, so an operator can see what the queue is doing while the service runs.
+- Every job now opens a `job.run` trace span with one `job.stage` child per stage (`dispatch`, `finalize`), carrying the job and repository ids, the stage outcome, and the token and cost totals the quota ledger already records for that job. Trace volume is now a setting: `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` decide at span start whether a trace is kept, and the default keeps every span whenever an endpoint is configured, as before.
+- A job's bridge can now report the tool calls it ran by adding `toolEvents` to the callback it already sends. Each call becomes one `execute_tool <name>` span in the job's trace, a child of the stage that ran it, with exactly the five attributes ADR 0034 fixes for a tool call (operation, tool name, call id, job id, stage); the reported `outcome` is the span's status (`OK` or `ERROR`), and the call's arguments and result are never recorded. A callback that carries tool calls when the job has no stage on record is refused with `409 no_active_stage` and the refusal is written to the job's event log. A retried delivery of the same call id adds no second span and answers `{ ok: true, duplicate: true }`.
+- A job page now links the job to its own trace when the deployment sets a trace UI prefix (`OTEL_TRACE_UI_BASE_URL`): the trace id is recorded when the job is dispatched, including a dispatch that fails, and is null when tracing is off, so an instance without a backend renders no link. The link is labelled as the trace backend and keeps the log-search token beside it as a separate control.
+- The `/settings` page now has an Appearance card that edits the stored theme and table density in one form: saving writes both the account row and this browser's two cookies, an unknown value is refused with the error banner and writes neither half, and a request without the form's CSRF field is refused before anything is written. The card shows the stored choice (a fresh account shows the compiled defaults), while the two existing header toggles keep their cookie-only behaviour.
+
+### Changed
+
+- A signed-in person's light/dark/system theme and table density now follow them to their other devices: the two header routes store the choice on the user row as well as in the cookie, and the page reads the stored value first, then the cookie, then the operating system's preference. A visitor who is not signed in keeps exactly the cookie-only behaviour, and an existing account starts with no stored choice, so nothing changes until the person picks again.
+- The FlyBot bridge dispatch now carries the `traceparent` of its `bridge.dispatch` span, and the bridge answers with a child of it — same trace, new span — while logging the trace id on `job-forwarded` and, when the dispatch carried one, on `job-failed`, so a bridge-side failure can be joined to the dispatch that caused it. A bridge that ignores the header, or answers none, still works: the dispatch stays a success.
+- The nightly `daily-release` run now records what it decided — `pushed`, `declined-no-fragments`, `blocked-missing-ci-ok` or `failed` — in a `release-decision` artifact, and concludes `success` only for the first two, so a night whose rule was met while `ci-ok` never settled is red and names its cause. The slot check's failing verdicts also print the recovery that can actually clear them: a re-run cannot fill a closed window.
+- The release-slot watchdog no longer opens a "shipped no release" card for a night whose `daily-release` run has not concluded yet (#1439). A tick that sees a run still `queued` or `in_progress` now reports `defer` with that run's id and state and opens nothing, and the decline check waits with it, so a still-running run can no longer be described as having concluded with no conclusion.
+
+### Fixed
+
+- A job callback that names a tool with anything outside `[A-Za-z0-9_.:-]{1,128}` after the name is trimmed — interior whitespace, `=`, `/` or any other disallowed punctuation, as in a path or an `Authorization` header — is now refused with `400 bad_tool_event` and records nothing, instead of being exported verbatim as the `execute_tool <name>` span name and `gen_ai.tool.name` in the operator's trace backend. The bound is a shape check, not a secrecy check: a bare token that happens to fit the alphabet still passes, so a bridge must not send one.
+- The repository policy card no longer offers a save button to a developer: the control is disabled and the page says only a maintainer can save. A path value longer than the 2000-character ceiling is now refused with an error naming the field and the limit, instead of being saved with its tail silently cut off.
+- The `replay.json` export now serializes its envelope in the order it declares — `schema`, `job`, `unknown`, `events` — instead of listing `events` before `unknown`, and `docs/architecture.md` states that a path inside an event names its id in brackets (`events[<id>].meta`).
+
+### Security
+
+- The audit log now pins the end of its hash chain, not only its start. A copy of the database whose newest audit rows were deleted used to verify clean, because every remaining link was still correct; the store now records the last row's `<id>:<hash>` in the `audit_chain_head` setting, refuses to append an audit row when the stored tail is not that head, and `npm run audit:verify` fails such a copy, a copy missing either anchor setting, and an anchored copy with no hashed row left. An existing database is anchored once on its first start with this build and never re-anchored, so a restart cannot bless a tail that has already been edited. `Store.audit` can now throw on a database whose audit tail has been removed; that is the intended signal, and recovering means restoring the last good copy rather than deleting the two settings.
+- The release image refreshes Alpine's OpenSSL libraries (libcrypto3, libssl3) from the 3.24 repository at build time, so a deployed image no longer ships the 3.5.9-r0 build the image scan reports under CVE-2026-124709.
+
+
 ## [0.6.0] — 2026-12-01
 
 ### Added

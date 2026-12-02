@@ -1,1 +1,0 @@
-The repository policy card no longer offers a save button to a developer: the control is disabled and the page says only a maintainer can save. A path value longer than the 2000-character ceiling is now refused with an error naming the field and the limit, instead of being saved with its tail silently cut off.
