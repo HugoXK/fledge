@@ -116,10 +116,21 @@ export function buildReviewPacket(input: ReviewPacketInput): ReviewPacket {
   return { requiredOwners: owners, rulePath, ruleLine, reviewer: maintainer, fallbackReason: 'owner-overloaded', loadAtDecision: skippedLoad }
 }
 
+/**
+ * The changed file names a reader saw, and whether that list is the whole
+ * change. `complete` is false when the GitHub client stopped at its page cap
+ * (`listPullRequestFiles`), so the names are a prefix: a decision taken from a
+ * prefix would silently miss the owner of every file past the cap.
+ */
+export interface ChangedPaths {
+  paths: string[]
+  complete: boolean
+}
+
 /** What the decision needs from GitHub; injectable so the wiring is testable. */
 export interface RoutingReader {
   codeowners(repo: RepoRow, ref: string): Promise<Readonly<Record<string, string>>>
-  changedPaths(repo: RepoRow, prUrl: string): Promise<string[]>
+  changedPaths(repo: RepoRow, prUrl: string): Promise<ChangedPaths>
 }
 
 export interface QueueRoutedReviewInput {
@@ -162,7 +173,7 @@ function githubReader(input: QueueRoutedReviewInput): RoutingReader {
       if (!parsed.ok) throw new Error(parsed.reason)
       const github = await clientFor(repo)
       const listed = await github.listPullRequestFiles(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
-      return listed.files.map((file) => file.filename)
+      return { paths: listed.files.map((file) => file.filename), complete: listed.complete }
     },
   }
 }
@@ -185,10 +196,17 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
   let changedPathCount = 0
   try {
     const reader = input.reader ?? githubReader(input)
-    const [files, changedPaths] = await Promise.all([reader.codeowners(repo, job.base_branch ?? repo.default_branch), reader.changedPaths(repo, job.pr_url)])
-    changedPathCount = changedPaths.length
+    const [files, changed] = await Promise.all([reader.codeowners(repo, job.base_branch ?? repo.default_branch), reader.changedPaths(repo, job.pr_url)])
+    if (!changed.complete) {
+      // A capped listing is a prefix of the change, so a decision from it would
+      // leave every file past the cap unmatched and silently record the packet
+      // as complete. `pullRequestDiffTotals` already refuses the same input;
+      // this read is unavailable for the same reason.
+      throw new Error('changed file list incomplete: the pull request reports more files than the page walk returns')
+    }
+    changedPathCount = changed.paths.length
     packet = buildReviewPacket({
-      changedPaths,
+      changedPaths: changed.paths,
       files,
       maintainer: repo.upstream_owner || repo.owner,
       load: reviewRoutingLoad(input.store),

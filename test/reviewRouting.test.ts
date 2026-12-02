@@ -191,7 +191,7 @@ function routingFixture(): {
   jobId: string
   repoId: string
   prUrl: string
-  reader: { codeowners: () => Promise<Record<string, string>>; changedPaths: () => Promise<string[]> }
+  reader: { codeowners: () => Promise<Record<string, string>>; changedPaths: () => Promise<{ paths: string[]; complete: boolean }> }
 } {
   const store = new Store(':memory:')
   const user = makeUser(store)
@@ -204,7 +204,7 @@ function routingFixture(): {
     jobId: job.id,
     repoId: repo.id,
     prUrl,
-    reader: { codeowners: async () => AUTH, changedPaths: async () => ['src/auth/session.ts'] },
+    reader: { codeowners: async () => AUTH, changedPaths: async () => ({ paths: ['src/auth/session.ts'], complete: true }) },
   }
 }
 
@@ -260,7 +260,7 @@ test('a failed read queues the review without inventing an owner', async () => {
         codeowners: async () => {
           throw new Error('github down')
         },
-        changedPaths: async () => [],
+        changedPaths: async () => ({ paths: [], complete: true }),
       },
       enqueue: async () => {
         enqueued = true
@@ -269,6 +269,38 @@ test('a failed read queues the review without inventing an owner', async () => {
     })
     assert.equal(enqueued, true, 'the review is not blocked by a routing read')
     assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no decision is fabricated')
+  } finally {
+    fixture.store.close()
+  }
+})
+
+// #1473 follow-up (R1): `listPullRequestFiles` caps its page walk, so a list
+// that did not reach the pull request's reported file count is a prefix. The
+// decision must not be recorded from a prefix — the owner of every file past
+// the cap would be missing from it — and the refusal needs its own audit so an
+// operator can tell it from a routing read that never ran.
+test('an incomplete changed-file list queues without recording a partial decision', async () => {
+  const fixture = routingFixture()
+  try {
+    let enqueued = 0
+    await queueRoutedReview({
+      store: fixture.store,
+      jobId: fixture.jobId,
+      reader: {
+        codeowners: async () => AUTH,
+        changedPaths: async () => ({ paths: ['src/auth/session.ts'], complete: false }),
+      },
+      enqueue: async () => {
+        enqueued += 1
+        return { ok: true }
+      },
+    })
+    assert.equal(enqueued, 1, 'the review is still queued')
+    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no decision is recorded from a prefix of the change')
+    const actions = fixture.store.all<{ action: string; detail: string }>("SELECT action, detail FROM audit_log WHERE action LIKE 'review.%'")
+    const refusal = actions.find((row) => row.action === 'review.routing_unavailable')
+    assert.ok(refusal !== undefined, 'the incomplete listing is audited as an unavailable read')
+    assert.match(refusal.detail, /incomplete/, 'the audit names the prefix, not a generic read failure')
   } finally {
     fixture.store.close()
   }
@@ -320,7 +352,7 @@ test('an over-budget decision audits `review.routing_budget` and still queues th
     await queueRoutedReview({
       store: fixture.store,
       jobId: fixture.jobId,
-      reader: { codeowners: async () => files, changedPaths: async () => changedPaths },
+      reader: { codeowners: async () => files, changedPaths: async () => ({ paths: changedPaths, complete: true }) },
       enqueue: async () => {
         enqueued += 1
         return { ok: true }
