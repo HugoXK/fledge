@@ -36,6 +36,10 @@ const head = argument('--head', '')
 const floor = Number(argument('--floor', '80'))
 
 if (!Number.isInteger(floor) || floor < 0 || floor > 100) fail(`--floor must be a whole percentage, got ${argument('--floor', '80')}`)
+// #1411 review: `--diff` and `--base/--head` name two different inputs. Reading
+// the first and the tree of the second is how a saved diff got judged against a
+// checkout that was not its head.
+if (diffPath !== '' && base !== '' && head !== '') fail('give --diff or --base/--head, not both')
 
 // #1335: a `workflow_dispatch` run has no pull-request base and no pull-request
 // body, so the floor step is skipped while the job still published a green
@@ -99,25 +103,35 @@ if (diffPath !== '') {
 }
 
 // #1411: read the file at the head so a wrapped declaration head is judged with
-// the lines that belong to it. A path the run cannot read (deleted, renamed)
-// falls back to the line-local rule inside `evaluateChangedLines`.
+// the lines that belong to it. The text must come from the tree the diff was cut
+// against: the head commit when the diff came from git, and a working tree that
+// is *proven* to be that tree when the caller handed us a diff file — every added
+// line's text has to equal the line at its number, or the numbers name a tree
+// this checkout does not have and the line-local rule is the contract. A path the
+// run cannot read falls back the same way.
 const sources = {}
-const fromGit = base !== '' && head !== ''
-for (const path of Object.keys(addedLinesFromDiff(diff))) {
-  // The line numbers are the diff's, so the file text must come from the same
-  // tree: the head commit when the diff was cut from git, the working tree when
-  // the caller handed us a diff file.
+const fromGit = diffPath === '' && base !== '' && head !== ''
+for (const [path, entries] of Object.entries(addedLinesFromDiff(diff))) {
   if (fromGit) {
     const shown = spawnSync('git', ['show', `${head}:${path}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     if (shown.status === 0) sources[path] = shown.stdout
-  } else {
-    try {
-      sources[path] = readFileSync(path, 'utf8')
-    } catch {
-      // The diff can name a file this checkout no longer has; the line text is
-      // still the contract then.
-    }
+    continue
   }
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    // The diff can name a file this checkout no longer has; the line text is
+    // still the contract then.
+    continue
+  }
+  const lines = text.split('\n')
+  const mismatch = entries.find((entry) => lines[entry.line - 1] !== entry.text)
+  if (mismatch !== undefined) {
+    console.error(`coverage-diff: ${path} — the working tree does not match the diff at line ${mismatch.line}; judging that file by line text`)
+    continue
+  }
+  sources[path] = text
 }
 
 const verdict = evaluateChangedLines({ diff, report, floor, sources })

@@ -73,10 +73,10 @@ function splitTopLevel(text, separator) {
   return parts
 }
 
-function isTypeAtom(text) {
+function isTypeAtom(text, options = STRICT_TYPE) {
   let t = text.trim()
   if (t === '') return false
-  if (/^readonly\s+/.test(t)) return isTypeAtom(t.replace(/^readonly\s+/, ''))
+  if (/^readonly\s+/.test(t)) return isTypeAtom(t.replace(/^readonly\s+/, ''), options)
   while (t.endsWith('[]')) t = t.slice(0, -2).trim()
   if (TYPE_KEYWORD.test(t)) return true
   const fn = /^\(([^()]*)\)\s*=>\s*(.+)$/.exec(t)
@@ -85,9 +85,9 @@ function isTypeAtom(text) {
     // function value with a bare parameter (`() => save()`) fails on its return.
     const params = fn[1].trim()
     if (params !== '' && !/^[A-Za-z_$][A-Za-z0-9_$]*\??\s*:/.test(params)) return false
-    return isTypeExpression(fn[2])
+    return isTypeExpression(fn[2], options)
   }
-  if (/^\(.+\)$/.test(t)) return isTypeExpression(t.slice(1, -1))
+  if (/^\(.+\)$/.test(t)) return isTypeExpression(t.slice(1, -1), options)
   const name = /^([A-Z][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*)(.*)$/.exec(t)
   if (name === null) return false
   let rest = name[2].trim()
@@ -103,17 +103,25 @@ function isTypeAtom(text) {
     }
     if (close === -1) return false
     const args = splitTopLevel(rest.slice(1, close), ',')
-    if (args.some((arg) => !isTypeExpression(arg))) return false
+    if (args.some((arg) => !isTypeExpression(arg, options))) return false
     rest = rest.slice(close + 1).trim()
   }
   return rest === ''
 }
 
-// #1411 S3: an inline object literal is a type when every member it holds is a
-// declaration member, so `{ retries: number; leaseMs: number }` and
-// `Array<{ day: string }>` read as annotations. A body that carries a value, a
-// call or an operator stays a value expression.
-function isObjectLiteralType(text) {
+// #1411 S3: an inline object literal is a type annotation on a *call signature*
+// only — `cleanup(): { retries: number }`, `Array<{ day: string }>`. It is not a
+// type expression for the `name: Type` rule: `arguments: {}` and
+// `schema: { type: 'string' }` are values, and the base classifier measured them.
+// `options.annotation` is what tells the two callers apart: the annotation
+// grammar of a call signature also accepts an intersection (`A & B`), because a
+// return type is a declaration whatever operator it holds. The `name: value`
+// rule does not: ADR 0029 decision item 1 keeps any other operator measured, so
+// `mask: READ & WRITE,` and `healthz: DeploymentHealth & { … }` stay measured.
+const STRICT_TYPE = { annotation: false }
+const ANNOTATED_TYPE = { annotation: true }
+
+function isObjectLiteralType(text, options) {
   const t = text.trim()
   if (!t.startsWith('{') || !t.endsWith('}')) return false
   const body = t.slice(1, -1).trim()
@@ -123,23 +131,25 @@ function isObjectLiteralType(text) {
   // the same shape on a value line stays measured, which is the residual ADR 0029
   // records for `key: 'instance',`.
   const literalMember = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*(?:'[^']*'|"[^"]*"|\d+(?:\.\d+)?|true|false)\s*[,;]?$/
-  return members.every((member) => member.trim() === '' || isDeclarationMember(member.trim()) || literalMember.test(member.trim()))
+  return members.every((member) => member.trim() === '' || isDeclarationMember(member.trim(), options) || literalMember.test(member.trim()))
 }
 
-function isTypeExpression(text) {
+function isTypeExpression(text, options = STRICT_TYPE) {
   const t = text.trim()
   if (t === '') return false
-  if (isObjectLiteralType(t)) return true
+  if (options.annotation && isObjectLiteralType(t, options)) return true
   const parts = splitTopLevel(t, '|')
-  if (parts.length > 1) return parts.every((part) => isTypeExpression(part) || isTypeAtom(part) || LITERAL_TYPE.test(part.trim()))
-  const intersections = splitTopLevel(t, '&')
-  if (intersections.length > 1) return intersections.every((part) => isTypeExpression(part))
-  return isTypeAtom(t)
+  if (parts.length > 1) return parts.every((part) => isTypeExpression(part, options) || LITERAL_TYPE.test(part.trim()))
+  if (options.annotation) {
+    const intersections = splitTopLevel(t, '&')
+    if (intersections.length > 1) return intersections.every((part) => isTypeExpression(part, options))
+  }
+  return isTypeAtom(t, options)
 }
 
-function isDeclarationMember(trimmed) {
+function isDeclarationMember(trimmed, options = STRICT_TYPE) {
   const match = MEMBER_NAME.exec(trimmed)
-  return match !== null && isTypeExpression(match[2])
+  return match !== null && isTypeExpression(match[2], options)
 }
 
 // #1420: a call signature declares a method, and the `name: Type` rule above
@@ -178,7 +188,7 @@ function isCallSignature(trimmed) {
   if (rest.endsWith(',') || rest.endsWith(';')) rest = rest.slice(0, -1).trim()
   if (rest === '' || rest.endsWith('{') || rest.endsWith('=')) return false
   const annotation = /^:\s*(.+)$/.exec(rest)
-  return annotation !== null && isTypeExpression(annotation[1])
+  return annotation !== null && isTypeExpression(annotation[1], ANNOTATED_TYPE)
 }
 
 // `namespace A { const x = 1 }` runs statements on the same line; the header
@@ -273,6 +283,47 @@ function scrubForStructure(line, state) {
 // The measured line numbers of one file's text, 1-based. `isMeasuredLine` keeps
 // its one-line contract for callers that only have a line; this walker is the
 // contract the changed-lines gate reads when it can read the file.
+//
+// #1411 review: a declaration span ends at its closing token, not at the end of
+// the line. `): Row { return store.next() },` closes a parameter list and then
+// runs a body, and `} from './x.js'; boot()` closes an import and then runs a
+// statement. Those tails execute, so the line is not exempt merely because the
+// span closes there — the tail has to be an annotation, a terminator or a brace
+// that opens a body.
+function parenCloseIndex(code, depth) {
+  let level = depth
+  for (let index = 0; index < code.length; index += 1) {
+    if (code[index] === '(') level += 1
+    else if (code[index] === ')' && (level -= 1) === 0) return index
+  }
+  return -1
+}
+
+// The scrubber keeps a string as its two quote characters, so an import's module
+// specifier reads as `''` and everything after it is the line's tail.
+function importCloseTail(code) {
+  const match = /}\s*from\s*(['"])\1(.*)$/.exec(code)
+  return match === null ? null : match[2]
+}
+
+// A span-closing tail is part of the declaration while it is an annotation, a
+// terminator, or a brace that opens a body: `: void`, `: void {`, `;`, `{}`.
+// `: void { save() }` and `; boot()` carry code and are not.
+function spanTailIsDeclaration(text) {
+  const rest = String(text ?? '').trim()
+  if (rest === '') return true
+  if (/^[,;{}]+$/.test(rest)) return true
+  const annotation = /^:\s*(.+)$/.exec(rest)
+  if (annotation === null) return false
+  let candidate = annotation[1].trim()
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (isTypeExpression(candidate, ANNOTATED_TYPE)) return true
+    if (!/[{,;}]$/.test(candidate)) return false
+    candidate = candidate.slice(0, -1).trim()
+  }
+  return false
+}
+
 export function measuredLines(text) {
   const raw = String(text ?? '').split('\n')
   const measured = new Set()
@@ -290,12 +341,23 @@ export function measuredLines(text) {
     const trimmedCode = code.trim()
     let exempt = false
     if (paramsDepth > 0) {
-      exempt = true
-      paramsDepth += parenBalance(code)
-      if (paramsDepth <= 0) paramsDepth = 0
+      const close = parenCloseIndex(code, paramsDepth)
+      if (close === -1) {
+        exempt = true
+        paramsDepth += parenBalance(code)
+        if (paramsDepth < 0) paramsDepth = 0
+      } else {
+        paramsDepth = 0
+        exempt = spanTailIsDeclaration(code.slice(close + 1))
+      }
     } else if (importSpan) {
-      exempt = true
-      if (/}?\s*from\s*['"]/.test(trimmedCode)) importSpan = false
+      const tail = importCloseTail(code)
+      if (tail === null) {
+        exempt = true
+      } else {
+        importSpan = false
+        exempt = spanTailIsDeclaration(tail)
+      }
     } else if (interfaceHead) {
       exempt = true
       if (trimmedCode.includes('{')) interfaceHead = false

@@ -97,11 +97,21 @@ function cliEnv(env: Record<string, string> = {}): NodeJS.ProcessEnv {
   return { ...process.env, GITHUB_EVENT_NAME: 'pull_request', ...env }
 }
 
-function runGate(diffFile: string, reportFile: string, extra: string[] = [], env: Record<string, string> = {}) {
+// The CLI is spawned by absolute path so a test can run it from a fixture
+// directory and see what it reads from the working tree.
+const GATE_CLI = fileURLToPath(new URL('../scripts/coverage-diff.mjs', import.meta.url))
+
+function runGate(
+  diffFile: string,
+  reportFile: string,
+  extra: string[] = [],
+  env: Record<string, string> = {},
+  cwd?: string,
+) {
   const result = spawnSync(
     process.execPath,
-    ['scripts/coverage-diff.mjs', '--diff', diffFile, '--report', reportFile, ...extra],
-    { encoding: 'utf8', env: cliEnv(env) },
+    [GATE_CLI, '--diff', diffFile, '--report', reportFile, ...extra],
+    { encoding: 'utf8', env: cliEnv(env), cwd },
   )
   return { code: result.status, stdout: result.stdout, stderr: result.stderr }
 }
@@ -770,19 +780,18 @@ test('#1411: a declaration head carries its continuation lines, in one file with
   assert.equal(measuredOn('function caller(store: QueueStore): JobRow | undefined {'), true, 'a function head with a body runs')
 })
 
-test('#1411: the live store is declarations only, and dispatch measures only its value lines', () => {
-  const store = readFileSync(fileURLToPath(new URL('../src/store.ts', import.meta.url)), 'utf8')
-  assert.deepEqual(measuredLines(store), [], 'every line of src/store.ts is a declaration no test can execute')
-  const dispatch = readFileSync(fileURLToPath(new URL('../src/jobs/dispatch.ts', import.meta.url)), 'utf8')
-  const dispatchLines = dispatch.split('\n')
-  const measured = measuredLines(dispatch).map((number: number) => (dispatchLines[number - 1] ?? '').trim())
-  assert.deepEqual(measured, [
-    'export const JOB_LEASE_MS = 5 * 60_000',
-    'const seam = {',
-    'if (store.countRunningJobs() >= options.maxActive) return undefined',
-    'return store.claimQueuedJob(options.worker, options.leaseMs)',
-    'export const { claimNextQueued } = seam',
-  ], 'only the import-time value lines and the seam body measure')
+test('#1411: the walker never measures a line the one-line rule refuses, on live files', () => {
+  // The file-aware rule may only drop lines the line-local rule measured; it may
+  // never add one. This holds for any content, so a legitimate edit to these
+  // files does not turn a coverage-gate test red — the pinned numbers for
+  // `911985bf` are evidence in the pull request, not a fixture that moves with
+  // the source.
+  for (const path of ['../src/store.ts', '../src/jobs/dispatch.ts']) {
+    const text = readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+    const lines = text.split('\n')
+    const widened = measuredLines(text).filter((number: number) => !isMeasuredLine(lines[number - 1] ?? ''))
+    assert.deepEqual(widened, [], `${path}: the walker measured a line the one-line rule refuses`)
+  }
 })
 
 test('#1411: the gate classifies a changed line with its file, not by its text alone', () => {
@@ -808,4 +817,206 @@ test('#1411: the gate classifies a changed line with its file, not by its text a
   const withSource = evaluateChangedLines({ diff, report, floor: 80, sources: { 'src/lib/seam.ts': source } })
   assert.equal(withSource.measured, 0)
   assert.equal(withSource.code, 'NO_SOURCE_LINES')
+})
+
+// #1411 review: a declaration span ends where its parameter list or import
+// closes, not at the end of the line. `): Row { return store.next() },` closes a
+// parameter list and then runs a body, and `} from './x.js'; boot()` closes an
+// import and then runs a statement. The line-local rule measured both; exempting
+// the whole line made the gate print `skip` on a diff whose only added line is a
+// call, which is the defect this fixture pins.
+const SPAN_TAIL_FIXTURE = `import type {
+  FirstRow,
+} from './rows.js'; boot()
+const svc = {
+  record(input: { id: string }): void { save() }
+  reset(
+    input: { id: string },
+  ): void { save() }
+  pure(
+    input: { id: string },
+  ): void
+}
+`
+
+test('#1411: a span-closing line that carries code after the close is measured', () => {
+  const lines = SPAN_TAIL_FIXTURE.split('\n')
+  const measured = new Set(measuredLines(SPAN_TAIL_FIXTURE))
+  const measuredAt = (text: string) => {
+    const index = lines.findIndex((line: string) => line.trim() === text)
+    assert.notEqual(index, -1, `fixture lost the line \`${text}\``)
+    return measured.has(index + 1)
+  }
+  // The import closes and `boot()` runs on the same line.
+  assert.equal(measuredAt("} from './rows.js'; boot()"), true, 'code after the import close is measured')
+  // The parameter list closes and the method body runs on the same line.
+  assert.equal(measuredAt('): void { save() }'), true, 'a body after the parameter-list close is measured')
+  // A head that opens and closes on one line with a body is measured too.
+  assert.equal(measuredAt('record(input: { id: string }): void { save() }'), true, 'a body on a one-line head is measured')
+  // The same close with no body stays a declaration.
+  assert.equal(measuredAt('): void'), false, 'a pure signature close stays exempt')
+  // The span continuations are still exempt.
+  assert.equal(measuredAt('input: { id: string },'), false, 'a parameter continuation stays exempt')
+})
+
+test('#1411: a changed closing line that carries a statement is refused, not skipped', () => {
+  const source = SPAN_TAIL_FIXTURE
+  const lines = source.split('\n')
+  const target = lines.findIndex((line: string) => line.trim() === '): void { save() }') + 1
+  const diff = `diff --git a/src/lib/tail.ts b/src/lib/tail.ts
+--- a/src/lib/tail.ts
++++ b/src/lib/tail.ts
+@@ -${target - 1},0 +${target},1 @@
++  ): void { save() }
+`
+  const report = `# start of coverage report
+# file               | line % | branch % | funcs % | uncovered lines
+# src                |        |          |         |
+#  lib               |        |          |         |
+#   tail.ts          |  90.00 |   100.00 |  100.00 | ${target}
+# end of coverage report
+`
+  const result = evaluateChangedLines({ diff, report, floor: 80, sources: { 'src/lib/tail.ts': source } })
+  assert.equal(result.measured, 1, 'the closing line carries a call')
+  assert.equal(result.code, 'BELOW_FLOOR')
+  assert.deepEqual(result.violations, [{ path: 'src/lib/tail.ts', line: target }])
+
+  // A close with no body on the same line stays a declaration, so the gate has
+  // no executable line to refuse.
+  const pure = lines.findIndex((line: string) => line.trim() === '): void') + 1
+  const pureDiff = `diff --git a/src/lib/tail.ts b/src/lib/tail.ts
+--- a/src/lib/tail.ts
++++ b/src/lib/tail.ts
+@@ -${pure - 1},0 +${pure},1 @@
++  ): void
+`
+  const pureReport = report.replace(String(target), String(pure))
+  const pureResult = evaluateChangedLines({ diff: pureDiff, report: pureReport, floor: 80, sources: { 'src/lib/tail.ts': source } })
+  assert.equal(pureResult.measured, 0)
+  assert.equal(pureResult.code, 'NO_SOURCE_LINES')
+})
+
+test('#1411: a value line with an object literal or an intersection stays measured', () => {
+  // The card S3 needs an inline object literal on a *call signature*; the same
+  // shape on a `name: value` line is a value, and the base classifier measured it.
+  assert.equal(isMeasuredLine('      arguments: {},'), true, 'an empty object literal is a value')
+  assert.equal(isMeasuredLine('    routerOptions: { ignoreTrailingSlash: true },'), true, 'an object literal value is not a type')
+  assert.equal(isMeasuredLine("    schema: { type: 'string' },"), true, 'a literal member does not make it a type')
+  assert.equal(isMeasuredLine("    callback: { url: '', secret: '' },"), true, 'an object literal value with strings')
+  assert.equal(isMeasuredLine('    healthz: DeploymentHealth & { status: string },'), true, 'an intersection is not a type expression')
+  assert.equal(isMeasuredLine('    mask: READ & WRITE,'), true, 'a value union of two names is measured')
+  // The call-signature annotation still reads an inline object literal (S3), and
+  // an intersection inside a return type stays a declaration: the pinned
+  // `src/store.ts:296` shape (`Array<ProviderModelRow & { … }>`) is why AC3 reads
+  // `measured=0` on the pin.
+  assert.equal(isMeasuredLine('  cleanup(): { retries: number; leaseMs: number }'), false, 'S3 inline object type')
+  assert.equal(isMeasuredLine('  daily(since: string): Array<{ day: string }>'), false, 'S3 array of object type')
+  assert.equal(
+    isMeasuredLine('  listUserProviderModels(userId: string): Array<ProviderModelRow & { provider_label: string }>'),
+    false,
+    'an intersection inside a call-signature return type is a declaration',
+  )
+  // The gate path agrees: an added `arguments: {}` line is measured, not skipped.
+  const source = `const options = {\n  arguments: {},\n  routerOptions: { ignoreTrailingSlash: true },\n}\n`
+  const diff = `diff --git a/src/lib/options.ts b/src/lib/options.ts
+--- a/src/lib/options.ts
++++ b/src/lib/options.ts
+@@ -1,0 +2,1 @@
++  arguments: {},
+`
+  const report = `# start of coverage report
+# file               | line % | branch % | funcs % | uncovered lines
+# src                |        |          |         |
+#  lib               |        |          |         |
+#   options.ts       |  50.00 |   100.00 |  100.00 | 2
+# end of coverage report
+`
+  const result = evaluateChangedLines({ diff, report, floor: 80, sources: { 'src/lib/options.ts': source } })
+  assert.equal(result.measured, 1, 'the value line is measured with the file too')
+  assert.equal(result.code, 'BELOW_FLOOR')
+})
+
+test('#1411: the CLI rejects --diff together with --base/--head', (t) => {
+  const dir = tempDir(t)
+  const diffFile = join(dir, 'change.diff')
+  const reportFile = join(dir, 'coverage.txt')
+  writeFileSync(diffFile, COVERED_DIFF)
+  writeFileSync(reportFile, REPORT)
+  const result = runGate(diffFile, reportFile, ['--base', 'HEAD', '--head', 'HEAD'])
+  assert.equal(result.code, 2)
+  assert.match(result.stderr, /--diff or --base\/--head, not both/)
+})
+
+// #1411 review: `--diff` reads the source text from the working tree, so the
+// numbers in the diff must be proven to belong to the tree that produced it.
+// Each added line's text is compared with the working-tree line at that number;
+// on a mismatch the file is judged by its line text and the reason is printed.
+test('#1411: the CLI drops a working tree that does not match the diff', (t) => {
+  const dir = tempDir(t)
+  const src = join(dir, 'src', 'lib')
+  mkdirSync(src, { recursive: true })
+  // Line 3 of the working tree is a comment; the diff adds `return 1` there.
+  writeFileSync(join(src, 'seam.ts'), 'const x = 1\n\n// not executable\n')
+  const diffFile = join(dir, 'change.diff')
+  const reportFile = join(dir, 'coverage.txt')
+  writeFileSync(
+    diffFile,
+    `diff --git a/src/lib/seam.ts b/src/lib/seam.ts
+--- a/src/lib/seam.ts
++++ b/src/lib/seam.ts
+@@ -2,0 +3,1 @@
++return 1
+`,
+  )
+  writeFileSync(
+    reportFile,
+    `# start of coverage report
+# file               | line % | branch % | funcs % | uncovered lines
+# src                |        |          |         |
+#  lib               |        |          |         |
+#   seam.ts          |  66.66 |   100.00 |  100.00 | 3
+# end of coverage report
+`,
+  )
+  const result = runGate(diffFile, reportFile, [], {}, dir)
+  assert.equal(result.code, 1, 'a mismatched tree must not turn a real added line into a skip')
+  assert.match(result.stderr, /src\/lib\/seam\.ts:3 — added line is not covered/)
+  assert.match(result.stderr, /does not match the diff/)
+
+  // The same diff against a tree that does match: a declaration continuation is
+  // exempt, and the run prints the skip it always printed for that shape.
+  writeFileSync(
+    join(src, 'seam.ts'),
+    `import type {
+  FirstStore,
+} from './store.js'
+export interface Wrapped extends FirstStore,
+  SecondStore {
+  a: string
+}
+`,
+  )
+  writeFileSync(
+    diffFile,
+    `diff --git a/src/lib/seam.ts b/src/lib/seam.ts
+--- a/src/lib/seam.ts
++++ b/src/lib/seam.ts
+@@ -4,0 +5,1 @@
++  SecondStore {
+`,
+  )
+  writeFileSync(
+    reportFile,
+    `# start of coverage report
+# file               | line % | branch % | funcs % | uncovered lines
+# src                |        |          |         |
+#  lib               |        |          |         |
+#   seam.ts          | 100.00 |   100.00 |  100.00 |
+# end of coverage report
+`,
+  )
+  const matched = runGate(diffFile, reportFile, [], {}, dir)
+  assert.equal(matched.code, 0)
+  assert.match(matched.stdout, /skip — no executable changed lines/)
+  assert.doesNotMatch(matched.stderr, /does not match the diff/)
 })
