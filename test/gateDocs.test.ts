@@ -26,3 +26,29 @@ for (const file of files) {
     assert.ok(text.includes('the tree it claims to serve'), `${file} must keep the tree-match check`)
   })
 }
+
+// #1490: the verdict's run starts late, and the old suite's red is retired only
+// by its own attempt 2 — a green in a new suite retires nothing.
+test('docs/autonomous-dev.md carries the measured verdict-to-review-gate window', () => {
+  const text = readFileSync(new URL('../docs/autonomous-dev.md', import.meta.url), 'utf8').replace(/\s+/g, ' ')
+  for (const fact of [
+    '16:14:09Z',
+    '16:15:03Z',
+    '46924167901',
+    '16:17:23Z',
+    '46925022149',
+    '16:23:12Z',
+    '16:22:49Z',
+    '7 m 46 s',
+    '16:24:17Z',
+    '9 m 14 s',
+    'filter=all',
+    'every suite at the SHA',
+  ]) {
+    assert.ok(text.includes(fact), `docs/autonomous-dev.md must name ${fact}`)
+  }
+  assert.ok(text.includes('no pairing is claimed'), 'the doc must refuse the review-to-run pairing')
+  assert.ok(text.includes('not `3 m 08 s`'), 'the doc must retire the 3 m 08 s figure')
+  assert.ok(text.includes('not a real failure to record'), 'the doc must say a stale red is not a real failure')
+  assert.ok(text.includes('retired only when its own suite runs a later attempt'), 'the doc must say only the same suite retires its red')
+})

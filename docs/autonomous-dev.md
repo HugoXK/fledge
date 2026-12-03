@@ -1209,6 +1209,32 @@ by name was green. The step reads check runs with `filter=all` for that reason:
 `filter=latest` returned only the green one and the plan reported "nothing to do"
 while the merge gate kept refusing.
 
+The verdict's run does not start when the verdict lands. On `#1485` two
+`HugoXK-bot` PASSes sit at the same head,
+`0e1a917cc8f5708ce518f8b6ce53292dbdb4c507` — submitted `16:14:09Z` and
+`16:15:03Z` — and two `Review gate` runs arrived on the `pull_request_review`
+event: `46924167901` at `16:17:23Z`, and `46925022149` at `16:23:12Z`
+(attempt 2). The API records no review-to-run link, so no pairing is claimed:
+their arrival times bound the wait, they do not prove which review started
+which run. Neither run's green retires the older suite's red, and the first
+one's `16:18:11Z` green is a new suite at the SHA. The standing `review-gate`
+red was retired by its own suite's attempt 2 — job `143616815707` in run
+`46921057653` started `16:22:38Z` and went green `16:22:49Z`, so `review-gate`
+alone was green `7 m 46 s` after the verdict — and every required context was
+green only at `16:24:17Z`, when `pr-lint` run `46921057719` attempt 2 went
+green: `9 m 14 s` after the verdict, not `3 m 08 s` — the single read counted
+only the review-triggered green. The earlier reading, that attempt 2 started
+after the review-triggered run repainted the head, had it backwards — attempt 2
+is the repaint of the old suite that the gate actually waits for.
+
+The reading rule for that window: read the head's contexts with `filter=all`
+and count every suite at the SHA; the review-triggered run's green does not
+retire an older suite's red, and that red is retired only when its own suite
+runs a later attempt. A red that predates the verdict is the previous refusal
+standing, not a failing tip, and not a real failure to record. This is a rule
+for the person reading the head, not a new gate: nothing here changes what the
+required checks ask for.
+
 - a PASS re-runs the failed runs whose own job of that context failed, for every
   required context a verdict can invalidate — `review-gate`, owned by the
   `Review gate` workflow, and `pr-lint`, owned by `.github/workflows/pr-lint.yml`
