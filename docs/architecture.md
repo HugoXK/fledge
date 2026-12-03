@@ -218,8 +218,16 @@ team-only rule stores `team-entry-unexpanded`), an address has no GitHub identit
 maintainer with `no-rule-maintainer-fallback`. Load is `count(*)` over routing
 rows whose review job is still queued or running; a reviewer at two open reviews
 is skipped only with `owner-overloaded` and the figure that triggered it. The
-dispatch identity is unchanged in this slice: #1396 makes the recorded owner's
-approval load-bearing in the merge gate and #1397 renders the row. `CODEOWNERS`
+dispatch identity is unchanged: #1396 makes the recorded owner's approval
+load-bearing in the merge gate and #1397 renders the row. `tryMerge` reads the
+newest row for the pull request — never the live file — and refuses with
+`OWNERSHIP_APPROVAL_MISSING` when a required owner has no `APPROVED` review
+(logins compared case-insensitively, `COMMENTED` never counting); a generic
+maintainer approval does not substitute, a recorded fallback token lifts the
+requirement and is quoted in the merge record, and a `team-entry-unexpanded`
+row refuses rather than fall through to that approval. `requiredPass` is
+untouched: ownership adds a requirement, it does not replace the reviewer
+identity. `CODEOWNERS`
 is untrusted input, so matching is a bounded dynamic program rather than a
 compiled `RegExp`, and the parser caps pattern length, star count, rule count and
 file size (#1395 Security ①/②). The caps bound the parse, not the match, so a

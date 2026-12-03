@@ -395,6 +395,19 @@ test('the gate passes a T2 tip that carries a valid PASS at the tip', async () =
   })
 })
 
+test('an owner APPROVED review does not satisfy the required PASS identity', async () => {
+  // #1396: ownership is an additional requirement on the merge path, not a
+  // widening of `requiredPass`. The CODEOWNERS owner's approval is read by
+  // `tryMerge`; it is not a verdict, so this tip still has no conclusion.
+  const state = initialState()
+  state.reviews = [{ body: 'LGTM', state: 'APPROVED', submitted_at: '2026-12-03T00:00:00Z', user: { login: 'alice' }, author_association: 'MEMBER' }]
+  await withFakeGitHub(state, async (env) => {
+    const result = await runScript(gateScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /no conclusion at /)
+  })
+})
+
 test('a COMMENTED review carrying a PASS at the tip is accepted, not only an APPROVED one', async () => {
   // The reviewer identity posts its verdicts as reviews with state COMMENTED, and
   // #220 and #226 both merged on exactly that shape. Nothing pinned the accept

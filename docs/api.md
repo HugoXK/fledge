@@ -562,6 +562,17 @@ bring it back, and the bulk merge neither re-checks it nor counts it as skipped.
 Each `skipped` entry carries its reason, so the operator message tells a job-state
 skip apart from one where checks or branch protection refused the merge.
 
+The ownership requirement is a fourth merge gate (#1396). `tryMerge` reads the
+newest `review_routing` row for the pull request and requires an `APPROVED` review
+from a login the matched rule named (compared case-insensitively); when the row
+recorded a fallback token, that token lifts the requirement and is quoted in
+`job.merge_ownership_fallback`, and a `team-entry-unexpanded` row refuses instead
+of accepting a generic approval. A refusal returns `OWNERSHIP_APPROVAL_MISSING`
+with the owner login and the matched rule (`CODEOWNERS:3`) as its detail, audits
+`job.ownership_approval_missing`, and records a `job.ownership_approval_missing`
+job event at step `merge`. This adds a requirement beside `requiredPass`; it does
+not change the reviewer identity.
+
 ### `GET /api/jobs/:id/context`
 
 Headers: `Authorization: Bearer <callbackSecret>`

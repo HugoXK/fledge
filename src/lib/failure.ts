@@ -176,7 +176,10 @@ const DETAIL_SENTENCES: Partial<Record<FailureCode, [string, string]>> = {
 // helpers that refuse before a row exists are typed to this tuple, and
 // `REFUSAL_SENTENCES` below is a `Record` over the same set. A new return that
 // is not declared fails typecheck, and a declared code with no sentence fails it
-// too.
+// too. #1396 widens the set without widening its guarantee: a merge-path refusal
+// (`OWNERSHIP_APPROVAL_MISSING`) travels in the merge result rather than on a
+// redirect, and it keeps the same two-sentence entry, so the record and the
+// banner speak one vocabulary.
 export const ENQUEUE_REFUSAL_CODES = [
   'PLATFORM_PAUSED',
   'UNKNOWN_WORK_TYPE',
@@ -213,6 +216,11 @@ export const ENQUEUE_REFUSAL_CODES = [
   'SKILL_BUNDLE_REFUSED',
   // #758 slice 2: the platform clock is outside the threshold, so no job starts.
   'CLOCK_SKEW',
+  // #1396: the merge path refuses a pull request whose matched owner has not
+  // approved. It joins this vocabulary because the sentence guarantee is the
+  // point: a refusal a reader can act on is a code with both languages, not a
+  // prose line written at the call site.
+  'OWNERSHIP_APPROVAL_MISSING',
 ] as const
 
 export type EnqueueRefusalCode = (typeof ENQUEUE_REFUSAL_CODES)[number]
@@ -280,6 +288,11 @@ export const REFUSAL_SENTENCES: Record<EnqueueRefusalCode, [string, string]> = {
   // wrong" without the number sends the reader to the wrong machine. The
   // threshold rides on `clockState()` and in docs/deploy.md, not in this sentence.
   CLOCK_SKEW: ['平台时钟与 GitHub 相差 {detail} 秒，超过 120 秒上限，任务没有开始。', 'The platform clock is {detail} seconds from GitHub time, above the 120-second threshold, so the job did not start.'],
+  // #1396: the detail is the refusal's own locator — the required owner login
+  // and the matched rule (`CODEOWNERS:3`), or the bare token when the rule names
+  // only a team. The sentence stays about the merge, because that is the step it
+  // stopped; the card's other requirements are not this sentence's business.
+  OWNERSHIP_APPROVAL_MISSING: ['CODEOWNERS 要求的负责人还没有批准，合并已阻止：{detail}。', 'The owner the matched CODEOWNERS rule requires has not approved, so the merge is blocked: {detail}.'],
 }
 
 const BRANCH_EMPTY: [string, string] = ['目标分支不存在或不可访问。', 'The target branch does not exist, or this account cannot read it.']
