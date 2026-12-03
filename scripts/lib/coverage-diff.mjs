@@ -166,11 +166,13 @@ function isDeclarationMember(trimmed, options = STRICT_TYPE) {
 const CALL_SIGNATURE_HEAD = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^<>]*>)?\??\s*\(/
 
 function isCallSignature(trimmed) {
-  // `new (x: string): Foo` is a construct signature and `get value(): string` an
-  // accessor member: ADR 0029 names both as residuals this rule does not take,
-  // and `new` would otherwise read as a method named "new". A method that is
-  // literally called `get`/`set`/`new` keeps its `(` directly, so it is exempt.
-  if (/^(?:new|get|set)\s/.test(trimmed)) return false
+  // `new (x: string): Foo` and `new<T>(x: T): T` are construct signatures, and
+  // `get value(): string` is an accessor member: ADR 0029 names both as residuals
+  // this rule does not take, and `new` with type parameters or a spaced `(`
+  // would otherwise read as a method named "new". `new` is a construct signature
+  // only when no identifier character follows, so a name that merely starts with
+  // `new` (`newThing(`, `new$foo(`) keeps its `(` directly and stays exempt.
+  if (/^(?:new(?![\w$])|(?:get|set)\s)/.test(trimmed)) return false
   const head = CALL_SIGNATURE_HEAD.exec(trimmed)
   if (head === null) return false
   // The parameter list may nest a function type: `on(cb: (row: Row) => void): void`.
