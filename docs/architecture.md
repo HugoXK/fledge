@@ -247,8 +247,9 @@ merging as before. Turning `reviewer_enabled` or `can_review` off releases a pul
 request that never got a row, because no row is written while routing is off; it
 does not release a decision already recorded — that row stays enforced, and
 because no new decision is written either, the next head move leaves it stale
-(`row records <sha>, head is <sha>`) and it refuses until routing is turned back
-on or the merge is done by hand. A row written when the routing read or the
+(`row records <sha>, head is <sha>`) and it refuses until a push or a new review
+job writes a fresh decision at the new head, or the merge is done by hand. A row
+written when the routing read or the
 enqueue failed carries `routing-unavailable` and refuses with
 `OWNERSHIP_DECISION_UNAVAILABLE`, and a row outside the written contract refuses
 with `OWNERSHIP_ROUTING_UNREADABLE`, naming the column. The pull request author is

@@ -585,8 +585,8 @@ absent row there is not a missing decision and it keeps merging as before; turni
 row, because no row is written while routing is off; it does not release a
 decision already recorded — that row stays enforced, and because no new decision
 is written either, the next head move leaves it stale (`row records <sha>, head is
-<sha>`) and it refuses until routing is turned back on or the merge is done by
-hand.
+<sha>`) and it refuses until a push or a new review job writes a fresh decision at
+the new head, or the merge is done by hand.
 
 The pull request author is never a required approver, because GitHub does not let
 an author approve its own change. The author is excluded from every login the

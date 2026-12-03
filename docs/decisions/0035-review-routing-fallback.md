@@ -144,8 +144,8 @@ The gate reads the row, never the live file, and applies these rules:
   row, because no row is written while routing is off; it does not release a
   decision already recorded — that row stays enforced, and because no new decision
   is written either, the next head move leaves it stale (`row records <sha>, head
-  is <sha>`) and it refuses until routing is turned back on or the merge is done
-  by hand.
+  is <sha>`) and it refuses until a push or a new review job writes a fresh
+  decision at the new head, or the merge is done by hand.
 - **The pull request author is never a required approver.** GitHub does not let
   an author approve their own change, so the author is excluded from every login
   the gate would require: the recorded owners and the recorded substitute alike.
