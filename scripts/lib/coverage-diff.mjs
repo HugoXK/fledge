@@ -73,10 +73,10 @@ function splitTopLevel(text, separator) {
   return parts
 }
 
-function isTypeAtom(text) {
+function isTypeAtom(text, options = STRICT_TYPE) {
   let t = text.trim()
   if (t === '') return false
-  if (/^readonly\s+/.test(t)) return isTypeAtom(t.replace(/^readonly\s+/, ''))
+  if (/^readonly\s+/.test(t)) return isTypeAtom(t.replace(/^readonly\s+/, ''), options)
   while (t.endsWith('[]')) t = t.slice(0, -2).trim()
   if (TYPE_KEYWORD.test(t)) return true
   const fn = /^\(([^()]*)\)\s*=>\s*(.+)$/.exec(t)
@@ -85,9 +85,9 @@ function isTypeAtom(text) {
     // function value with a bare parameter (`() => save()`) fails on its return.
     const params = fn[1].trim()
     if (params !== '' && !/^[A-Za-z_$][A-Za-z0-9_$]*\??\s*:/.test(params)) return false
-    return isTypeExpression(fn[2])
+    return isTypeExpression(fn[2], options)
   }
-  if (/^\(.+\)$/.test(t)) return isTypeExpression(t.slice(1, -1))
+  if (/^\(.+\)$/.test(t)) return isTypeExpression(t.slice(1, -1), options)
   const name = /^([A-Z][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*)(.*)$/.exec(t)
   if (name === null) return false
   let rest = name[2].trim()
@@ -103,23 +103,53 @@ function isTypeAtom(text) {
     }
     if (close === -1) return false
     const args = splitTopLevel(rest.slice(1, close), ',')
-    if (args.some((arg) => !isTypeExpression(arg))) return false
+    if (args.some((arg) => !isTypeExpression(arg, options))) return false
     rest = rest.slice(close + 1).trim()
   }
   return rest === ''
 }
 
-function isTypeExpression(text) {
+// #1411 S3: an inline object literal is a type annotation on a *call signature*
+// only — `cleanup(): { retries: number }`, `Array<{ day: string }>`. It is not a
+// type expression for the `name: Type` rule: `arguments: {}` and
+// `schema: { type: 'string' }` are values, and the base classifier measured them.
+// `options.annotation` is what tells the two callers apart: the annotation
+// grammar of a call signature also accepts an intersection (`A & B`), because a
+// return type is a declaration whatever operator it holds. The `name: value`
+// rule does not: ADR 0029 decision item 1 keeps any other operator measured, so
+// `mask: READ & WRITE,` and `healthz: DeploymentHealth & { … }` stay measured.
+const STRICT_TYPE = { annotation: false }
+const ANNOTATED_TYPE = { annotation: true }
+
+function isObjectLiteralType(text, options) {
   const t = text.trim()
-  if (t === '') return false
-  const parts = splitTopLevel(t, '|')
-  if (parts.length > 1) return parts.every((part) => isTypeAtom(part) || LITERAL_TYPE.test(part.trim()))
-  return isTypeAtom(t)
+  if (!t.startsWith('{') || !t.endsWith('}')) return false
+  const body = t.slice(1, -1).trim()
+  if (body === '') return true
+  const members = splitTopLevel(body, ';').flatMap((part) => splitTopLevel(part, ','))
+  // Inside a type literal a member may be a literal type (`ok: true`, `code: 'x'`);
+  // the same shape on a value line stays measured, which is the residual ADR 0029
+  // records for `key: 'instance',`.
+  const literalMember = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*(?:'[^']*'|"[^"]*"|\d+(?:\.\d+)?|true|false)\s*[,;]?$/
+  return members.every((member) => member.trim() === '' || isDeclarationMember(member.trim(), options) || literalMember.test(member.trim()))
 }
 
-function isDeclarationMember(trimmed) {
+function isTypeExpression(text, options = STRICT_TYPE) {
+  const t = text.trim()
+  if (t === '') return false
+  if (options.annotation && isObjectLiteralType(t, options)) return true
+  const parts = splitTopLevel(t, '|')
+  if (parts.length > 1) return parts.every((part) => isTypeExpression(part, options) || LITERAL_TYPE.test(part.trim()))
+  if (options.annotation) {
+    const intersections = splitTopLevel(t, '&')
+    if (intersections.length > 1) return intersections.every((part) => isTypeExpression(part, options))
+  }
+  return isTypeAtom(t, options)
+}
+
+function isDeclarationMember(trimmed, options = STRICT_TYPE) {
   const match = MEMBER_NAME.exec(trimmed)
-  return match !== null && isTypeExpression(match[2])
+  return match !== null && isTypeExpression(match[2], options)
 }
 
 // #1420: a call signature declares a method, and the `name: Type` rule above
@@ -158,7 +188,7 @@ function isCallSignature(trimmed) {
   if (rest.endsWith(',') || rest.endsWith(';')) rest = rest.slice(0, -1).trim()
   if (rest === '' || rest.endsWith('{') || rest.endsWith('=')) return false
   const annotation = /^:\s*(.+)$/.exec(rest)
-  return annotation !== null && isTypeExpression(annotation[1])
+  return annotation !== null && isTypeExpression(annotation[1], ANNOTATED_TYPE)
 }
 
 // `namespace A { const x = 1 }` runs statements on the same line; the header
@@ -191,6 +221,197 @@ export function isMeasuredLine(line) {
   if (isCallSignature(trimmed)) return false
   if (!/[A-Za-z0-9_$]/.test(trimmed)) return false
   return true
+}
+
+// #1411: a line-shape rule cannot see across lines. The head `import type {`,
+// the wrapped `export interface X extends` and the open parameter list of a
+// method all sit on one line while the lines that finish them carry text a
+// line-local rule measures (`FromDb,`, `SecondStore {`, `attempt?: { … },`,
+// `): JobRow | undefined {`). Those lines are declarations: nothing executes
+// until the statement or the parameter list closes.
+//
+// The walker carries three states:
+//   - an `import` statement, from its head to its `} from '…'` line;
+//   - an `interface` head that wraps before its `{`;
+//   - an open parameter list inside an `interface` or an object initializer,
+//     whose closing line belongs to the head, including a body brace it opens.
+// Braces inside parentheses are type annotations and never open a block. A bare
+// call inside a function body is not a declaration head: the enclosing context
+// is `block`, and its argument lines stay measured.
+const MEMBER_HEAD = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^<>]*>)?\??\s*\(/
+
+// Blank strings and comments so their braces and parentheses cannot move the
+// state. The state spans lines for a block comment or a template literal.
+function scrubForStructure(line, state) {
+  let out = ''
+  let index = 0
+  while (index < line.length) {
+    const character = line[index]
+    if (state.blockComment) {
+      const end = line.indexOf('*/', index)
+      if (end === -1) return out
+      state.blockComment = false
+      index = end + 2
+      continue
+    }
+    if (state.quote !== '') {
+      const end = line.indexOf(state.quote, index)
+      if (end === -1) return out
+      out += state.quote
+      state.quote = ''
+      index = end + 1
+      continue
+    }
+    if (character === '/' && line[index + 1] === '/') break
+    if (character === '/' && line[index + 1] === '*') {
+      state.blockComment = true
+      index += 2
+      continue
+    }
+    if (character === "'" || character === '"' || character === '`') {
+      state.quote = character
+      out += character
+      index += 1
+      continue
+    }
+    out += character
+    index += 1
+  }
+  return out
+}
+
+// The measured line numbers of one file's text, 1-based. `isMeasuredLine` keeps
+// its one-line contract for callers that only have a line; this walker is the
+// contract the changed-lines gate reads when it can read the file.
+//
+// #1411 review: a declaration span ends at its closing token, not at the end of
+// the line. `): Row { return store.next() },` closes a parameter list and then
+// runs a body, and `} from './x.js'; boot()` closes an import and then runs a
+// statement. Those tails execute, so the line is not exempt merely because the
+// span closes there — the tail has to be an annotation, a terminator or a brace
+// that opens a body.
+function parenCloseIndex(code, depth) {
+  let level = depth
+  for (let index = 0; index < code.length; index += 1) {
+    if (code[index] === '(') level += 1
+    else if (code[index] === ')' && (level -= 1) === 0) return index
+  }
+  return -1
+}
+
+// The scrubber keeps a string as its two quote characters, so an import's module
+// specifier reads as `''` and everything after it is the line's tail.
+function importCloseTail(code) {
+  const match = /}\s*from\s*(['"])\1(.*)$/.exec(code)
+  return match === null ? null : match[2]
+}
+
+// A span-closing tail is part of the declaration while it is an annotation, a
+// terminator, or a brace that opens a body: `: void`, `: void {`, `;`, `{}`.
+// `: void { save() }` and `; boot()` carry code and are not.
+function spanTailIsDeclaration(text) {
+  const rest = String(text ?? '').trim()
+  if (rest === '') return true
+  if (/^[,;{}]+$/.test(rest)) return true
+  const annotation = /^:\s*(.+)$/.exec(rest)
+  if (annotation === null) return false
+  let candidate = annotation[1].trim()
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (isTypeExpression(candidate, ANNOTATED_TYPE)) return true
+    if (!/[{,;}]$/.test(candidate)) return false
+    candidate = candidate.slice(0, -1).trim()
+  }
+  return false
+}
+
+export function measuredLines(text) {
+  const raw = String(text ?? '').split('\n')
+  const measured = new Set()
+  const scan = { blockComment: false, quote: '' }
+  let importSpan = false
+  let interfaceHead = false
+  let pendingInterface = false
+  let paramsDepth = 0
+  let parens = 0
+  const contexts = []
+  const top = () => contexts[contexts.length - 1]
+  for (let index = 0; index < raw.length; index += 1) {
+    const line = raw[index]
+    const code = scrubForStructure(line, scan)
+    const trimmedCode = code.trim()
+    let exempt = false
+    if (paramsDepth > 0) {
+      const close = parenCloseIndex(code, paramsDepth)
+      if (close === -1) {
+        exempt = true
+        paramsDepth += parenBalance(code)
+        if (paramsDepth < 0) paramsDepth = 0
+      } else {
+        paramsDepth = 0
+        exempt = spanTailIsDeclaration(code.slice(close + 1))
+      }
+    } else if (importSpan) {
+      const tail = importCloseTail(code)
+      if (tail === null) {
+        exempt = true
+      } else {
+        importSpan = false
+        exempt = spanTailIsDeclaration(tail)
+      }
+    } else if (interfaceHead) {
+      exempt = true
+      if (trimmedCode.includes('{')) interfaceHead = false
+    } else if (/^import\b/.test(trimmedCode) && !/^import\s*[.(]/.test(trimmedCode) && !/\bfrom\s*['"]/.test(trimmedCode) && trimmedCode.includes('{')) {
+      exempt = true
+      importSpan = true
+    } else if (/^(?:export\s+)?interface\b/.test(trimmedCode) && !trimmedCode.includes('{')) {
+      exempt = true
+      interfaceHead = true
+      pendingInterface = true
+    }
+
+    const before = parens
+    const balance = parenBalance(code)
+    const after = before + balance
+    // A member head whose parameter list is open on the line, inside an
+    // interface or an object initializer, is a declaration until that list
+    // closes. In a function body the same shape is a call and stays measured.
+    if (!exempt && before === 0 && after > 0 && (top() === 'interface' || top() === 'object') && MEMBER_HEAD.test(trimmedCode)) {
+      exempt = true
+      paramsDepth = after
+    }
+    if (!exempt && isMeasuredLine(line)) measured.add(index + 1)
+
+    // Walk the braces at paren depth 0: a `{` opens a context, a `}` closes it.
+    let depth = before
+    for (const character of code) {
+      if (character === '(') depth += 1
+      else if (character === ')') depth -= 1
+      else if (depth === 0 && character === '{') {
+        if (pendingInterface || /^(?:export\s+)?(?:interface|type)\b/.test(trimmedCode)) {
+          contexts.push('interface')
+          pendingInterface = false
+        } else if (/=\s*$/.test(trimmedCode.slice(0, trimmedCode.lastIndexOf('{')))) {
+          contexts.push('object')
+        } else {
+          contexts.push('block')
+        }
+      } else if (depth === 0 && character === '}') {
+        contexts.pop()
+      }
+    }
+    parens = after
+  }
+  return [...measured].sort((left, right) => left - right)
+}
+
+function parenBalance(code) {
+  let depth = 0
+  for (const character of code) {
+    if (character === '(') depth += 1
+    else if (character === ')') depth -= 1
+  }
+  return depth
 }
 
 // git C-quotes a path that holds a byte it will not print: `"a/src/lib/\346\227\245.ts"`.
@@ -345,9 +566,16 @@ export function waiverFromBody(body) {
 // Join the two inputs and answer. `measured` counts the added lines that are
 // code, `covered` the ones the report does not list as uncovered, and a
 // violation is a measured line the report does list.
-export function evaluateChangedLines({ diff, report, floor = 80 }) {
+export function evaluateChangedLines({ diff, report, floor = 80, sources = {} }) {
   const added = addedLinesFromDiff(diff)
   const uncoveredByPath = parseCoverageReport(report)
+  // #1411: when the caller can read the file at the head, a changed line is
+  // judged with the declaration state around it; without the file the line-local
+  // rule is still the contract.
+  const measuredByPath = {}
+  for (const path of Object.keys(added)) {
+    if (typeof sources[path] === 'string') measuredByPath[path] = new Set(measuredLines(sources[path]))
+  }
   let measured = 0
   let covered = 0
   const violations = []
@@ -358,8 +586,9 @@ export function evaluateChangedLines({ diff, report, floor = 80 }) {
     const listed = Object.hasOwn(uncoveredByPath, path)
     const uncovered = new Set(uncoveredByPath[path] ?? [])
     if (!listed) missing.push(path)
+    const perFile = measuredByPath[path]
     for (const entry of entries) {
-      if (!isMeasuredLine(entry.text)) continue
+      if (perFile !== undefined ? !perFile.has(entry.line) : !isMeasuredLine(entry.text)) continue
       measured += 1
       if (uncovered.has(entry.line) || !listed) violations.push({ path, line: entry.line })
       else covered += 1

@@ -91,11 +91,26 @@ enclosing block are not read.
   and a `get`/`set` accessor member (`get value(): string`). `#1420`'s card names
   the named call signature, so those are named here and not widened silently.
 - The skip itself is unchanged: `measured === 0` still exits 0 at
-  `scripts/lib/coverage-diff.mjs:370-371`. This record narrows which shapes can
+  `scripts/lib/coverage-diff.mjs:599-600`. This record narrows which shapes can
   reach that skip; it does not remove the skip, and the separate card for a
   block-resolving or stricter rule is the right home for removing it.
-- The rule is checkable by reading the one line it is given, which is what lets
-  the red tests stay line-level.
+- The per-line rule is still checkable by reading the one line it is given, and
+  it remains the fallback when the gate has only a diff. `#1411` adds the file to
+  the input where the gate can read it: `measuredLines` carries the state a
+  single line cannot see (an `import` statement, a wrapped `interface` head, an
+  open parameter list inside an interface or an object initializer), and
+  `evaluateChangedLines` uses it when `sources[path]` is supplied. A span ends at
+  its closing token, not at the end of the line: a closing line whose tail still
+  carries a body or a statement (`): void { save() }`) stays measured, and an
+  inline object literal reads as a type only on a call signature (S3), never on a
+  `name: value` line. The tests for those shapes use fixtures rather than the
+  live file text, so a legitimate edit to `src/store.ts` does not turn a
+  coverage-gate test red; the pinned numbers for `911985bf` are evidence in
+  `#1411`'s pull request.
+- `scripts/coverage-diff.mjs` reads the head tree with `git show` in
+  `--base/--head` mode; with `--diff` it reads the working tree only after every
+  added line's text matches the line at its number, and otherwise prints the
+  mismatch and judges that file by line text.
 - This is gate contract, so a future change to this rule is a T3 diff with a PASS
   at its tip; the tests in `test/coverageDiff.test.ts` name every case the
   contract has to keep.
