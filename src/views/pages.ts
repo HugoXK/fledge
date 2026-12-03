@@ -5,6 +5,7 @@ import { isVerifiedFixed } from '../lib/securityFindings.js'
 import { isTerminalStatus } from '../lib/replay.js'
 import { assetUrl } from '../lib/assetVersion.js'
 import { redactCommand, type DriftAssessment, type EnvironmentCurrent, type ReleaseSnapshot } from '../lib/deployments.js'
+import type { ReviewRoutingRow } from '../db/reviewRouting.js'
 import { agreementContent } from '../users/agreements.js'
 import { quotaView } from '../gateway/quota.js'
 import { humanTimeShort } from '../lib/time.js'
@@ -20,6 +21,7 @@ import { escapeHtml, layout, money, quotaMoney, type PageNotification, type View
 import { appearanceCard } from './appearanceCard.js'
 import { badge, deliveryStatusLabel, failureActionLabel, instanceReason, permissionLabel, readinessBadge, repoRoleLabel, roleLabel, statusLabel, triggerLabel } from './statusText.js'
 import { jobStrategyBlock, type JobStrategyView } from './strategy.js'
+import { reviewRoutingCard } from './reviewRoutingCard.js'
 import { renderState, stateCell, type StateAction } from './states.js'
 import { maskEmail, maskIp, redact } from '../lib/secrets.js'
 import { REVIEW_INSTRUCTION_LABEL, reviewInstructionFromGoal } from '../lib/followUpInstruction.js'
@@ -3955,8 +3957,7 @@ export function jobPage(input: {
   viewer: Viewer
   repo: RepoRow
   job: JobRow
-  // #369: the previous job of this repository that recorded a context bundle, so
-  // the page can say what changed since the policy the reader last saw.
+  // #369: the previous job of this repository that recorded a context bundle, so the page can say what changed since the policy the reader last saw.
   previousJob?: JobRow | null
   // #565: position and total are instance-wide counts, so the route hands over
   // the queue rather than a bare index. The ahead-list is the viewer's own
@@ -3971,16 +3972,13 @@ export function jobPage(input: {
   //: #379: the findings whose last report was this job, plus the job page line
   //: that names where a dismissed finding was dismissed.
   findings?: SecurityFindingRow[]
-  // #373 slice 1: the "Why this change" block, read from the pull request. Absent
-  // on a surface that has no pull request to read.
+  // #373 slice 1: the "Why this change" block, read from the pull request; absent on a surface with no pull request to read.
   changeStory?: ChangeStory
-  // #433 slice 2: the strategy this job recorded, plus the previous job's when
-  // the two hashes differ. Absent on a caller that does not compute it.
+  // #433 slice 2: the strategy this job recorded, plus the previous job's when the two hashes differ; absent on a caller that does not compute it.
   strategy?: JobStrategyView
-  // #540: the revision this render saw and the key a double submit replays.
-  // Absent on surfaces that cannot write (the admin support view).
-  // #264: the merge command the review/merge card sends. Absent on a read-only
-  // surface, which then renders the state without a control.
+  routing?: ReviewRoutingRow | null // #1397: read by the route; `null` = no row (explained), `undefined` = caller has no block (drawn as nothing)
+  // #540: the revision this render saw and the key a double submit replays; absent on surfaces that cannot write (the admin support view).
+  // #264: the merge command the review/merge card sends; absent on a read-only surface, which then renders the state without a control.
   merge?: { revision: number; idempotencyKey: string }
   // #264: the pull request's current tip, from the same cached read the change
   // story uses. Without it the card says it could not read the tip instead of
@@ -4708,6 +4706,7 @@ function readAdherence(json: string | null): AdherenceRecord | null {
   ${contextBundleCard}
   ${adherenceCard}
   ${input.strategy === undefined ? '' : jobStrategyBlock({ locale, repoId: repo.id, strategy: input.strategy })}
+  ${input.routing === undefined ? '' : reviewRoutingCard({ locale, routing: input.routing })}
   ${jobSecurityFindingsCard(t, findings)}
   <section class="cols">
     <div class="card">

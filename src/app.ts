@@ -54,6 +54,7 @@ import { registerIncidentRoute } from './lib/incidentRoute.js'
 import { previewQuery, queryText } from './lib/queryText.js'
 import { changeStoryAttribution, readChangeStory, type ChangeStory } from './lib/changeStory.js'
 import { DEFAULT_TRIAGE_GOAL, Jobs } from './jobs/service.js'
+import { reviewRoutingForJob } from './jobs/reviewRouting.js'
 import { parseIssueUrl, parsePrUrl } from './jobs/prUrl.js'
 import { createRunner, type Runner } from './jobs/runner.js'
 import { log } from './lib/log.js'
@@ -3988,6 +3989,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       // repository page sends, carrying the revision this render saw.
       merge: { revision: management.revisionOf('job', job.id), idempotencyKey: randomId('cmd') },
       strategy: jobStrategyView(store, repo.id, job),
+      // #1397: the routing decision this job was reviewed under. The route reads
+      // it so the view keeps taking every value as an input, and hands `null`
+      // when there is no row so the page can explain the absence.
+      routing: reviewRoutingForJob(store, job.id) ?? null,
       queued,
       viewerActive: store.listActiveJobsForUser(viewer.user.id),
       repoLabels,
