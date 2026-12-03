@@ -14,13 +14,19 @@ COPY scripts ./scripts
 RUN npm run build
 
 FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
-# CVE-2026-124709: the scanned image is this final stage, and the digest above
-# (alpine 3.24) ships openssl/libcrypto3/libssl3 3.5.9-r0 while the fixed
-# 3.5.9-r2 is in the same repository. Only the two libraries trivy reports are
-# named; the `openssl` CLI package is not installed in this image, so naming it
-# would add nothing. The refresh cannot pull the rest of the image with it, and
-# the build stage is never scanned. The digest pin is unchanged (#647).
-RUN apk upgrade --no-cache libcrypto3 libssl3
+# CVE-2026-124709 and CVE-2026-140044: the scanned image is this final stage, and
+# the digest above (alpine 3.24) ships openssl/libcrypto3/libssl3 3.5.9-r0 and
+# busybox 1.37.0-r31, while 3.5.9-r2 and 1.37.0-r32 are in the same repository.
+# Trivy reports the busybox finding under three package rows — busybox,
+# busybox-binsh and ssl_client — so all three are named here; the #1470 list
+# named only the two OpenSSL libraries, which left them at r31 and failed the
+# scan on every pull request (#1469). The list stays explicit instead of a bare
+# `apk upgrade`: the reviewed diff then names exactly the packages the scanner
+# reports, where a blanket refresh lets any package of the base image move inside
+# a digest the PR did not touch. The OpenSSL floor stays covered by the same
+# command, the build stage is never scanned, and the digest pin is unchanged
+# (#647).
+RUN apk upgrade --no-cache libcrypto3 libssl3 busybox busybox-binsh ssl_client
 # #183: the build identity. The build stage has no `.git`, so the commit can
 # only reach the image through these two build args; `/healthz` serves them so a
 # deploy can be named from outside. An unstamped local build answers `unknown`
