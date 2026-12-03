@@ -57,10 +57,13 @@ or `deploy/` lands with whichever maintainer happens to pick it up.
    ~2×10¹⁰-slot shape, which would run for over two minutes. A new matcher
    changes that rate, so the constant is pinned by a test rather than left to
    drift with the comment (#1395 Security ⑥).
-6. **The row is written before the review job is used.** The decision is inserted
-   with the review job id before that job is enqueued; a refused enqueue removes
-   the row again, and a failed insert refuses the transition rather than leaving
-   an assignment with no record.
+6. **The row is written before the review job is used, and it outlives a refused
+   enqueue as an unavailable decision.** The decision is inserted with the review
+   job id before that job is enqueued; a refused or throwing enqueue rewrites the
+   row to `routing-unavailable` (#1396 review) instead of deleting it, and a
+   failed insert refuses the transition rather than leaving an assignment with no
+   record. Deleting it made the absence indistinguishable from a repository that
+   never routed reviews, which the merge gate reads as "nothing was required".
 7. **The assigned reviewer does not change the dispatch identity in this slice.**
    The bridge still runs the review with its own reviewer session. What this
    slice adds is the record; #1396 makes the recorded owner's `APPROVED` review
@@ -87,6 +90,71 @@ exists to preserve.
 - The packet has one rule path and one line even when a pull request touches
   several matched rules; `required_owners` is the union, in changed-path order,
   and the stored rule is the first match. The gate (#1396) compares against
-  `required_owners`, so the union is the load-bearing field.
+  `required_owners`, so the union is the load-bearing field: **one `APPROVED`
+  review from any owner across the union of all matched rules satisfies the
+  gate**, and a refusal quotes the first matched rule's `path:line`, not the
+  whole set. Per-rule approval — every matched rule needing its own owner — is a
+  product change with a real cost (a pull request touching five owned areas would
+  need five approvals), so it is not what this slice implements.
 - Reverting this change removes a table and one call site; no existing row or
   check reads it.
+
+## The merge gate (#1396)
+
+The gate reads the row, never the live file, and applies these rules:
+
+- **A fallback is a stand-in reviewer, never a pass.** `owner-overloaded` knows
+  the owners and requires one of them (any one, `some` over the union — never
+  `every`); the maintainer the row records is not a substitute, so the refusal is
+  `OWNERSHIP_APPROVAL_MISSING` and its detail names the owners, the token and the
+  load figure. `team-entry-unexpanded` never lifts. `owner-unavailable` and
+  `routing-budget` record a maintainer login on the row, and the gate lifts only
+  when that login itself carries an `APPROVED` review; the merge then quotes
+  `<token>:<login>`, and a renamed or deleted login refuses with
+  `OWNERSHIP_FALLBACK_NOT_APPROVED`. `no-rule-maintainer-fallback` lifts on the
+  recorded login's `APPROVED` review; a legacy row that named nobody
+  (`reviewer: null`) accepts any `APPROVED`, because the row named nobody.
+- **`routing-budget` is an accepted residual, not a bug.** The budget stopped the
+  matching before any owner was known, so the merge can go on the recorded
+  login's approval while an owner of a touched path exists. Narrowing it further
+  would need a match the budget already refused to run.
+- **A row outside the written contract refuses.** A fallback token that is not in
+  `FALLBACK_REASONS`, a `required_owners` cell that is not a JSON string array, or
+  a row that breaks the insert invariants decodes as unreadable, and the gate
+  refuses with `OWNERSHIP_ROUTING_UNREADABLE` naming the column — it never falls
+  through to "no requirement".
+- **The row is bound to the head it decided at.** `decided_head_sha` records the
+  pull request tip at decision time; a merge at another tip refuses with
+  `OWNERSHIP_APPROVAL_MISSING` and the detail `row records <sha>, head is <sha>`,
+  including a row written before the column existed (it carries NULL and says
+  `head unknown (row predates binding)`). NULL means "head unknown", and unknown
+  is a refusal, never a pass — a row from before the migration cannot bless a
+  merge, so after this release every pre-existing row refuses until a fresh
+  decision is written by a push or a new review job; a manual merge on GitHub is
+  unaffected. A later decision at the new tip writes a new row, which is the answer
+  that applies.
+- **A failed or missing decision refuses.** `routing-unavailable` is written by
+  the routing slice when the read or the enqueue fails, so the gate refuses with
+  `OWNERSHIP_DECISION_UNAVAILABLE`, and in a repository that routes reviews a
+  pull request with no row at all refuses with `OWNERSHIP_APPROVAL_MISSING`
+  (`routing row absent: <owner>/<name> (<url>)`) — the same code as a missing
+  approval, because no owner was asked to approve anything. A repository that
+  never routes records no decision and keeps merging as before. Turning
+  `reviewer_enabled` or `can_review` off releases a pull request that never got a
+  row, because no row is written while routing is off; it does not release a
+  decision already recorded — that row stays enforced, and because no new decision
+  is written either, the next head move leaves it stale (`row records <sha>, head
+  is <sha>`) and it refuses until a push or a new review job writes a fresh
+  decision at the new head, or the merge is done by hand.
+- **The pull request author is never a required approver.** GitHub does not let
+  an author approve their own change, so the author is excluded from every login
+  the gate would require: the recorded owners and the recorded substitute alike.
+  When that empties the requirement it is exempt and the merge audits
+  `job.ownership_author_exempt`, once the merge answers, as `<job id>:
+  <token-or-none>:@<excluded login>
+  (<repo id>)` — the row's fallback reason, or `none` for a token-less owner row —
+  on the merge path rather than at routing time, so a later push cannot inherit a
+  stale exemption; a maintainer who is the recorded owner of their own pull
+  request can therefore still merge. That audit row is the evidence the gate ran:
+  with the author excluded the merge can complete with no approval at the tip,
+  which is the shape the absent-row bug had.

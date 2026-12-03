@@ -23,7 +23,7 @@ import { parseEvidenceJson, withPolicyHash, type Evidence } from '../lib/evidenc
 import { applyReport, findingId, type FindingState } from '../lib/securityFindings.js'
 import { budgetScopeWordZh, budgetStop, type BudgetScopeCandidate } from '../lib/budgetScope.js'
 import { identityPrincipalId } from '../identity/authorization.js'
-import { classifyFailure, providerRefusalCode, type EnqueueRefusalCode, type FailureCode } from '../lib/failure.js'
+import { classifyFailure, providerRefusalCode, REFUSAL_SENTENCES, type EnqueueRefusalCode, type FailureCode } from '../lib/failure.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import { retryDecision, reviewRetryDecision } from '../lib/retry.js'
 import { jobEmailDecision, quietHoursDueAt } from '../lib/emailPolicy.js'
@@ -38,6 +38,8 @@ import { levelFromRank, priorityRank, validatePriorityClaim, type PriorityLevel 
 import { validateRelationClaim, type RelationKind } from '../lib/relations.js'
 import { DEFAULT_DECISION, isDecisionKind, repairDecision, validateDecision, type DecisionKind } from '../lib/taskDecision.js'
 import { reviewMergeBlock } from '../lib/mergeReview.js'
+import { ownershipBlock, type OwnershipRefusal } from '../lib/mergeOwnership.js'
+import { getReviewRouting } from '../db/reviewRouting.js'
 import { decisionAnswerGoal } from '../lib/uncertainty.js'
 import {
   MAX_DIFF_CHARS,
@@ -158,6 +160,15 @@ export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefus
 // #283: the whole platform stop is one `settings` row, and every reader goes back
 // to the row instead of to a field on this object. A cached copy is exactly how a
 // restart, or a second process, would silently resume scheduling.
+// #1396 review: one audit action per refusal code, so the record says which
+// state stopped the merge instead of folding five different states into one row.
+const OWNERSHIP_AUDIT_ACTIONS: Record<OwnershipRefusal, string> = {
+  OWNERSHIP_APPROVAL_MISSING: 'job.ownership_approval_missing',
+  OWNERSHIP_FALLBACK_NOT_APPROVED: 'job.ownership_fallback_not_approved',
+  OWNERSHIP_ROUTING_UNREADABLE: 'job.ownership_routing_unreadable',
+  OWNERSHIP_DECISION_UNAVAILABLE: 'job.ownership_decision_unavailable',
+}
+
 const PLATFORM_STOP_KEY = 'platform.stop'
 // #544 slice 3B-B2: how long a worker may hold a claimed occurrence before the
 // sweep treats it as dead. It is longer than one tick, so a slow dispatch inside
@@ -2710,7 +2721,7 @@ export class Jobs {
     return { block, reused: false, refusal: null }
   }
 
-  private async tryMerge(job: JobRow, prUrl: string, manual: boolean, rethrowTransport = false, actorRole?: string | null): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean }> {
+  private async tryMerge(job: JobRow, prUrl: string, manual: boolean, rethrowTransport = false, actorRole?: string | null): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string }> {
     if (job.kind !== 'iterate') return { ok: false, message: '只有 iterate 任务可以合并。' }
     let repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return { ok: false, message: '仓库不存在。' }
@@ -2909,6 +2920,32 @@ export class Jobs {
         this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: changes requested`)
         return { ok: false, message: 'PR 还有 changes requested。' }
       }
+      // #1396: the recorded owner is load-bearing. The row `#1395` wrote is read
+      // here, never recomputed, so a later `CODEOWNERS` edit cannot release a
+      // pull request that was opened (and reviewed) under the old rule. The read
+      // sits with the other review decisions because it needs the same
+      // `listReviews` answer; a refusal stops the merge before branch protection,
+      // the adversarial pass and the merge call.
+      const ownership = ownershipBlock({
+        row: getReviewRouting(this.store, repo.id, prUrl),
+        reviews,
+        headSha: pr.headSha,
+        author: pr.author ?? '',
+        routingExpected: repo.reviewer_enabled === 1 && repo.can_review === 1,
+        repo: `${owner}/${name}`,
+        prUrl,
+      })
+      if (ownership.detail !== null && ownership.code !== null) {
+        const action = OWNERSHIP_AUDIT_ACTIONS[ownership.code]
+        this.store.audit(job.user_id, action, `${job.id}: ${ownership.detail}`.slice(0, 300))
+        this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: job.user_id, kind: action, step: 'merge', meta: ownership.detail.slice(0, 200) })
+        return {
+          ok: false,
+          code: ownership.code,
+          detail: ownership.detail,
+          message: REFUSAL_SENTENCES[ownership.code][0].replace('{detail}', ownership.detail),
+        }
+      }
       if (repo.require_protection === 1) {
         const protection = await client.getBranchProtection(owner, name, pr.base)
         if (protection === null || !protection.protected) {
@@ -2963,8 +3000,21 @@ export class Jobs {
       const requestedMethod = repo.merge_method === 'merge' || repo.merge_method === 'rebase' ? repo.merge_method : 'squash'
       const merged = await client.mergePullRequest(owner, name, number, { sha: pr.headSha, mergeMethod: requestedMethod })
       if (merged.merged) {
+        if (ownership.fallback !== null) {
+          // #1396: the fallback is recorded only once the merge answered. Written
+          // before branch protection, the adversarial pass and the merge call, the
+          // row would say the merge stood on a token while the merge was refused.
+          this.store.audit(job.user_id, 'job.merge_ownership_fallback', `${job.id}: ${ownership.fallback}`.slice(0, 300))
+        }
+        if (ownership.exemption !== null) {
+          // Both seats at 7dbaceb: same rule as the fallback. The exemption is the
+          // only evidence a merge completed with no approval at the tip, so it is
+          // recorded once the merge answered — a refused attempt, or one parked
+          // behind protection, must not leave a row saying the author was exempted.
+          this.store.audit(job.user_id, 'job.ownership_author_exempt', `${job.id}: ${ownership.exemption} (${repo.id})`.slice(0, 300))
+        }
         this.recordMerge(job, merged.sha, manual)
-        return { ok: true, message: '已合并。' }
+        return { ok: true, message: '已合并。', ...(ownership.fallback === null ? {} : { fallback: ownership.fallback }) }
       }
       this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: ${merged.message ?? 'merge rejected'}`)
       return { ok: false, message: merged.message ?? 'GitHub 拒绝了合并。' }

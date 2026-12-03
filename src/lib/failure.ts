@@ -176,7 +176,10 @@ const DETAIL_SENTENCES: Partial<Record<FailureCode, [string, string]>> = {
 // helpers that refuse before a row exists are typed to this tuple, and
 // `REFUSAL_SENTENCES` below is a `Record` over the same set. A new return that
 // is not declared fails typecheck, and a declared code with no sentence fails it
-// too.
+// too. #1396 widens the set without widening its guarantee: a merge-path refusal
+// (`OWNERSHIP_APPROVAL_MISSING`) travels in the merge result rather than on a
+// redirect, and it keeps the same two-sentence entry, so the record and the
+// banner speak one vocabulary.
 export const ENQUEUE_REFUSAL_CODES = [
   'PLATFORM_PAUSED',
   'UNKNOWN_WORK_TYPE',
@@ -213,6 +216,26 @@ export const ENQUEUE_REFUSAL_CODES = [
   'SKILL_BUNDLE_REFUSED',
   // #758 slice 2: the platform clock is outside the threshold, so no job starts.
   'CLOCK_SKEW',
+  // #1396: the merge path refuses a pull request whose matched owner has not
+  // approved. It joins this vocabulary because the sentence guarantee is the
+  // point: a refusal a reader can act on is a code with both languages, not a
+  // prose line written at the call site. An absent routing row shares it: nothing
+  // was asked of an owner, so nothing an owner did can satisfy it.
+  'OWNERSHIP_APPROVAL_MISSING',
+  // #1396 review: a decision that could not be taken at all is its own state; a
+  // decision taken at another head or before the head was recorded refuses under
+  // `OWNERSHIP_APPROVAL_MISSING`, whose detail names the tip.
+  'OWNERSHIP_DECISION_UNAVAILABLE',
+  // #1396 review: a matched-rule fallback is a login, not a pass. When the rule
+  // named no approvable login (`owner-unavailable`) or the budget stopped the
+  // match (`routing-budget`), the maintainer the row records must approve; when
+  // it did not, the refusal needs its own code so the record can tell it from
+  // "the owners are busy" (`owner-overloaded`, which refuses on the owners).
+  'OWNERSHIP_FALLBACK_NOT_APPROVED',
+  // #1396 review: a row a hand edit or a corrupt write left outside the written
+  // contract is the other refusal that needs its own code; the absent row shares
+  // `OWNERSHIP_APPROVAL_MISSING`, because no owner was asked to approve anything.
+  'OWNERSHIP_ROUTING_UNREADABLE',
 ] as const
 
 export type EnqueueRefusalCode = (typeof ENQUEUE_REFUSAL_CODES)[number]
@@ -280,6 +303,16 @@ export const REFUSAL_SENTENCES: Record<EnqueueRefusalCode, [string, string]> = {
   // wrong" without the number sends the reader to the wrong machine. The
   // threshold rides on `clockState()` and in docs/deploy.md, not in this sentence.
   CLOCK_SKEW: ['平台时钟与 GitHub 相差 {detail} 秒，超过 120 秒上限，任务没有开始。', 'The platform clock is {detail} seconds from GitHub time, above the 120-second threshold, so the job did not start.'],
+  // #1396: the detail is the refusal's own locator — the required owner login
+  // and the matched rule (`CODEOWNERS:3`), or the bare token when the rule names
+  // only a team. The sentence stays about the merge, because that is the step it
+  // stopped; the card's other requirements are not this sentence's business.
+  OWNERSHIP_APPROVAL_MISSING: ['CODEOWNERS 要求的负责人还没有批准，合并已阻止：{detail}。', 'The owner the matched CODEOWNERS rule requires has not approved, so the merge is blocked: {detail}.'],
+  // #1396 review: a decision that could not be taken is its own state, never a
+  // silent pass.
+  OWNERSHIP_DECISION_UNAVAILABLE: ['读取 CODEOWNERS 或改动文件失败，负责人判定没有做出（{detail}），合并已阻止。', 'The ownership decision could not be taken because reading CODEOWNERS or the changed files failed ({detail}), so the merge is blocked.'],
+  OWNERSHIP_ROUTING_UNREADABLE: ['负责人判定记录无法读取（{detail}），合并已阻止：请重新判定这个 PR。', 'The recorded ownership decision cannot be read ({detail}), so the merge is blocked: take a new decision for this pull request.'],
+  OWNERSHIP_FALLBACK_NOT_APPROVED: ['匹配到的 CODEOWNERS 规则没有可批准的负责人，判定时接手的维护者（{detail}）也没有批准，合并已阻止。', 'The matched CODEOWNERS rule named no approvable owner, and the maintainer who took the review ({detail}) has not approved either, so the merge is blocked.'],
 }
 
 const BRANCH_EMPTY: [string, string] = ['目标分支不存在或不可访问。', 'The target branch does not exist, or this account cannot read it.']

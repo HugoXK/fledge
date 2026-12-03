@@ -218,8 +218,50 @@ team-only rule stores `team-entry-unexpanded`), an address has no GitHub identit
 maintainer with `no-rule-maintainer-fallback`. Load is `count(*)` over routing
 rows whose review job is still queued or running; a reviewer at two open reviews
 is skipped only with `owner-overloaded` and the figure that triggered it. The
-dispatch identity is unchanged in this slice: #1396 makes the recorded owner's
-approval load-bearing in the merge gate and #1397 renders the row. `CODEOWNERS`
+dispatch identity is unchanged: #1396 makes the recorded owner's approval
+load-bearing in the merge gate and #1397 renders the row. `tryMerge` reads the
+row recorded for the pull request's diff — never the live file — and honours it
+only when its `decided_head_sha` is the head being merged; it refuses with
+`OWNERSHIP_APPROVAL_MISSING` when a required owner has no `APPROVED` review
+(logins compared case-insensitively, `COMMENTED` never counting). One approval
+from any owner across the union of all matched rules satisfies the gate, and a
+refusal quotes the first matched rule's `path:line`. A merge at another tip
+refuses even when the push only added an owned path, and a row written before the
+column existed carries NULL, which means "head unknown"; both are
+`OWNERSHIP_APPROVAL_MISSING` with a detail that names the recorded tip and the
+current head, or `head unknown (row predates binding)`. A recorded fallback row lifts the requirement
+in exactly two shapes: a matched rule that names no resolvable login
+(`owner-unavailable`) or a decision that spent its slots before any match was
+recorded (`routing-budget`) — in both the login the row records must itself carry
+the `APPROVED` review — and an unmatched path or missing file
+(`no-rule-maintainer-fallback`), where the login the row records must approve, or
+any `APPROVED` on a legacy row that named nobody. A row that names owners stays an
+owner requirement: `owner-overloaded` refuses until one of those owners approves,
+and the maintainer it records is not a substitute. `team-entry-unexpanded` never
+lifts, and a row whose diff identity is not the current head refuses rather than
+standing down. In a repository that routes reviews, no row at all refuses with
+`OWNERSHIP_APPROVAL_MISSING` (`routing row absent: <owner>/<name> (<pull request
+url>)`), the same code as a missing approval because no owner was asked to approve
+anything; a repository that does not route reviews records no decision and keeps
+merging as before. Turning `reviewer_enabled` or `can_review` off releases a pull
+request that never got a row, because no row is written while routing is off; it
+does not release a decision already recorded — that row stays enforced, and
+because no new decision is written either, the next head move leaves it stale
+(`row records <sha>, head is <sha>`) and it refuses until a push or a new review
+job writes a fresh decision at the new head, or the merge is done by hand. A row
+written when the routing read or the
+enqueue failed carries `routing-unavailable` and refuses with
+`OWNERSHIP_DECISION_UNAVAILABLE`, and a row outside the written contract refuses
+with `OWNERSHIP_ROUTING_UNREADABLE`, naming the column. The pull request author is
+never a required approver — GitHub does not let an author approve their own change
+— so the author is excluded from every login the gate would require, the recorded
+owners and the recorded substitute alike; when that empties the requirement the
+merge audits `job.ownership_author_exempt` once it answers, with the excluded
+login, the row's token (or `none`) and the repository id, because with the author
+excluded the merge can complete with no approval at the tip.
+`requiredPass` is
+untouched: ownership adds a requirement, it does not replace the reviewer
+identity. `CODEOWNERS`
 is untrusted input, so matching is a bounded dynamic program rather than a
 compiled `RegExp`, and the parser caps pattern length, star count, rule count and
 file size (#1395 Security ①/②). The caps bound the parse, not the match, so a
