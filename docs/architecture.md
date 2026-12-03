@@ -244,9 +244,9 @@ standing down. In a repository that routes reviews, no row at all refuses with
 url>)`), the same code as a missing approval because no owner was asked to approve
 anything; a repository that does not route reviews records no decision and keeps
 merging as before. Turning `reviewer_enabled` or `can_review` off releases a pull
-request opened while they were off, because no row is recorded; it does not
-release a decision already recorded — that row stays enforced, and because no new
-decision is written while routing is off, the next head move leaves it stale
+request that never got a row, because no row is written while routing is off; it
+does not release a decision already recorded — that row stays enforced, and
+because no new decision is written either, the next head move leaves it stale
 (`row records <sha>, head is <sha>`) and it refuses until routing is turned back
 on or the merge is done by hand. A row written when the routing read or the
 enqueue failed carries `routing-unavailable` and refuses with

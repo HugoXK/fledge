@@ -581,10 +581,10 @@ older row never releases a newer tip; the pull request author is
 then removed from every login the gate would require; and the token table decides
 the rest. A repository that does not route reviews records no decision, so an
 absent row there is not a missing decision and it keeps merging as before; turning
-`reviewer_enabled` or `can_review` off releases a pull request opened while they
-were off, because no row is recorded; it does not release a decision already
-recorded — that row stays enforced, and because no new decision is written while
-routing is off, the next head move leaves it stale (`row records <sha>, head is
+`reviewer_enabled` or `can_review` off releases a pull request that never got a
+row, because no row is written while routing is off; it does not release a
+decision already recorded — that row stays enforced, and because no new decision
+is written either, the next head move leaves it stale (`row records <sha>, head is
 <sha>`) and it refuses until routing is turned back on or the merge is done by
 hand.
 

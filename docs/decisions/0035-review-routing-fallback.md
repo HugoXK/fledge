@@ -140,12 +140,12 @@ The gate reads the row, never the live file, and applies these rules:
   (`routing row absent: <owner>/<name> (<url>)`) — the same code as a missing
   approval, because no owner was asked to approve anything. A repository that
   never routes records no decision and keeps merging as before. Turning
-  `reviewer_enabled` or `can_review` off releases a pull request opened while they
-  were off, because no row is recorded; it does not release a decision already
-  recorded — that row stays enforced, and because no new decision is written while
-  routing is off, the next head move leaves it stale (`row records <sha>, head is
-  <sha>`) and it refuses until routing is turned back on or the merge is done by
-  hand.
+  `reviewer_enabled` or `can_review` off releases a pull request that never got a
+  row, because no row is written while routing is off; it does not release a
+  decision already recorded — that row stays enforced, and because no new decision
+  is written either, the next head move leaves it stale (`row records <sha>, head
+  is <sha>`) and it refuses until routing is turned back on or the merge is done
+  by hand.
 - **The pull request author is never a required approver.** GitHub does not let
   an author approve their own change, so the author is excluded from every login
   the gate would require: the recorded owners and the recorded substitute alike.
