@@ -580,13 +580,16 @@ binding)`, because a decision nobody can tie to this tip is not a decision and a
 older row never releases a newer tip; the pull request author is
 then removed from every login the gate would require; and the token table decides
 the rest. A repository that does not route reviews records no decision, so an
-absent row there is not a missing decision and it keeps merging as before.
+absent row there is not a missing decision and it keeps merging as before; turning
+`reviewer_enabled` or `can_review` off releases the requirement, including for
+pull requests opened while they were on, which is the card's stated non-goal
+rather than a bypass.
 
 The pull request author is never a required approver, because GitHub does not let
 an author approve its own change. The author is excluded from every login the
 gate would require — the recorded owners and the recorded substitute alike — so a
 remaining owner still has to approve; when that empties the requirement it is a
-recorded exemption rather than a refusal: on the merge path the merge audits
+recorded exemption rather than a refusal: once the merge answers, the merge audits
 `job.ownership_author_exempt` as `<job id>: <token-or-none>:@<excluded login>
 (<repo id>)`, where the token is the row's own fallback reason and `none` a
 token-less owner row, and the routing row is left as written. That row is the

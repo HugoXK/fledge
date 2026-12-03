@@ -2946,12 +2946,6 @@ export class Jobs {
           message: REFUSAL_SENTENCES[ownership.code][0].replace('{detail}', ownership.detail),
         }
       }
-      if (ownership.exemption !== null) {
-        // #1396 review: GitHub never lets a pull request author approve their own
-        // change, so an owner who opened the pull request stays an owner on the
-        // row but cannot satisfy it. The exemption is recorded, not silent.
-        this.store.audit(job.user_id, 'job.ownership_author_exempt', `${job.id}: ${ownership.exemption} (${repo.id})`.slice(0, 300))
-      }
       if (repo.require_protection === 1) {
         const protection = await client.getBranchProtection(owner, name, pr.base)
         if (protection === null || !protection.protected) {
@@ -3011,6 +3005,13 @@ export class Jobs {
           // before branch protection, the adversarial pass and the merge call, the
           // row would say the merge stood on a token while the merge was refused.
           this.store.audit(job.user_id, 'job.merge_ownership_fallback', `${job.id}: ${ownership.fallback}`.slice(0, 300))
+        }
+        if (ownership.exemption !== null) {
+          // Both seats at 7dbaceb: same rule as the fallback. The exemption is the
+          // only evidence a merge completed with no approval at the tip, so it is
+          // recorded once the merge answered — a refused attempt, or one parked
+          // behind protection, must not leave a row saying the author was exempted.
+          this.store.audit(job.user_id, 'job.ownership_author_exempt', `${job.id}: ${ownership.exemption} (${repo.id})`.slice(0, 300))
         }
         this.recordMerge(job, merged.sha, manual)
         return { ok: true, message: '已合并。', ...(ownership.fallback === null ? {} : { fallback: ownership.fallback }) }

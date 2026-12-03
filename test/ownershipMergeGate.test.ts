@@ -279,6 +279,30 @@ test('the author of the pull request is not required to approve it', async () =>
   }
 })
 
+test('the author exemption is recorded only when the merge itself succeeded', async () => {
+  // The exemption row is the only evidence a merge completed with no approval at
+  // the tip, so it must not be written for an attempt GitHub refused: a parked
+  // pull request would otherwise accumulate one row per reconcile pass.
+  const s = await fixture({
+    slug: 'author-exempt-rejected',
+    author: 'alice',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+    mergeRejected: true,
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'a merge GitHub refused is a refusal')
+    assert.equal(s.github.merges.length, 1, 'the merge call was attempted once')
+    assert.equal(
+      audited(s.store, 'job.ownership_author_exempt').length, 0,
+      'no row may say the author was exempted when the merge did not happen',
+    )
+  } finally {
+    await s.close()
+  }
+})
+
 test('the author is removed from the owner list but the other owners still gate the merge', async () => {
   const s = await fixture({
     slug: 'author-plus-owner',

@@ -144,7 +144,8 @@ The gate reads the row, never the live file, and applies these rules:
   an author approve their own change, so the author is excluded from every login
   the gate would require: the recorded owners and the recorded substitute alike.
   When that empties the requirement it is exempt and the merge audits
-  `job.ownership_author_exempt` as `<job id>: <token-or-none>:@<excluded login>
+  `job.ownership_author_exempt`, once the merge answers, as `<job id>:
+  <token-or-none>:@<excluded login>
   (<repo id>)` — the row's fallback reason, or `none` for a token-less owner row —
   on the merge path rather than at routing time, so a later push cannot inherit a
   stale exemption; a maintainer who is the recorded owner of their own pull

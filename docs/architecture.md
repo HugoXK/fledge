@@ -250,9 +250,9 @@ with `OWNERSHIP_ROUTING_UNREADABLE`, naming the column. The pull request author 
 never a required approver — GitHub does not let an author approve their own change
 — so the author is excluded from every login the gate would require, the recorded
 owners and the recorded substitute alike; when that empties the requirement the
-merge audits `job.ownership_author_exempt` with the excluded login, the row's
-token (or `none`) and the repository id, because with the author excluded the
-merge can complete with no approval at the tip.
+merge audits `job.ownership_author_exempt` once it answers, with the excluded
+login, the row's token (or `none`) and the repository id, because with the author
+excluded the merge can complete with no approval at the tip.
 `requiredPass` is
 untouched: ownership adds a requirement, it does not replace the reviewer
 identity. `CODEOWNERS`
