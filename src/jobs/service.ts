@@ -2928,11 +2928,6 @@ export class Jobs {
           message: REFUSAL_SENTENCES.OWNERSHIP_APPROVAL_MISSING[0].replace('{detail}', ownership.detail),
         }
       }
-      if (ownership.fallback !== null) {
-        // The recorded fallback is what the merge stands on, so the row quotes it
-        // rather than a reader having to reconstruct it from the routing table.
-        this.store.audit(job.user_id, 'job.merge_ownership_fallback', `${job.id}: ${ownership.fallback}`.slice(0, 300))
-      }
       if (repo.require_protection === 1) {
         const protection = await client.getBranchProtection(owner, name, pr.base)
         if (protection === null || !protection.protected) {
@@ -2987,6 +2982,12 @@ export class Jobs {
       const requestedMethod = repo.merge_method === 'merge' || repo.merge_method === 'rebase' ? repo.merge_method : 'squash'
       const merged = await client.mergePullRequest(owner, name, number, { sha: pr.headSha, mergeMethod: requestedMethod })
       if (merged.merged) {
+        if (ownership.fallback !== null) {
+          // #1396: the fallback is recorded only once the merge answered. Written
+          // before branch protection, the adversarial pass and the merge call, the
+          // row would say the merge stood on a token while the merge was refused.
+          this.store.audit(job.user_id, 'job.merge_ownership_fallback', `${job.id}: ${ownership.fallback}`.slice(0, 300))
+        }
         this.recordMerge(job, merged.sha, manual)
         return { ok: true, message: '已合并。', ...(ownership.fallback === null ? {} : { fallback: ownership.fallback }) }
       }

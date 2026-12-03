@@ -562,16 +562,23 @@ bring it back, and the bulk merge neither re-checks it nor counts it as skipped.
 Each `skipped` entry carries its reason, so the operator message tells a job-state
 skip apart from one where checks or branch protection refused the merge.
 
-The ownership requirement is a fourth merge gate (#1396). `tryMerge` reads the
-newest `review_routing` row for the pull request and requires an `APPROVED` review
-from a login the matched rule named (compared case-insensitively); when the row
-recorded a fallback token, that token lifts the requirement and is quoted in
-`job.merge_ownership_fallback`, and a `team-entry-unexpanded` row refuses instead
-of accepting a generic approval. A refusal returns `OWNERSHIP_APPROVAL_MISSING`
-with the owner login and the matched rule (`CODEOWNERS:3`) as its detail, audits
-`job.ownership_approval_missing`, and records a `job.ownership_approval_missing`
-job event at step `merge`. This adds a requirement beside `requiredPass`; it does
-not change the reviewer identity.
+The ownership requirement is a fourth merge gate (#1396), and it covers exactly
+the merges that go through `tryMerge`: the auto-merge loop and this endpoint's
+`manualMerge` calls. `scripts/merge-clean.mjs` is not covered — that script
+squashes through `PUT /repos/{owner}/{repo}/pulls/{number}/merge` itself and never
+reads `review_routing`, so a clean T0/T1 tip can still be merged by it without an
+owner approval. Inside `tryMerge`, the newest `review_routing` row for the pull
+request is read and an `APPROVED` review from a login the matched rule named
+(compared case-insensitively) is required; when the row recorded a fallback token,
+that token lifts the requirement and, once the merge answers, is quoted in
+`job.merge_ownership_fallback`; a `team-entry-unexpanded` row refuses instead of
+accepting a generic approval. The refusal carries `OWNERSHIP_APPROVAL_MISSING`,
+the required logins (the bare token for a team-only row) and the first matched
+rule (`CODEOWNERS:3`) as its detail, audits `job.ownership_approval_missing`, and
+records a `job.ownership_approval_missing` job event at step `merge`. This
+endpoint re-reports it as a `gate` skip whose message carries the same sentence.
+The requirement sits beside `requiredPass`; it does not change the reviewer
+identity.
 
 ### `GET /api/jobs/:id/context`
 

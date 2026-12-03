@@ -27,7 +27,7 @@ const GUARD_OK = JSON.stringify({ ok: true, checkedFiles: 0, reportedFiles: 0, f
 
 interface Review { login: string; state: string }
 
-async function fakeGithub(reviews: Review[]): Promise<{ url: string; merges: string[]; close: () => Promise<void> }> {
+async function fakeGithub(reviews: Review[], mergeRejected = false): Promise<{ url: string; merges: string[]; close: () => Promise<void> }> {
   const merges: string[] = []
   const server = await startFakeServer((request, response) => {
     const method = request.method ?? 'GET'
@@ -63,6 +63,10 @@ async function fakeGithub(reviews: Review[]): Promise<{ url: string; merges: str
     }
     if (method === 'PUT' && url === `${pull}/merge`) {
       merges.push(url)
+      if (mergeRejected) {
+        json(response, 405, { message: 'Pull Request is not mergeable' })
+        return
+      }
       json(response, 200, { merged: true, sha: 'mergedsha' })
       return
     }
@@ -82,8 +86,8 @@ interface Fixture {
   close: () => Promise<void>
 }
 
-async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null }): Promise<Fixture> {
-  const github = await fakeGithub(options.reviews)
+async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean }): Promise<Fixture> {
+  const github = await fakeGithub(options.reviews, options.mergeRejected === true)
   const store = new Store(':memory:')
   const base = testConfig()
   const config = testConfig({ github: { ...base.github, apiBase: github.url } })
@@ -175,6 +179,26 @@ test('a recorded fallback lifts the requirement and reports its token', async ()
     const recorded = audited(s.store, 'job.merge_ownership_fallback')
     assert.equal(recorded.length, 1, 'the merge record can quote the token it merged under')
     assert.match(recorded[0]?.detail ?? '', /owner-overloaded/)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a fallback row is written only when the merge itself succeeded', async () => {
+  const s = await fixture({
+    slug: 'fallback-merge-rejected',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: 'maintainer-bob', fallbackReason: 'owner-overloaded' },
+    mergeRejected: true,
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'a merge GitHub refused is a refusal')
+    assert.equal(s.github.merges.length, 1, 'the merge call was attempted once')
+    assert.equal(
+      audited(s.store, 'job.merge_ownership_fallback').length, 0,
+      'no row may say the merge stood on the fallback when the merge did not happen',
+    )
   } finally {
     await s.close()
   }
