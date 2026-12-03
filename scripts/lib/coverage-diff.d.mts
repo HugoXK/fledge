@@ -25,7 +25,19 @@ export interface ChangedLinesVerdict {
 
 export declare function isGeneratedPath(path: string): boolean
 export declare function isMeasuredLine(line: string): boolean
+/**
+ * #1411: the measured line numbers of one file, 1-based, with declaration state
+ * carried across lines. The gate uses it when it can read the file at the head;
+ * `isMeasuredLine` stays the one-line contract.
+ */
+export declare function measuredLines(text: string): number[]
 export declare function addedLinesFromDiff(diffText: string): Record<string, AddedLine[]>
 export declare function parseCoverageReport(reportText: string): Record<string, number[]>
 export declare function waiverFromBody(body: string): string | null
-export declare function evaluateChangedLines(input: { diff: string; report: string; floor?: number }): ChangedLinesVerdict
+export declare function evaluateChangedLines(input: {
+  diff: string
+  report: string
+  floor?: number
+  /** Per-path file text at the diff's head; without it the line-local rule runs. */
+  sources?: Record<string, string>
+}): ChangedLinesVerdict
