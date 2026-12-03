@@ -109,11 +109,31 @@ function isTypeAtom(text) {
   return rest === ''
 }
 
+// #1411 S3: an inline object literal is a type when every member it holds is a
+// declaration member, so `{ retries: number; leaseMs: number }` and
+// `Array<{ day: string }>` read as annotations. A body that carries a value, a
+// call or an operator stays a value expression.
+function isObjectLiteralType(text) {
+  const t = text.trim()
+  if (!t.startsWith('{') || !t.endsWith('}')) return false
+  const body = t.slice(1, -1).trim()
+  if (body === '') return true
+  const members = splitTopLevel(body, ';').flatMap((part) => splitTopLevel(part, ','))
+  // Inside a type literal a member may be a literal type (`ok: true`, `code: 'x'`);
+  // the same shape on a value line stays measured, which is the residual ADR 0029
+  // records for `key: 'instance',`.
+  const literalMember = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*(?:'[^']*'|"[^"]*"|\d+(?:\.\d+)?|true|false)\s*[,;]?$/
+  return members.every((member) => member.trim() === '' || isDeclarationMember(member.trim()) || literalMember.test(member.trim()))
+}
+
 function isTypeExpression(text) {
   const t = text.trim()
   if (t === '') return false
+  if (isObjectLiteralType(t)) return true
   const parts = splitTopLevel(t, '|')
-  if (parts.length > 1) return parts.every((part) => isTypeAtom(part) || LITERAL_TYPE.test(part.trim()))
+  if (parts.length > 1) return parts.every((part) => isTypeExpression(part) || isTypeAtom(part) || LITERAL_TYPE.test(part.trim()))
+  const intersections = splitTopLevel(t, '&')
+  if (intersections.length > 1) return intersections.every((part) => isTypeExpression(part))
   return isTypeAtom(t)
 }
 
@@ -191,6 +211,145 @@ export function isMeasuredLine(line) {
   if (isCallSignature(trimmed)) return false
   if (!/[A-Za-z0-9_$]/.test(trimmed)) return false
   return true
+}
+
+// #1411: a line-shape rule cannot see across lines. The head `import type {`,
+// the wrapped `export interface X extends` and the open parameter list of a
+// method all sit on one line while the lines that finish them carry text a
+// line-local rule measures (`FromDb,`, `SecondStore {`, `attempt?: { … },`,
+// `): JobRow | undefined {`). Those lines are declarations: nothing executes
+// until the statement or the parameter list closes.
+//
+// The walker carries three states:
+//   - an `import` statement, from its head to its `} from '…'` line;
+//   - an `interface` head that wraps before its `{`;
+//   - an open parameter list inside an `interface` or an object initializer,
+//     whose closing line belongs to the head, including a body brace it opens.
+// Braces inside parentheses are type annotations and never open a block. A bare
+// call inside a function body is not a declaration head: the enclosing context
+// is `block`, and its argument lines stay measured.
+const MEMBER_HEAD = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^<>]*>)?\??\s*\(/
+
+// Blank strings and comments so their braces and parentheses cannot move the
+// state. The state spans lines for a block comment or a template literal.
+function scrubForStructure(line, state) {
+  let out = ''
+  let index = 0
+  while (index < line.length) {
+    const character = line[index]
+    if (state.blockComment) {
+      const end = line.indexOf('*/', index)
+      if (end === -1) return out
+      state.blockComment = false
+      index = end + 2
+      continue
+    }
+    if (state.quote !== '') {
+      const end = line.indexOf(state.quote, index)
+      if (end === -1) return out
+      out += state.quote
+      state.quote = ''
+      index = end + 1
+      continue
+    }
+    if (character === '/' && line[index + 1] === '/') break
+    if (character === '/' && line[index + 1] === '*') {
+      state.blockComment = true
+      index += 2
+      continue
+    }
+    if (character === "'" || character === '"' || character === '`') {
+      state.quote = character
+      out += character
+      index += 1
+      continue
+    }
+    out += character
+    index += 1
+  }
+  return out
+}
+
+// The measured line numbers of one file's text, 1-based. `isMeasuredLine` keeps
+// its one-line contract for callers that only have a line; this walker is the
+// contract the changed-lines gate reads when it can read the file.
+export function measuredLines(text) {
+  const raw = String(text ?? '').split('\n')
+  const measured = new Set()
+  const scan = { blockComment: false, quote: '' }
+  let importSpan = false
+  let interfaceHead = false
+  let pendingInterface = false
+  let paramsDepth = 0
+  let parens = 0
+  const contexts = []
+  const top = () => contexts[contexts.length - 1]
+  for (let index = 0; index < raw.length; index += 1) {
+    const line = raw[index]
+    const code = scrubForStructure(line, scan)
+    const trimmedCode = code.trim()
+    let exempt = false
+    if (paramsDepth > 0) {
+      exempt = true
+      paramsDepth += parenBalance(code)
+      if (paramsDepth <= 0) paramsDepth = 0
+    } else if (importSpan) {
+      exempt = true
+      if (/}?\s*from\s*['"]/.test(trimmedCode)) importSpan = false
+    } else if (interfaceHead) {
+      exempt = true
+      if (trimmedCode.includes('{')) interfaceHead = false
+    } else if (/^import\b/.test(trimmedCode) && !/^import\s*[.(]/.test(trimmedCode) && !/\bfrom\s*['"]/.test(trimmedCode) && trimmedCode.includes('{')) {
+      exempt = true
+      importSpan = true
+    } else if (/^(?:export\s+)?interface\b/.test(trimmedCode) && !trimmedCode.includes('{')) {
+      exempt = true
+      interfaceHead = true
+      pendingInterface = true
+    }
+
+    const before = parens
+    const balance = parenBalance(code)
+    const after = before + balance
+    // A member head whose parameter list is open on the line, inside an
+    // interface or an object initializer, is a declaration until that list
+    // closes. In a function body the same shape is a call and stays measured.
+    if (!exempt && before === 0 && after > 0 && (top() === 'interface' || top() === 'object') && MEMBER_HEAD.test(trimmedCode)) {
+      exempt = true
+      paramsDepth = after
+    }
+    if (!exempt && isMeasuredLine(line)) measured.add(index + 1)
+
+    // Walk the braces at paren depth 0: a `{` opens a context, a `}` closes it.
+    let depth = before
+    for (const character of code) {
+      if (character === '(') depth += 1
+      else if (character === ')') depth -= 1
+      else if (depth === 0 && character === '{') {
+        if (pendingInterface || /^(?:export\s+)?(?:interface|type)\b/.test(trimmedCode)) {
+          contexts.push('interface')
+          pendingInterface = false
+        } else if (/=\s*$/.test(trimmedCode.slice(0, trimmedCode.lastIndexOf('{')))) {
+          contexts.push('object')
+        } else {
+          contexts.push('block')
+        }
+      } else if (depth === 0 && character === '}') {
+        contexts.pop()
+      }
+    }
+    parens = after
+  }
+  return [...measured].sort((left, right) => left - right)
+}
+
+function parenBalance(code) {
+  let depth = 0
+  for (const character of code) {
+    if (character === '(') depth += 1
+    else if (character === ')') depth -= 1
+  }
+  return depth
 }
 
 // git C-quotes a path that holds a byte it will not print: `"a/src/lib/\346\227\245.ts"`.
@@ -345,9 +504,16 @@ export function waiverFromBody(body) {
 // Join the two inputs and answer. `measured` counts the added lines that are
 // code, `covered` the ones the report does not list as uncovered, and a
 // violation is a measured line the report does list.
-export function evaluateChangedLines({ diff, report, floor = 80 }) {
+export function evaluateChangedLines({ diff, report, floor = 80, sources = {} }) {
   const added = addedLinesFromDiff(diff)
   const uncoveredByPath = parseCoverageReport(report)
+  // #1411: when the caller can read the file at the head, a changed line is
+  // judged with the declaration state around it; without the file the line-local
+  // rule is still the contract.
+  const measuredByPath = {}
+  for (const path of Object.keys(added)) {
+    if (typeof sources[path] === 'string') measuredByPath[path] = new Set(measuredLines(sources[path]))
+  }
   let measured = 0
   let covered = 0
   const violations = []
@@ -358,8 +524,9 @@ export function evaluateChangedLines({ diff, report, floor = 80 }) {
     const listed = Object.hasOwn(uncoveredByPath, path)
     const uncovered = new Set(uncoveredByPath[path] ?? [])
     if (!listed) missing.push(path)
+    const perFile = measuredByPath[path]
     for (const entry of entries) {
-      if (!isMeasuredLine(entry.text)) continue
+      if (perFile !== undefined ? !perFile.has(entry.line) : !isMeasuredLine(entry.text)) continue
       measured += 1
       if (uncovered.has(entry.line) || !listed) violations.push({ path, line: entry.line })
       else covered += 1

@@ -11,6 +11,7 @@ import {
   addedLinesFromDiff,
   evaluateChangedLines,
   isMeasuredLine,
+  measuredLines,
   parseCoverageReport,
   waiverFromBody,
 } from '../scripts/lib/coverage-diff.mjs'
@@ -691,4 +692,120 @@ test('the ADR skip pointer names the line that exits 0, and the residual shapes 
   // The guard at `:143` is the only thing holding these out of the exemption.
   assert.equal(isMeasuredLine('  new (x: string): Foo'), true, 'a construct signature stays measured')
   assert.equal(isMeasuredLine('  get value(): string'), true, 'an accessor member stays measured')
+})
+
+// #1411: the classifier is line-local, so a declaration head that wraps leaves
+// its continuation lines in the changed-lines denominator. `measuredLines`
+// carries the declaration state across the lines of one file: a static import
+// statement, a wrapped `interface` head, and an open parameter list inside an
+// interface or an object initializer are declarations until the line that closes
+// them. The same fixture keeps a genuine multi-line expression and a bare
+// multi-line call measured, so the exemption is never file-granular.
+const DECLARATION_STATE_FIXTURE = `import type {
+  FirstRow, SecondRow
+} from './rows.js'
+export interface Wrapped extends FirstStore,
+  SecondStore {
+  cleanup(): { retries: number; leaseMs: number }
+  daily(since: string): Array<{ day: string }>
+  record(input: {
+    id: string
+    attempt?: { epoch: number; outcome: 'ok' | 'failed' },
+  }): void
+}
+const seam = {
+  claimNextQueued(
+    store: QueueStore,
+    options: { worker: string; leaseMs: number; maxActive: number },
+  ): JobRow | undefined {
+    const row = store
+      .claimQueuedJob(options.worker, options.leaseMs)
+    return row
+  },
+}
+export const { claimNextQueued } = seam
+function caller(store: QueueStore): JobRow | undefined {
+  store.claimQueuedJob(
+    'worker',
+    60_000,
+  )
+  return undefined
+}
+`
+
+test('#1411: a declaration head carries its continuation lines, in one file with real code', () => {
+  const lines = DECLARATION_STATE_FIXTURE.split('\n')
+  const measured = new Set(measuredLines(DECLARATION_STATE_FIXTURE))
+  const measuredOn = (needle: string) => {
+    const index = lines.findIndex((line: string) => line.includes(needle))
+    assert.notEqual(index, -1, `fixture lost the line containing ${needle}`)
+    return measured.has(index + 1)
+  }
+  // S1: an import statement is a declaration until its `} from '…'` line.
+  assert.equal(measuredOn('FirstRow, SecondRow'), false, 'S1 import member continuation')
+  assert.equal(measuredOn("} from './rows.js'"), false, 'S1 import closing line')
+  // S2: a wrapped `export interface` head and its `extends` continuation.
+  assert.equal(measuredOn('export interface Wrapped extends FirstStore,'), false, 'S2 interface head')
+  assert.equal(measuredOn('SecondStore {'), false, 'S2 extends continuation')
+  // S3: a call signature whose return type is an object literal or an array of one.
+  assert.equal(measuredOn('cleanup(): { retries: number; leaseMs: number }'), false, 'S3 inline object type')
+  assert.equal(measuredOn('daily(since: string): Array<{ day: string }>'), false, 'S3 array of object type')
+  // S4: a call signature whose parameter list is open on the line, and its close.
+  assert.equal(measuredOn('record(input: {'), false, 'S4 open parameter list')
+  assert.equal(measuredOn("attempt?: { epoch: number; outcome: 'ok' | 'failed' },"), false, 'S4 annotation continuation')
+  assert.equal(measuredOn('}): void'), false, 'S4 closing line belongs to the head')
+  // S5: the object-literal method head from #1404.
+  assert.equal(measuredOn('claimNextQueued('), false, 'S5 method head')
+  assert.equal(measuredOn('options: { worker: string; leaseMs: number; maxActive: number },'), false, 'S5 parameter continuation')
+  assert.equal(measuredOn('): JobRow | undefined {'), false, 'S5 head close with a body')
+  // The lines that do run, in the same file: the value line, the seam body and
+  // the destructured export.
+  assert.equal(measuredOn('const seam = {'), true, 'an object initializer is import-time code')
+  assert.equal(measuredOn('const row = store'), true, 'the method body runs')
+  assert.equal(measuredOn('.claimQueuedJob(options.worker, options.leaseMs)'), true, 'a multi-line expression stays measured')
+  assert.equal(measuredOn('export const { claimNextQueued } = seam'), true, 'a destructured export is code')
+  // (e): a bare call whose argument list spans lines, at statement start inside
+  // a function body, is not a declaration head.
+  assert.equal(measuredOn("store.claimQueuedJob("), true, 'a multi-line call in a function body stays measured')
+  assert.equal(measuredOn('function caller(store: QueueStore): JobRow | undefined {'), true, 'a function head with a body runs')
+})
+
+test('#1411: the live store is declarations only, and dispatch measures only its value lines', () => {
+  const store = readFileSync(fileURLToPath(new URL('../src/store.ts', import.meta.url)), 'utf8')
+  assert.deepEqual(measuredLines(store), [], 'every line of src/store.ts is a declaration no test can execute')
+  const dispatch = readFileSync(fileURLToPath(new URL('../src/jobs/dispatch.ts', import.meta.url)), 'utf8')
+  const dispatchLines = dispatch.split('\n')
+  const measured = measuredLines(dispatch).map((number: number) => (dispatchLines[number - 1] ?? '').trim())
+  assert.deepEqual(measured, [
+    'export const JOB_LEASE_MS = 5 * 60_000',
+    'const seam = {',
+    'if (store.countRunningJobs() >= options.maxActive) return undefined',
+    'return store.claimQueuedJob(options.worker, options.leaseMs)',
+    'export const { claimNextQueued } = seam',
+  ], 'only the import-time value lines and the seam body measure')
+})
+
+test('#1411: the gate classifies a changed line with its file, not by its text alone', () => {
+  const source = DECLARATION_STATE_FIXTURE
+  const lines = source.split('\n')
+  const target = lines.findIndex((line: string) => line.includes('SecondStore {')) + 1
+  const diff = `diff --git a/src/lib/seam.ts b/src/lib/seam.ts
+--- a/src/lib/seam.ts
++++ b/src/lib/seam.ts
+@@ -${target - 1},0 +${target},1 @@
++  SecondStore {
+`
+  const report = `# start of coverage report
+# file               | line % | branch % | funcs % | uncovered lines
+# src                |        |          |         |
+#  lib               |        |          |         |
+#   seam.ts          | 100.00 |   100.00 |  100.00 |
+# end of coverage report
+`
+  // Without the file, the line reads as code — the defect this card fixes.
+  assert.equal(evaluateChangedLines({ diff, report, floor: 80 }).measured, 1)
+  // With the file, the same line is a declaration continuation and the gate passes.
+  const withSource = evaluateChangedLines({ diff, report, floor: 80, sources: { 'src/lib/seam.ts': source } })
+  assert.equal(withSource.measured, 0)
+  assert.equal(withSource.code, 'NO_SOURCE_LINES')
 })

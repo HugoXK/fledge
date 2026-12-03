@@ -11,7 +11,7 @@
 // from `PR_BODY`; it is printed so the run log carries what waived it.
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { evaluateChangedLines, waiverFromBody } from './lib/coverage-diff.mjs'
+import { addedLinesFromDiff, evaluateChangedLines, waiverFromBody } from './lib/coverage-diff.mjs'
 
 function argument(name, fallback) {
   const index = process.argv.indexOf(name)
@@ -98,7 +98,29 @@ if (diffPath !== '') {
   fail('give --diff, or --base and --head')
 }
 
-const verdict = evaluateChangedLines({ diff, report, floor })
+// #1411: read the file at the head so a wrapped declaration head is judged with
+// the lines that belong to it. A path the run cannot read (deleted, renamed)
+// falls back to the line-local rule inside `evaluateChangedLines`.
+const sources = {}
+const fromGit = base !== '' && head !== ''
+for (const path of Object.keys(addedLinesFromDiff(diff))) {
+  // The line numbers are the diff's, so the file text must come from the same
+  // tree: the head commit when the diff was cut from git, the working tree when
+  // the caller handed us a diff file.
+  if (fromGit) {
+    const shown = spawnSync('git', ['show', `${head}:${path}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    if (shown.status === 0) sources[path] = shown.stdout
+  } else {
+    try {
+      sources[path] = readFileSync(path, 'utf8')
+    } catch {
+      // The diff can name a file this checkout no longer has; the line text is
+      // still the contract then.
+    }
+  }
+}
+
+const verdict = evaluateChangedLines({ diff, report, floor, sources })
 
 if (verdict.code === 'NO_SOURCE_LINES') {
   console.log('coverage-diff: skip — no executable changed lines under src/')
