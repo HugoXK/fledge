@@ -27,7 +27,7 @@ const GUARD_OK = JSON.stringify({ ok: true, checkedFiles: 0, reportedFiles: 0, f
 
 interface Review { login: string; state: string }
 
-async function fakeGithub(reviews: Review[], mergeRejected = false): Promise<{ url: string; merges: string[]; close: () => Promise<void> }> {
+async function fakeGithub(reviews: Review[], mergeRejected = false, author = 'maintainer-bob'): Promise<{ url: string; merges: string[]; close: () => Promise<void> }> {
   const merges: string[] = []
   const server = await startFakeServer((request, response) => {
     const method = request.method ?? 'GET'
@@ -38,6 +38,7 @@ async function fakeGithub(reviews: Review[], mergeRejected = false): Promise<{ u
         number: 9, html_url: PR_URL, title: 'fix', state: 'open',
         head: { ref: 'fledge/fix', sha: SHA_TIP }, base: { ref: 'main' },
         mergeable: true, mergeable_state: 'clean', draft: false, merged: false,
+        user: { login: author },
       })
       return
     }
@@ -75,7 +76,7 @@ async function fakeGithub(reviews: Review[], mergeRejected = false): Promise<{ u
   return { url: server.url, merges, close: server.close }
 }
 
-interface Routing { requiredOwners: string[]; rulePath: string | null; ruleLine: number | null; reviewer: string | null; fallbackReason: FallbackReason | null }
+interface Routing { requiredOwners: string[]; rulePath: string | null; ruleLine: number | null; reviewer: string | null; fallbackReason: FallbackReason | null; headSha?: string }
 
 interface Fixture {
   built: BuiltApp
@@ -86,8 +87,8 @@ interface Fixture {
   close: () => Promise<void>
 }
 
-async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean }): Promise<Fixture> {
-  const github = await fakeGithub(options.reviews, options.mergeRejected === true)
+async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean; author?: string }): Promise<Fixture> {
+  const github = await fakeGithub(options.reviews, options.mergeRejected === true, options.author)
   const store = new Store(':memory:')
   const base = testConfig()
   const config = testConfig({ github: { ...base.github, apiBase: github.url } })
@@ -104,7 +105,7 @@ async function fixture(options: { slug: string; reviews: Review[]; routing: Rout
   })
   store.updateJob(job.id, { status: 'succeeded', branch: 'fledge/fix', pr_url: PR_URL, verification_json: VERIFICATION, path_guard_json: GUARD_OK })
   if (options.routing !== null) {
-    insertReviewRouting(store, { repoId: repo.id, jobId: job.id, prUrl: PR_URL, ...options.routing, loadAtDecision: null })
+    insertReviewRouting(store, { repoId: repo.id, jobId: job.id, prUrl: PR_URL, headSha: SHA_TIP, ...options.routing, loadAtDecision: null })
   }
   const runner: Runner = new MockRunner()
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner, startScheduler: false })
@@ -164,21 +165,21 @@ test('the required owner\'s APPROVED review satisfies the gate, case-insensitive
   }
 })
 
-test('a recorded fallback lifts the requirement and reports its token', async () => {
+test('a no-rule fallback lifts the requirement and reports its token', async () => {
   const s = await fixture({
     slug: 'fallback-recorded',
     reviews: [],
-    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: 'maintainer-bob', fallbackReason: 'owner-overloaded' },
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
   })
   try {
     const result = await merge(s)
     assert.equal(result.ok, true, `a recorded fallback must be honoured: ${result.message ?? ''}`)
     assert.equal(s.github.merges.length, 1)
-    assert.match(result.fallback ?? '', /owner-overloaded/, 'the gate result carries the fallback token')
+    assert.match(result.fallback ?? '', /no-rule-maintainer-fallback/, 'the gate result carries the fallback token')
     assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 0)
     const recorded = audited(s.store, 'job.merge_ownership_fallback')
     assert.equal(recorded.length, 1, 'the merge record can quote the token it merged under')
-    assert.match(recorded[0]?.detail ?? '', /owner-overloaded/)
+    assert.match(recorded[0]?.detail ?? '', /no-rule-maintainer-fallback/)
   } finally {
     await s.close()
   }
@@ -188,7 +189,7 @@ test('a fallback row is written only when the merge itself succeeded', async () 
   const s = await fixture({
     slug: 'fallback-merge-rejected',
     reviews: [],
-    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: 'maintainer-bob', fallbackReason: 'owner-overloaded' },
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
     mergeRejected: true,
   })
   try {
@@ -199,6 +200,146 @@ test('a fallback row is written only when the merge itself succeeded', async () 
       audited(s.store, 'job.merge_ownership_fallback').length, 0,
       'no row may say the merge stood on the fallback when the merge did not happen',
     )
+  } finally {
+    await s.close()
+  }
+})
+
+test('a decision taken at another tip is refused with its own code', async () => {
+  const s = await fixture({
+    slug: 'stale-decision',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null, headSha: SHA_OLD },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'a decision for an earlier tip cannot release the current one')
+    assert.equal(result.code, 'OWNERSHIP_DECISION_STALE')
+    assert.equal(s.github.merges.length, 0)
+    assert.equal(audited(s.store, 'job.ownership_decision_stale').length, 1)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a row written before the tip was recorded is refused as stale, not trusted', async () => {
+  const s = await fixture({
+    slug: 'legacy-row',
+    reviews: [{ login: 'alice', state: 'APPROVED' }],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null, headSha: null as unknown as string },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'an untied decision is not a decision')
+    assert.equal(result.code, 'OWNERSHIP_DECISION_STALE')
+    assert.equal(s.github.merges.length, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a failed routing decision refuses instead of reading as no requirement', async () => {
+  const s = await fixture({
+    slug: 'routing-unavailable',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: null, fallbackReason: 'routing-unavailable' },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'an unavailable decision is never a pass')
+    assert.equal(result.code, 'OWNERSHIP_DECISION_UNAVAILABLE')
+    assert.equal(s.github.merges.length, 0)
+    assert.equal(audited(s.store, 'job.ownership_decision_unavailable').length, 1)
+  } finally {
+    await s.close()
+  }
+})
+
+test('the author of the pull request is not required to approve it', async () => {
+  const s = await fixture({
+    slug: 'author-owner',
+    author: 'alice',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, true, 'GitHub never lets an author approve their own change, so a sole author-owner is exempt')
+    assert.equal(s.github.merges.length, 1)
+    const audits = audited(s.store, 'job.ownership_author_exemption')
+    assert.equal(audits.length, 1, 'the exemption is recorded, never silent')
+    assert.match(audits[0]?.detail ?? '', /author-owner/)
+  } finally {
+    await s.close()
+  }
+})
+
+test('the author is removed from the owner list but the other owners still gate the merge', async () => {
+  const s = await fixture({
+    slug: 'author-plus-owner',
+    author: 'alice',
+    reviews: [{ login: 'alice', state: 'APPROVED' }],
+    routing: { requiredOwners: ['alice', 'bob'], rulePath: 'CODEOWNERS', ruleLine: 3, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'the author\'s own approval cannot stand for another owner')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.match(result.detail ?? '', /bob/)
+    assert.doesNotMatch(result.detail ?? '', /alice/, 'the author is not named as a required approver')
+    assert.equal(s.github.merges.length, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a matched-rule fallback never lifts the requirement: owner-overloaded still needs its owners', async () => {
+  const s = await fixture({
+    slug: 'owner-overloaded',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 5, reviewer: 'maintainer-bob', fallbackReason: 'owner-overloaded' },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'a busy owner is not a bypass')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.match(result.detail ?? '', /@alice/)
+    assert.match(result.detail ?? '', /owner-overloaded/)
+    assert.equal(s.github.merges.length, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('an owner named only by an address refuses with its own code', async () => {
+  const s = await fixture({
+    slug: 'owner-unavailable',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 7, reviewer: 'maintainer-bob', fallbackReason: 'owner-unavailable' },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'OWNERSHIP_OWNER_UNAVAILABLE')
+    assert.match(result.detail ?? '', /CODEOWNERS:7/, 'the detail names the rule to fix')
+    assert.equal(s.github.merges.length, 0)
+    assert.equal(audited(s.store, 'job.ownership_decision_unavailable').length + audited(s.store, 'job.ownership_approval_missing').length, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a routing-budget row refuses with its own code', async () => {
+  const s = await fixture({
+    slug: 'routing-budget',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'routing-budget' },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'OWNERSHIP_ROUTING_BUDGET')
+    assert.equal(s.github.merges.length, 0)
   } finally {
     await s.close()
   }

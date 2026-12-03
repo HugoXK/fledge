@@ -18,6 +18,7 @@ import { REVIEW_LOAD_LIMIT, buildReviewPacket, changedPathsFromListing, queueRou
 import { encryptSecret } from '../src/lib/secrets.js'
 import { GithubApp } from '../src/repos/app.js'
 import { json, makeTerminalJob, makeUser, startFakeServer, testConfig } from './helpers.js'
+const TIP = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
 
 const AUTH = { '.github/CODEOWNERS': '/src/auth/ @Auth-Owner\n/src/jobs/ @jobs-owner\n' }
 
@@ -193,7 +194,7 @@ function routingFixture(): {
   jobId: string
   repoId: string
   prUrl: string
-  reader: { codeowners: () => Promise<Record<string, string>>; changedPaths: () => Promise<{ paths: string[]; complete: boolean }> }
+  reader: { codeowners: () => Promise<Record<string, string>>; changedPaths: () => Promise<{ paths: string[]; complete: boolean }>; headSha: () => Promise<string> }
 } {
   const store = new Store(':memory:')
   const user = makeUser(store)
@@ -206,7 +207,7 @@ function routingFixture(): {
     jobId: job.id,
     repoId: repo.id,
     prUrl,
-    reader: { codeowners: async () => AUTH, changedPaths: async () => ({ paths: ['src/auth/session.ts'], complete: true }) },
+    reader: { codeowners: async () => AUTH, changedPaths: async () => ({ paths: ['src/auth/session.ts'], complete: true }), headSha: async () => TIP },
   }
 }
 
@@ -236,7 +237,7 @@ test('the routing row exists before the review job is enqueued', async () => {
   }
 })
 
-test('a refused enqueue removes the decision instead of leaving a phantom review', async () => {
+test('a refused enqueue keeps an unavailable decision so the merge gate cannot pass on absence', async () => {
   const fixture = routingFixture()
   try {
     await queueRoutedReview({
@@ -245,7 +246,10 @@ test('a refused enqueue removes the decision instead of leaving a phantom review
       reader: fixture.reader,
       enqueue: async () => ({ ok: false, error: 'busy', code: 'JOB_ACTIVE' }),
     })
-    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined)
+    const row = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
+    assert.ok(row !== undefined, 'the decision survives the refused enqueue as an unavailable one')
+    assert.equal(row.fallback_reason, 'routing-unavailable')
+    assert.deepEqual(row.required_owners, [], 'no owner is left over from a decision nobody dispatched')
   } finally {
     fixture.store.close()
   }
@@ -263,6 +267,7 @@ test('a failed read queues the review without inventing an owner', async () => {
           throw new Error('github down')
         },
         changedPaths: async () => ({ paths: [], complete: true }),
+        headSha: async () => TIP,
       },
       enqueue: async () => {
         enqueued = true
@@ -270,7 +275,10 @@ test('a failed read queues the review without inventing an owner', async () => {
       },
     })
     assert.equal(enqueued, true, 'the review is not blocked by a routing read')
-    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no decision is fabricated')
+    const row = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
+    assert.ok(row !== undefined, 'the failed decision is recorded, not left absent')
+    assert.equal(row.fallback_reason, 'routing-unavailable')
+    assert.equal(row.head_sha, TIP, 'the row carries the head it was attempted at')
   } finally {
     fixture.store.close()
   }
@@ -291,6 +299,7 @@ test('an incomplete changed-file list queues without recording a partial decisio
       reader: {
         codeowners: async () => AUTH,
         changedPaths: async () => ({ paths: ['src/auth/session.ts'], complete: false }),
+        headSha: async () => TIP,
       },
       enqueue: async () => {
         enqueued += 1
@@ -298,7 +307,9 @@ test('an incomplete changed-file list queues without recording a partial decisio
       },
     })
     assert.equal(enqueued, 1, 'the review is still queued')
-    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no decision is recorded from a prefix of the change')
+    const stored = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
+    assert.ok(stored !== undefined, 'the prefix is recorded as unavailable, not as a decision')
+    assert.equal(stored.fallback_reason, 'routing-unavailable', 'a prefix never becomes an owner list')
     const actions = fixture.store.all<{ action: string; detail: string }>("SELECT action, detail FROM audit_log WHERE action LIKE 'review.%'")
     const refusal = actions.find((row) => row.action === 'review.routing_unavailable')
     assert.ok(refusal !== undefined, 'the incomplete listing is audited as an unavailable read')
@@ -364,6 +375,14 @@ test('the GitHub-backed reader carries the cap flag through the production call 
       }
       return json(response, 200, [])
     }
+    if (/^\/repos\/octo\/(capped|whole)\/pulls\/\d+$/.test(url.pathname)) {
+      return json(response, 200, {
+        number: 1, html_url: 'https://github.example/o/r/pull/1', title: 'x', state: 'open',
+        head: { ref: 'fledge/fix', sha: TIP }, base: { ref: 'main' },
+        mergeable: true, mergeable_state: 'clean', draft: false, merged: false, changed_files: 1,
+        user: { login: 'author-one' },
+      })
+    }
     if (url.pathname.startsWith('/repos/octo/whole/contents/')) {
       return json(response, 200, { content: codeowners, encoding: 'base64' })
     }
@@ -422,7 +441,10 @@ test('the GitHub-backed reader carries the cap flag through the production call 
 
     const capped = await queue('capped', 3)
     assert.equal(capped.enqueued, 1, 'the capped listing still queues its review')
-    assert.equal(getReviewRouting(store, 'repo_capped_reader', capped.prUrl), undefined, 'no decision is recorded from a capped listing')
+    const cappedRow = getReviewRouting(store, 'repo_capped_reader', capped.prUrl)
+    assert.ok(cappedRow !== undefined, 'the capped listing records an unavailable decision, not a missing one')
+    assert.equal(cappedRow.fallback_reason, 'routing-unavailable', 'a capped listing never becomes an owner list')
+    assert.equal(cappedRow.head_sha, TIP, 'the unavailable row names the head it was attempted at')
     const refusal = store
       .all<{ detail: string }>("SELECT detail FROM audit_log WHERE action = 'review.routing_unavailable'")
       .at(-1)
@@ -434,6 +456,7 @@ test('the GitHub-backed reader carries the cap flag through the production call 
     const decision = getReviewRouting(store, 'repo_whole_reader', whole.prUrl)
     assert.ok(decision !== undefined, 'a whole listing still produces a decision')
     assert.equal(decision.reviewer, 'jobs-owner', 'the decision sees every path the client returned')
+    assert.equal(decision.head_sha, TIP, 'the decision is bound to the head it was taken at')
     assert.equal(decision.fallback_reason, null)
   } finally {
     store.close()
@@ -487,7 +510,7 @@ test('an over-budget decision audits `review.routing_budget` and still queues th
     await queueRoutedReview({
       store: fixture.store,
       jobId: fixture.jobId,
-      reader: { codeowners: async () => files, changedPaths: async () => ({ paths: changedPaths, complete: true }) },
+      reader: { codeowners: async () => files, changedPaths: async () => ({ paths: changedPaths, complete: true }), headSha: async () => TIP },
       enqueue: async () => {
         enqueued += 1
         return { ok: true }
@@ -521,9 +544,11 @@ test('a decision reads the located CODEOWNERS once, however many paths it judges
   assert.deepEqual(decision.requiredOwners, ['root'])
 })
 
-// #1395 Security ④: an enqueue that throws is a refusal, not an escape. The
-// stored decision must not outlive the review job that was never created.
-test('an enqueue that throws removes the decision instead of leaving it behind', async () => {
+// #1395 Security ④, #1396: an enqueue that throws is a refusal, not an escape.
+// The stored decision must not outlive the review job that was never created as
+// a *decision* — but it must not vanish either, or the merge gate reads the
+// absence as "nothing was required".
+test('an enqueue that throws leaves an unavailable decision, not an absence', async () => {
   const fixture = routingFixture()
   try {
     await queueRoutedReview({
@@ -534,7 +559,9 @@ test('an enqueue that throws removes the decision instead of leaving it behind',
         throw new Error('store is locked')
       },
     })
-    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'no row survives a throw')
+    const row = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
+    assert.ok(row !== undefined, 'a row survives so the gate cannot read a pass')
+    assert.equal(row.fallback_reason, 'routing-unavailable')
   } finally {
     fixture.store.close()
   }

@@ -8,9 +8,9 @@
 import type { Config } from '../config.js'
 import type { RepoRow, Store } from '../db.js'
 import {
-  deleteReviewRouting,
   getReviewRoutingByJob,
   insertReviewRouting,
+  markReviewRoutingUnavailable,
   reviewRoutingLoad,
   type ReviewRoutingRow,
   type FallbackReason,
@@ -141,6 +141,8 @@ export function changedPathsFromListing(listed: { files: { filename: string }[];
 export interface RoutingReader {
   codeowners(repo: RepoRow, ref: string): Promise<Readonly<Record<string, string>>>
   changedPaths(repo: RepoRow, prUrl: string): Promise<ChangedPaths>
+  /** The pull-request head the decision is taken at; stored on the row. */
+  headSha(repo: RepoRow, prUrl: string): Promise<string>
 }
 
 export interface QueueRoutedReviewInput {
@@ -185,6 +187,13 @@ function githubReader(input: QueueRoutedReviewInput): RoutingReader {
       const listed = await github.listPullRequestFiles(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
       return changedPathsFromListing(listed)
     },
+    async headSha(repo, prUrl) {
+      const parsed = parsePrUrl(repo, prUrl, config.github.apiBase)
+      if (!parsed.ok) throw new Error(parsed.reason)
+      const github = await clientFor(repo)
+      const pr = await github.getPullRequest(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
+      return pr.headSha
+    },
   }
 }
 
@@ -202,11 +211,19 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
   if (repo === undefined || repo.reviewer_enabled !== 1 || repo.can_review !== 1) return
   if (input.store.activeJobForRepo(repo.id) !== undefined) return
   const workItem = job.work_item_id === null ? {} : { workItemId: job.work_item_id }
+  const reviewJobId = `job_${randomToken(10)}`
   let packet: ReviewPacket
   let changedPathCount = 0
+  let headSha: string | null = null
+  const reader = input.reader ?? githubReader(input)
   try {
-    const reader = input.reader ?? githubReader(input)
-    const [files, changed] = await Promise.all([reader.codeowners(repo, job.base_branch ?? repo.default_branch), reader.changedPaths(repo, job.pr_url)])
+    // The head is read first and on its own: when `CODEOWNERS` or the file walk
+    // fails, the unavailable row can still name the tip the attempt was made at.
+    headSha = await reader.headSha(repo, job.pr_url)
+    const [files, changed] = await Promise.all([
+      reader.codeowners(repo, job.base_branch ?? repo.default_branch),
+      reader.changedPaths(repo, job.pr_url),
+    ])
     if (!changed.complete) {
       // A capped listing is a prefix of the change, so a decision from it would
       // leave every file past the cap unmatched and silently record the packet
@@ -223,8 +240,23 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     })
   } catch (error) {
     const message = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
-    log.warn('review routing read failed; review queued without a decision', { repo: repo.id, error: message })
+    log.warn('review routing read failed; review queued with an unavailable decision', { repo: repo.id, error: message })
     input.store.audit(job.user_id, 'review.routing_unavailable', `${job.id}: ${message}`)
+    // #1396: an absent row used to read as "nothing was required", so a read
+    // failure was a silent pass. The row is written with `routing-unavailable`:
+    // the merge gate refuses on it, and the state is distinguishable from a
+    // repository that never routed reviews at all.
+    try {
+      insertReviewRouting(input.store, {
+        repoId: repo.id, jobId: reviewJobId, prUrl: job.pr_url, requiredOwners: [],
+        rulePath: null, ruleLine: null, reviewer: null, fallbackReason: 'routing-unavailable',
+        loadAtDecision: null, headSha, decidedAt: nowIso(),
+      })
+    } catch (storeError) {
+      const shown = redact(String(storeError instanceof Error ? storeError.message : storeError)).slice(0, 300)
+      log.error('unavailable routing decision was not stored', { repo: repo.id, error: shown })
+      input.store.audit(job.user_id, 'review.routing_failed', `${job.id}: ${shown}`)
+    }
     await input.enqueue(repo, workItem)
     return
   }
@@ -234,12 +266,12 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     log.warn('review routing decision exceeds the matching budget; maintainer fallback', { repo: repo.id, paths: changedPathCount })
     input.store.audit(job.user_id, 'review.routing_budget', `${job.id}: ${String(changedPathCount)} changed paths over the matching budget; maintainer fallback`)
   }
-  const reviewJobId = `job_${randomToken(10)}`
   try {
     insertReviewRouting(input.store, {
       repoId: repo.id,
       jobId: reviewJobId,
       prUrl: job.pr_url,
+      headSha,
       decidedAt: nowIso(),
       ...packet,
     })
@@ -257,17 +289,17 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     // outlive the review job that never existed, or the next decision counts a
     // reviewer as loaded by a job nobody can see.
     const message = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
-    deleteReviewRouting(input.store, reviewJobId)
+    markReviewRoutingUnavailable(input.store, reviewJobId)
     input.store.audit(job.user_id, 'review.queue_failed', `${job.id}: ${message}`)
-    log.warn('review routing row removed after the enqueue threw', { repo: repo.id, error: message })
+    log.warn('review routing row marked unavailable after the enqueue threw', { repo: repo.id, error: message })
     return
   }
   if (result.ok) {
     input.store.audit(job.user_id, 'review.auto_queued', `${job.id} -> ${result.job?.id ?? ''}`)
     return
   }
-  deleteReviewRouting(input.store, reviewJobId)
-  log.warn('review routing row removed after a refused enqueue', { repo: repo.id, code: result.code ?? 'unknown' })
+  markReviewRoutingUnavailable(input.store, reviewJobId)
+  log.warn('review routing row marked unavailable after a refused enqueue', { repo: repo.id, code: result.code ?? 'unknown' })
 }
 
 /** The stored decision for a review job, for the job page (#1397). */

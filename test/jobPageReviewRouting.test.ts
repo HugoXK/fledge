@@ -25,6 +25,7 @@ function routing(overrides: Partial<ReviewRoutingRow> = {}): ReviewRoutingRow {
     reviewer: 'alice',
     fallback_reason: null,
     load_at_decision: 0,
+    head_sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
     decided_at: EPOCH,
     ...overrides,
   }

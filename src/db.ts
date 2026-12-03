@@ -1,5 +1,5 @@
 import { SqliteDialect } from './db/sqlite.js'
-import { REVIEW_ROUTING_DDL } from './db/reviewRouting.js'
+import { REVIEW_ROUTING_DDL, migrateReviewRoutingColumns } from './db/reviewRouting.js'
 import type { SqlDialect } from './db/dialect.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname } from 'node:path'
@@ -2838,7 +2838,7 @@ export class Store {
     this.migratePrincipalColumns()
     this.migrateReleaseColumns()
     this.migrateTestRunsShape()
-    this.migrateProjectMemoryColumns()
+    this.migrateProjectMemoryColumns(); migrateReviewRoutingColumns(this)
     this.migrateIndexes()
     this.backfillTokenRepoIds()
     this.migrateModelsV2()

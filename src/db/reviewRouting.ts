@@ -6,7 +6,7 @@
 import { nowIso } from '../lib/time.js'
 
 /** The machine tokens the row may carry. Exactly one, or none. */
-export const FALLBACK_REASONS = ['owner-unavailable', 'owner-overloaded', 'no-rule-maintainer-fallback', 'team-entry-unexpanded', 'routing-budget'] as const
+export const FALLBACK_REASONS = ['owner-unavailable', 'owner-overloaded', 'no-rule-maintainer-fallback', 'team-entry-unexpanded', 'routing-budget', 'routing-unavailable'] as const
 export type FallbackReason = (typeof FALLBACK_REASONS)[number]
 
 /** The SQLite DDL, embedded into `SCHEMA` by `src/db.ts`. */
@@ -22,12 +22,27 @@ CREATE TABLE IF NOT EXISTS review_routing (
   reviewer TEXT,
   fallback_reason TEXT,
   load_at_decision INTEGER,
+  head_sha TEXT,
   decided_at TEXT NOT NULL,
   UNIQUE (job_id, pr_url)
 );
 CREATE INDEX IF NOT EXISTS review_routing_pr_idx ON review_routing (repo_id, pr_url);
 CREATE INDEX IF NOT EXISTS review_routing_reviewer_idx ON review_routing (reviewer);
 `
+
+/**
+ * #1396: the row is bound to the head it decided at, so a push that grows the
+ * diff cannot merge on a decision taken for an earlier tree. Rows written before
+ * the column existed carry NULL and the merge gate refuses them as stale: a
+ * decision nobody can tie to a tip is not a decision. The DDL above is what a new
+ * database gets; this is the same shape for one that already exists.
+ */
+export function migrateReviewRoutingColumns(store: { all<T>(sql: string, ...params: unknown[]): T[]; exec(sql: string): void }): void {
+  const columns = store.all<{ name: string }>('PRAGMA table_info(review_routing)')
+  if (!columns.some((column) => column.name === 'head_sha')) {
+    store.exec('ALTER TABLE review_routing ADD COLUMN head_sha TEXT')
+  }
+}
 
 export interface ReviewRoutingRow {
   id: number
@@ -42,6 +57,8 @@ export interface ReviewRoutingRow {
   reviewer: string | null
   fallback_reason: FallbackReason | null
   load_at_decision: number | null
+  /** The pull-request head the decision was taken at; null on pre-#1396 rows. */
+  head_sha: string | null
   decided_at: string
 }
 
@@ -55,6 +72,8 @@ export interface ReviewRoutingInput {
   reviewer: string | null
   fallbackReason: FallbackReason | null
   loadAtDecision: number | null
+  /** The head the decision was taken at. A merge at another head is refused. */
+  headSha?: string | null
   decidedAt?: string
 }
 
@@ -89,14 +108,14 @@ function decode(row: Row): ReviewRoutingRow {
 export function insertReviewRouting(store: ReviewRoutingStore, input: ReviewRoutingInput): ReviewRoutingRow {
   const token = input.fallbackReason
   if (token !== null && !FALLBACK_REASONS.includes(token)) throw new Error(`unknown fallback reason: ${token}`)
-  if (token !== null && input.reviewer === null && token !== 'no-rule-maintainer-fallback') {
+  if (token !== null && input.reviewer === null && token !== 'no-rule-maintainer-fallback' && token !== 'routing-unavailable') {
     throw new Error(`fallback ${token} must name the fallback reviewer`)
   }
   if (token === null && input.reviewer === null) throw new Error('a decision with no fallback must name a reviewer')
   store.run(
     `INSERT INTO review_routing
-      (repo_id, job_id, pr_url, required_owners, rule_path, rule_line, reviewer, fallback_reason, load_at_decision, decided_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (repo_id, job_id, pr_url, required_owners, rule_path, rule_line, reviewer, fallback_reason, load_at_decision, head_sha, decided_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (job_id, pr_url) DO NOTHING`,
     input.repoId,
     input.jobId,
@@ -107,11 +126,28 @@ export function insertReviewRouting(store: ReviewRoutingStore, input: ReviewRout
     input.reviewer,
     input.fallbackReason,
     input.loadAtDecision,
+    input.headSha ?? null,
     input.decidedAt ?? nowIso(),
   )
   const row = getReviewRoutingByJob(store, input.jobId)
   if (row === undefined) throw new Error(`review routing row ${input.jobId} was not stored`)
   return row
+}
+
+/**
+ * #1396: a decision that could not be taken must not read as "nothing was
+ * required". The row stays, carrying `routing-unavailable`, so the merge gate
+ * refuses with its own code instead of passing on an absent row. The owner list
+ * is cleared: nobody was matched, and a stale list would outlive its cause.
+ */
+export function markReviewRoutingUnavailable(store: ReviewRoutingStore, jobId: string): void {
+  store.run(
+    `UPDATE review_routing
+        SET required_owners = '[]', rule_path = NULL, rule_line = NULL, reviewer = NULL,
+            fallback_reason = 'routing-unavailable', load_at_decision = NULL
+      WHERE job_id = ?`,
+    jobId,
+  )
 }
 
 /** The decision for this repository's pull request, regardless of which job wrote it. */

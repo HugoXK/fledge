@@ -221,6 +221,18 @@ export const ENQUEUE_REFUSAL_CODES = [
   // point: a refusal a reader can act on is a code with both languages, not a
   // prose line written at the call site.
   'OWNERSHIP_APPROVAL_MISSING',
+  // #1396 review: the recorded decision no longer matches the tree it would
+  // land on, and a decision taken at no tip at all, are refusals of their own:
+  // an operator has to tell "the owner has not approved" from "ask for a new
+  // decision", which is what a push after the decision needs.
+  'OWNERSHIP_DECISION_STALE',
+  'OWNERSHIP_DECISION_UNAVAILABLE',
+  // #1396 review (Product ruling (a)): a matched-rule fallback never lifts the
+  // owner requirement, so each token that refuses needs its own code — an
+  // operator has to tell "the rule named no login" from "the match was too
+  // expensive to run" and from "the owners are busy".
+  'OWNERSHIP_OWNER_UNAVAILABLE',
+  'OWNERSHIP_ROUTING_BUDGET',
 ] as const
 
 export type EnqueueRefusalCode = (typeof ENQUEUE_REFUSAL_CODES)[number]
@@ -293,6 +305,13 @@ export const REFUSAL_SENTENCES: Record<EnqueueRefusalCode, [string, string]> = {
   // only a team. The sentence stays about the merge, because that is the step it
   // stopped; the card's other requirements are not this sentence's business.
   OWNERSHIP_APPROVAL_MISSING: ['CODEOWNERS 要求的负责人还没有批准，合并已阻止：{detail}。', 'The owner the matched CODEOWNERS rule requires has not approved, so the merge is blocked: {detail}.'],
+  // #1396 review: the recorded decision is bound to the head it was taken at, so
+  // a later push needs its own decision; and a decision that could not be taken
+  // is its own state, never a silent pass.
+  OWNERSHIP_DECISION_STALE: ['负责人判定是在另一个提交上做出的（{detail}），请对这个 PR 的新提交重新判定后再合并。', 'The ownership decision was taken at another commit ({detail}), so a new decision is needed at this pull request head before it can merge.'],
+  OWNERSHIP_DECISION_UNAVAILABLE: ['读取 CODEOWNERS 或改动文件失败，负责人判定没有做出（{detail}），合并已阻止。', 'The ownership decision could not be taken because reading CODEOWNERS or the changed files failed ({detail}), so the merge is blocked.'],
+  OWNERSHIP_OWNER_UNAVAILABLE: ['CODEOWNERS 匹配到的条目没有可用的 GitHub 账号（{detail}），合并已阻止：请修正 CODEOWNERS，或直接在 GitHub 上合并。', 'The matched CODEOWNERS entry names no resolvable GitHub login ({detail}), so the merge is blocked: fix CODEOWNERS, or merge on GitHub where Fledge is not the actor.'],
+  OWNERSHIP_ROUTING_BUDGET: ['改动规模超出负责人匹配预算（{detail}），负责人要求仍然成立，合并已阻止。', 'The change is over the ownership matching budget ({detail}), so the owner requirement still stands and the merge is blocked.'],
 }
 
 const BRANCH_EMPTY: [string, string] = ['目标分支不存在或不可访问。', 'The target branch does not exist, or this account cannot read it.']

@@ -220,12 +220,24 @@ rows whose review job is still queued or running; a reviewer at two open reviews
 is skipped only with `owner-overloaded` and the figure that triggered it. The
 dispatch identity is unchanged: #1396 makes the recorded owner's approval
 load-bearing in the merge gate and #1397 renders the row. `tryMerge` reads the
-newest row for the pull request — never the live file — and refuses with
-`OWNERSHIP_APPROVAL_MISSING` when a required owner has no `APPROVED` review
-(logins compared case-insensitively, `COMMENTED` never counting); a generic
-maintainer approval does not substitute, a recorded fallback token lifts the
-requirement and is quoted in the merge record, and a `team-entry-unexpanded`
-row refuses rather than fall through to that approval. `requiredPass` is
+pull request's newest row — never the live file — and honours it only at the head
+it decided (`head_sha`); it refuses with `OWNERSHIP_APPROVAL_MISSING` when a
+required owner has no `APPROVED` review (logins compared case-insensitively,
+`COMMENTED` never counting). One approval from any owner across the union of all
+matched rules satisfies the gate, and a refusal quotes the first matched rule's
+`path:line`. A merge at another tip refuses with `OWNERSHIP_DECISION_STALE` even
+when the push only added an owned path, and a row written before the column
+existed counts as stale. Only a `no-rule-maintainer-fallback` row lifts the requirement, because
+no rule matched and there is no owner to require; every token a matched rule set
+refuses — `team-entry-unexpanded`, `owner-unavailable` (with its rule locator),
+`routing-budget`, and `owner-overloaded` (its owners are required, and the token
+is quoted when they have not approved). `routing-unavailable`, written when the
+routing read or the enqueue failed, refuses with `OWNERSHIP_DECISION_UNAVAILABLE`:
+an absent row means the repository never routed reviews, never that a decision
+failed. The pull request author is never a required approver — GitHub does not let
+an author approve their own change — so the author is removed from the owner list
+first; when that empties it the requirement is exempt and the merge audits
+`job.ownership_author_exemption` with the `author-owner` token. `requiredPass` is
 untouched: ownership adds a requirement, it does not replace the reviewer
 identity. `CODEOWNERS`
 is untrusted input, so matching is a bounded dynamic program rather than a

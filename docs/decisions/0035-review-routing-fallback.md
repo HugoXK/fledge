@@ -57,10 +57,13 @@ or `deploy/` lands with whichever maintainer happens to pick it up.
    ~2×10¹⁰-slot shape, which would run for over two minutes. A new matcher
    changes that rate, so the constant is pinned by a test rather than left to
    drift with the comment (#1395 Security ⑥).
-6. **The row is written before the review job is used.** The decision is inserted
-   with the review job id before that job is enqueued; a refused enqueue removes
-   the row again, and a failed insert refuses the transition rather than leaving
-   an assignment with no record.
+6. **The row is written before the review job is used, and it outlives a refused
+   enqueue as an unavailable decision.** The decision is inserted with the review
+   job id before that job is enqueued; a refused or throwing enqueue rewrites the
+   row to `routing-unavailable` (#1396 review) instead of deleting it, and a
+   failed insert refuses the transition rather than leaving an assignment with no
+   record. Deleting it made the absence indistinguishable from a repository that
+   never routed reviews, which the merge gate reads as "nothing was required".
 7. **The assigned reviewer does not change the dispatch identity in this slice.**
    The bridge still runs the review with its own reviewer session. What this
    slice adds is the record; #1396 makes the recorded owner's `APPROVED` review
@@ -87,6 +90,40 @@ exists to preserve.
 - The packet has one rule path and one line even when a pull request touches
   several matched rules; `required_owners` is the union, in changed-path order,
   and the stored rule is the first match. The gate (#1396) compares against
-  `required_owners`, so the union is the load-bearing field.
+  `required_owners`, so the union is the load-bearing field: **one `APPROVED`
+  review from any owner across the union of all matched rules satisfies the
+  gate**, and a refusal quotes the first matched rule's `path:line`, not the
+  whole set. Per-rule approval — every matched rule needing its own owner — is a
+  product change with a real cost (a pull request touching five owned areas would
+  need five approvals), so it is not what this slice implements.
 - Reverting this change removes a table and one call site; no existing row or
   check reads it.
+
+## The merge gate (#1396)
+
+The gate reads the row, never the live file, and applies these rules:
+
+- **Only a no-rule fallback lifts the requirement.** `no-rule-maintainer-fallback`
+  means no rule matched, so there is no owner to require and the maintainer is a
+  legitimate stand-in; the token is still quoted in the merge record. Every token
+  set by a *matched* rule refuses: `team-entry-unexpanded` (no approvable
+  identity), `owner-unavailable` (the matched entry names no resolvable login),
+  `routing-budget` (the match was too costly to run), and `owner-overloaded`
+  (the owners exist and are merely busy — their approval is required, and the
+  token is quoted when it is missing). The fallback substitutes the reviewer,
+  never the requirement.
+- **The row is bound to the head it decided at.** `head_sha` records the pull
+  request tip at decision time; a merge at another tip refuses with
+  `OWNERSHIP_DECISION_STALE`, including a row written before the column existed
+  (it carries NULL). A later decision at the new tip writes a new row, which is
+  the answer that applies.
+- **A failed decision refuses.** `routing-unavailable` is written by the routing
+  slice when the read or the enqueue fails, so the gate refuses with
+  `OWNERSHIP_DECISION_UNAVAILABLE` instead of treating an absent row as "no
+  requirement". An absent row still means the repository never routed reviews.
+- **The pull request author is never a required approver.** GitHub does not let
+  an author approve their own change, so the author is removed from the owner
+  list before the approval check. When that empties the list, the requirement is
+  exempt and the merge audits `job.ownership_author_exemption` with the
+  `author-owner` token; a maintainer who is the recorded owner of their own pull
+  request can therefore still merge.

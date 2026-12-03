@@ -38,7 +38,7 @@ import { levelFromRank, priorityRank, validatePriorityClaim, type PriorityLevel 
 import { validateRelationClaim, type RelationKind } from '../lib/relations.js'
 import { DEFAULT_DECISION, isDecisionKind, repairDecision, validateDecision, type DecisionKind } from '../lib/taskDecision.js'
 import { reviewMergeBlock } from '../lib/mergeReview.js'
-import { ownershipBlock } from '../lib/mergeOwnership.js'
+import { ownershipBlock, type OwnershipRefusal } from '../lib/mergeOwnership.js'
 import { getReviewRouting } from '../db/reviewRouting.js'
 import { decisionAnswerGoal } from '../lib/uncertainty.js'
 import {
@@ -160,6 +160,16 @@ export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefus
 // #283: the whole platform stop is one `settings` row, and every reader goes back
 // to the row instead of to a field on this object. A cached copy is exactly how a
 // restart, or a second process, would silently resume scheduling.
+// #1396 review: one audit action per refusal code, so the record says which
+// state stopped the merge instead of folding five different states into one row.
+const OWNERSHIP_AUDIT_ACTIONS: Record<OwnershipRefusal, string> = {
+  OWNERSHIP_APPROVAL_MISSING: 'job.ownership_approval_missing',
+  OWNERSHIP_OWNER_UNAVAILABLE: 'job.ownership_owner_unavailable',
+  OWNERSHIP_ROUTING_BUDGET: 'job.ownership_routing_budget',
+  OWNERSHIP_DECISION_STALE: 'job.ownership_decision_stale',
+  OWNERSHIP_DECISION_UNAVAILABLE: 'job.ownership_decision_unavailable',
+}
+
 const PLATFORM_STOP_KEY = 'platform.stop'
 // #544 slice 3B-B2: how long a worker may hold a claimed occurrence before the
 // sweep treats it as dead. It is longer than one tick, so a slow dispatch inside
@@ -2917,16 +2927,28 @@ export class Jobs {
       // sits with the other review decisions because it needs the same
       // `listReviews` answer; a refusal stops the merge before branch protection,
       // the adversarial pass and the merge call.
-      const ownership = ownershipBlock(getReviewRouting(this.store, repo.id, prUrl), reviews)
-      if (ownership.detail !== null) {
-        this.store.audit(job.user_id, 'job.ownership_approval_missing', `${job.id}: ${ownership.detail}`.slice(0, 300))
-        this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: job.user_id, kind: 'job.ownership_approval_missing', step: 'merge', meta: ownership.detail.slice(0, 200) })
+      const ownership = ownershipBlock({
+        row: getReviewRouting(this.store, repo.id, prUrl),
+        reviews,
+        headSha: pr.headSha,
+        author: pr.author ?? '',
+      })
+      if (ownership.detail !== null && ownership.code !== null) {
+        const action = OWNERSHIP_AUDIT_ACTIONS[ownership.code]
+        this.store.audit(job.user_id, action, `${job.id}: ${ownership.detail}`.slice(0, 300))
+        this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: job.user_id, kind: action, step: 'merge', meta: ownership.detail.slice(0, 200) })
         return {
           ok: false,
-          code: 'OWNERSHIP_APPROVAL_MISSING',
+          code: ownership.code,
           detail: ownership.detail,
-          message: REFUSAL_SENTENCES.OWNERSHIP_APPROVAL_MISSING[0].replace('{detail}', ownership.detail),
+          message: REFUSAL_SENTENCES[ownership.code][0].replace('{detail}', ownership.detail),
         }
+      }
+      if (ownership.exemption !== null) {
+        // #1396 review: GitHub never lets a pull request author approve their own
+        // change, so an owner who opened the pull request stays an owner on the
+        // row but cannot satisfy it. The exemption is recorded, not silent.
+        this.store.audit(job.user_id, 'job.ownership_author_exemption', `${job.id}: ${ownership.exemption}`.slice(0, 300))
       }
       if (repo.require_protection === 1) {
         const protection = await client.getBranchProtection(owner, name, pr.base)

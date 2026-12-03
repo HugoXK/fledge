@@ -57,6 +57,8 @@ export interface PullRequestInfo {
   head: string
   base: string
   headSha: string
+  /** The pull request's author login; the ownership gate never counts it. */
+  author?: string
   mergeable: boolean | null
   mergeableState: string
   draft: boolean
@@ -501,6 +503,7 @@ export class GithubClient {
       state: string
       head: { ref: string; sha: string }
       base: { ref: string }
+      user?: { login?: string } | null
       mergeable: boolean | null
       mergeable_state: string
       draft: boolean
@@ -520,6 +523,7 @@ export class GithubClient {
       head: pr.head.ref,
       base: pr.base.ref,
       headSha: pr.head.sha,
+      ...(typeof pr.user?.login === 'string' ? { author: pr.user.login } : {}),
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
       draft: pr.draft,
