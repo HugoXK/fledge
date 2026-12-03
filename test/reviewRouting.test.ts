@@ -278,7 +278,7 @@ test('a failed read queues the review without inventing an owner', async () => {
     const row = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
     assert.ok(row !== undefined, 'the failed decision is recorded, not left absent')
     assert.equal(row.fallback_reason, 'routing-unavailable')
-    assert.equal(row.head_sha, TIP, 'the row carries the head it was attempted at')
+    assert.equal(row.decided_head_sha, TIP, 'the row carries the head it was attempted at')
   } finally {
     fixture.store.close()
   }
@@ -444,7 +444,7 @@ test('the GitHub-backed reader carries the cap flag through the production call 
     const cappedRow = getReviewRouting(store, 'repo_capped_reader', capped.prUrl)
     assert.ok(cappedRow !== undefined, 'the capped listing records an unavailable decision, not a missing one')
     assert.equal(cappedRow.fallback_reason, 'routing-unavailable', 'a capped listing never becomes an owner list')
-    assert.equal(cappedRow.head_sha, TIP, 'the unavailable row names the head it was attempted at')
+    assert.equal(cappedRow.decided_head_sha, TIP, 'the unavailable row names the head it was attempted at')
     const refusal = store
       .all<{ detail: string }>("SELECT detail FROM audit_log WHERE action = 'review.routing_unavailable'")
       .at(-1)
@@ -456,7 +456,7 @@ test('the GitHub-backed reader carries the cap flag through the production call 
     const decision = getReviewRouting(store, 'repo_whole_reader', whole.prUrl)
     assert.ok(decision !== undefined, 'a whole listing still produces a decision')
     assert.equal(decision.reviewer, 'jobs-owner', 'the decision sees every path the client returned')
-    assert.equal(decision.head_sha, TIP, 'the decision is bound to the head it was taken at')
+    assert.equal(decision.decided_head_sha, TIP, 'the decision is bound to the head it was taken at')
     assert.equal(decision.fallback_reason, null)
   } finally {
     store.close()

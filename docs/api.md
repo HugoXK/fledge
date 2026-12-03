@@ -567,35 +567,63 @@ the merges that go through `tryMerge`: the auto-merge loop and this endpoint's
 `manualMerge` calls. `scripts/merge-clean.mjs` is not covered — that script
 squashes through `PUT /repos/{owner}/{repo}/pulls/{number}/merge` itself and never
 reads `review_routing`, so a clean T0/T1 tip can still be merged by it without an
-owner approval. Inside `tryMerge`, the pull request's newest `review_routing` row
-(the highest row id) is compared against the head being merged: an `APPROVED`
-review from a login the matched rule named (compared case-insensitively) is
-required, one approval from any owner across the union of all matched rules is
-enough, and a refusal quotes the first matched rule's `path:line`. The row is
-bound to the diff it decided at — it stores that decision's head, and the gate
-honours it only when the stored head equals the head the merge would land on. A
-tip advanced after the decision refuses with `OWNERSHIP_DECISION_STALE` even when
-the push only added an owned path, and a row recorded before the head was stored
-(`head_sha` is `NULL`) refuses the same way: a decision nobody can tie to a tip
-is not a decision, and an older row never releases a newer tip. The pull request
-author is never a required approver; when the author is the only owner the
-requirement is exempt and the merge audits `job.ownership_author_exemption`.
+owner approval. Inside `tryMerge` the gate reads the `review_routing` row recorded
+for the head being merged, never the live file, and applies these rules in order:
+no row at all in a repository that routes reviews refuses with
+`OWNERSHIP_APPROVAL_MISSING` and the detail `routing row absent: <owner>/<name>
+(<pull request url>)`, because no owner was asked to approve anything; a row whose
+stored cells fall outside the written contract refuses with
+`OWNERSHIP_ROUTING_UNREADABLE`, naming the column; a row whose `decided_head_sha`
+is `NULL` or another head also refuses with `OWNERSHIP_APPROVAL_MISSING`, the
+detail saying `row records <sha>, head is <sha>` or `head unknown (row predates
+binding)`, because a decision nobody can tie to this tip is not a decision and an
+older row never releases a newer tip; the pull request author is
+then removed from every login the gate would require; and the token table decides
+the rest. A repository that does not route reviews records no decision, so an
+absent row there is not a missing decision and it keeps merging as before.
 
-Only a `no-rule-maintainer-fallback` row lifts the requirement, and once the
-merge answers that token is quoted in `job.merge_ownership_fallback`. Every token
-a matched rule set refuses instead: `team-entry-unexpanded`,
-`owner-unavailable` (its detail names the unresolvable entry and the rule),
-`routing-budget`, and `owner-overloaded` (its owners are required, and the token
-is quoted when they have not approved). A row written when the routing read or
+The pull request author is never a required approver, because GitHub does not let
+an author approve its own change. The author is excluded from every login the
+gate would require — the recorded owners and the recorded substitute alike — so a
+remaining owner still has to approve; when that empties the requirement it is a
+recorded exemption rather than a refusal: on the merge path the merge audits
+`job.ownership_author_exempt` as `<job id>: <token-or-none>:@<excluded login>
+(<repo id>)`, where the token is the row's own fallback reason and `none` a
+token-less owner row, and the routing row is left as written. That row is the
+evidence the gate ran — with the author excluded a merge can complete with no
+`APPROVED` review at the tip, which is also what the absent-row bug looked like. `no-rule-maintainer-fallback` with `reviewer`
+`NULL` names nobody and needs no exclusion.
+
+An owner decision requires an `APPROVED` review from a login the matched rule
+named, compared case-insensitively, and `COMMENTED` never counts. One approval from
+any owner across the union of all matched rules is enough, and a refusal quotes the
+first matched rule's `path:line`. `owner-overloaded` changes nothing about who may
+approve: the busy owner is still the approver, the maintainer the row records is
+not a substitute, and the refusal is `OWNERSHIP_APPROVAL_MISSING` with
+`; owner-overloaded (load N)` appended to the detail.
+
+A recorded fallback lifts the requirement only when the login the row records
+carries the `APPROVED` review: `owner-unavailable`, `routing-budget`, and
+`no-rule-maintainer-fallback` — the last one accepting any `APPROVED` when the row
+named nobody (`reviewer` `NULL`). On a lift the token is quoted in
+`job.merge_ownership_fallback` (`<token>:<login>`) once the merge answers, and a
+renamed or deleted login refuses with `OWNERSHIP_FALLBACK_NOT_APPROVED` instead.
+`team-entry-unexpanded` never lifts. A row written when the routing read or the
 enqueue failed carries `routing-unavailable` and refuses with
-`OWNERSHIP_DECISION_UNAVAILABLE`; an absent row still means the repository never
-routed reviews. Each refusal carries its own code — `OWNERSHIP_APPROVAL_MISSING`,
-`OWNERSHIP_OWNER_UNAVAILABLE`, `OWNERSHIP_ROUTING_BUDGET`,
-`OWNERSHIP_DECISION_STALE`, `OWNERSHIP_DECISION_UNAVAILABLE` — the required
-logins or token, and the matched rule, audits the matching `job.ownership_*`
-action, and records a job event at step `merge`. This endpoint re-reports it as a
-`gate` skip whose message carries the same sentence. The requirement sits beside
-`requiredPass`; it does not change the reviewer identity.
+`OWNERSHIP_DECISION_UNAVAILABLE`.
+
+Each refusal carries its own code — `OWNERSHIP_APPROVAL_MISSING`,
+`OWNERSHIP_FALLBACK_NOT_APPROVED`, `OWNERSHIP_ROUTING_UNREADABLE`,
+`OWNERSHIP_DECISION_UNAVAILABLE` — and a detail that
+names what was missing: the required logins joined with `, ` and each written as
+`@login`, followed by the matched rule as `path:line`; `team-entry-unexpanded` writes the bare token; a
+fallback refusal writes `<token>:@<login>` and then the rule locator,
+`(no rule resolved)` for the budget token or `(no rule matched)` for the no-rule
+token; a stale decision names the recorded tip and the current head, or says the
+row predates the binding; and the unreadable refusal names the column. The refusal audits the matching `job.ownership_*` action and records a
+job event at step `merge`, and this endpoint re-reports it as a `gate` skip whose
+message carries the same sentence. The requirement sits beside `requiredPass`; it
+does not change the reviewer identity.
 
 ### `GET /api/jobs/:id/context`
 

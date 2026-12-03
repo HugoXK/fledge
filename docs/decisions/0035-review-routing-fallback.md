@@ -103,27 +103,51 @@ exists to preserve.
 
 The gate reads the row, never the live file, and applies these rules:
 
-- **Only a no-rule fallback lifts the requirement.** `no-rule-maintainer-fallback`
-  means no rule matched, so there is no owner to require and the maintainer is a
-  legitimate stand-in; the token is still quoted in the merge record. Every token
-  set by a *matched* rule refuses: `team-entry-unexpanded` (no approvable
-  identity), `owner-unavailable` (the matched entry names no resolvable login),
-  `routing-budget` (the match was too costly to run), and `owner-overloaded`
-  (the owners exist and are merely busy — their approval is required, and the
-  token is quoted when it is missing). The fallback substitutes the reviewer,
-  never the requirement.
-- **The row is bound to the head it decided at.** `head_sha` records the pull
-  request tip at decision time; a merge at another tip refuses with
-  `OWNERSHIP_DECISION_STALE`, including a row written before the column existed
-  (it carries NULL). A later decision at the new tip writes a new row, which is
-  the answer that applies.
-- **A failed decision refuses.** `routing-unavailable` is written by the routing
-  slice when the read or the enqueue fails, so the gate refuses with
-  `OWNERSHIP_DECISION_UNAVAILABLE` instead of treating an absent row as "no
-  requirement". An absent row still means the repository never routed reviews.
+- **A fallback is a stand-in reviewer, never a pass.** `owner-overloaded` knows
+  the owners and requires one of them (any one, `some` over the union — never
+  `every`); the maintainer the row records is not a substitute, so the refusal is
+  `OWNERSHIP_APPROVAL_MISSING` and its detail names the owners, the token and the
+  load figure. `team-entry-unexpanded` never lifts. `owner-unavailable` and
+  `routing-budget` record a maintainer login on the row, and the gate lifts only
+  when that login itself carries an `APPROVED` review; the merge then quotes
+  `<token>:<login>`, and a renamed or deleted login refuses with
+  `OWNERSHIP_FALLBACK_NOT_APPROVED`. `no-rule-maintainer-fallback` lifts on the
+  recorded login's `APPROVED` review; a legacy row that named nobody
+  (`reviewer: null`) accepts any `APPROVED`, because the row named nobody.
+- **`routing-budget` is an accepted residual, not a bug.** The budget stopped the
+  matching before any owner was known, so the merge can go on the recorded
+  login's approval while an owner of a touched path exists. Narrowing it further
+  would need a match the budget already refused to run.
+- **A row outside the written contract refuses.** A fallback token that is not in
+  `FALLBACK_REASONS`, a `required_owners` cell that is not a JSON string array, or
+  a row that breaks the insert invariants decodes as unreadable, and the gate
+  refuses with `OWNERSHIP_ROUTING_UNREADABLE` naming the column — it never falls
+  through to "no requirement".
+- **The row is bound to the head it decided at.** `decided_head_sha` records the
+  pull request tip at decision time; a merge at another tip refuses with
+  `OWNERSHIP_APPROVAL_MISSING` and the detail `row records <sha>, head is <sha>`,
+  including a row written before the column existed (it carries NULL and says
+  `head unknown (row predates binding)`). NULL means "head unknown", and unknown
+  is a refusal, never a pass — a row from before the migration cannot bless a
+  merge, so after this release every pre-existing row refuses until a fresh
+  decision is written by a push or a new review job; a manual merge on GitHub is
+  unaffected. A later decision at the new tip writes a new row, which is the answer
+  that applies.
+- **A failed or missing decision refuses.** `routing-unavailable` is written by
+  the routing slice when the read or the enqueue fails, so the gate refuses with
+  `OWNERSHIP_DECISION_UNAVAILABLE`, and in a repository that routes reviews a
+  pull request with no row at all refuses with `OWNERSHIP_APPROVAL_MISSING`
+  (`routing row absent: <owner>/<name> (<url>)`) — the same code as a missing
+  approval, because no owner was asked to approve anything. A repository that
+  never routes records no decision and keeps merging as before.
 - **The pull request author is never a required approver.** GitHub does not let
-  an author approve their own change, so the author is removed from the owner
-  list before the approval check. When that empties the list, the requirement is
-  exempt and the merge audits `job.ownership_author_exemption` with the
-  `author-owner` token; a maintainer who is the recorded owner of their own pull
-  request can therefore still merge.
+  an author approve their own change, so the author is excluded from every login
+  the gate would require: the recorded owners and the recorded substitute alike.
+  When that empties the requirement it is exempt and the merge audits
+  `job.ownership_author_exempt` as `<job id>: <token-or-none>:@<excluded login>
+  (<repo id>)` — the row's fallback reason, or `none` for a token-less owner row —
+  on the merge path rather than at routing time, so a later push cannot inherit a
+  stale exemption; a maintainer who is the recorded owner of their own pull
+  request can therefore still merge. That audit row is the evidence the gate ran:
+  with the author excluded the merge can complete with no approval at the tip,
+  which is the shape the absent-row bug had.

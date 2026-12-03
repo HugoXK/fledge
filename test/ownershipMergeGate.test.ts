@@ -76,7 +76,7 @@ async function fakeGithub(reviews: Review[], mergeRejected = false, author = 'ma
   return { url: server.url, merges, close: server.close }
 }
 
-interface Routing { requiredOwners: string[]; rulePath: string | null; ruleLine: number | null; reviewer: string | null; fallbackReason: FallbackReason | null; headSha?: string }
+interface Routing { requiredOwners: string[]; rulePath: string | null; ruleLine: number | null; reviewer: string | null; fallbackReason: FallbackReason | null; decidedHeadSha?: string; loadAtDecision?: number | null }
 
 interface Fixture {
   built: BuiltApp
@@ -87,7 +87,7 @@ interface Fixture {
   close: () => Promise<void>
 }
 
-async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean; author?: string }): Promise<Fixture> {
+async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean; author?: string; routesReviews?: boolean }): Promise<Fixture> {
   const github = await fakeGithub(options.reviews, options.mergeRejected === true, options.author)
   const store = new Store(':memory:')
   const base = testConfig()
@@ -98,6 +98,7 @@ async function fixture(options: { slug: string; reviews: Review[]; routing: Rout
     tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer',
     roleCheckedAt: new Date().toISOString(), autoMerge: true, requireProtection: true, goal: '', autoIterate: false,
     intervalMinutes: 1440, upstreamHtmlUrl: 'https://github.example/o/r', forkHtmlUrl: 'https://github.example/o/r',
+    ...(options.routesReviews === true ? { canReview: true, reviewerEnabled: true } : {}),
   })
   const job = makeTerminalJob(store, {
     id: `job_${options.slug}`, repoId: repo.id, userId: owner.id, trigger: 'manual', goal: 'g',
@@ -105,7 +106,7 @@ async function fixture(options: { slug: string; reviews: Review[]; routing: Rout
   })
   store.updateJob(job.id, { status: 'succeeded', branch: 'fledge/fix', pr_url: PR_URL, verification_json: VERIFICATION, path_guard_json: GUARD_OK })
   if (options.routing !== null) {
-    insertReviewRouting(store, { repoId: repo.id, jobId: job.id, prUrl: PR_URL, headSha: SHA_TIP, ...options.routing, loadAtDecision: null })
+    insertReviewRouting(store, { repoId: repo.id, jobId: job.id, prUrl: PR_URL, loadAtDecision: null, decidedHeadSha: SHA_TIP, ...options.routing })
   }
   const runner: Runner = new MockRunner()
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner, startScheduler: false })
@@ -168,7 +169,8 @@ test('the required owner\'s APPROVED review satisfies the gate, case-insensitive
 test('a no-rule fallback lifts the requirement and reports its token', async () => {
   const s = await fixture({
     slug: 'fallback-recorded',
-    reviews: [],
+    author: 'fledge-author',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
     routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
   })
   try {
@@ -188,7 +190,8 @@ test('a no-rule fallback lifts the requirement and reports its token', async () 
 test('a fallback row is written only when the merge itself succeeded', async () => {
   const s = await fixture({
     slug: 'fallback-merge-rejected',
-    reviews: [],
+    author: 'fledge-author',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
     routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
     mergeRejected: true,
   })
@@ -205,18 +208,19 @@ test('a fallback row is written only when the merge itself succeeded', async () 
   }
 })
 
-test('a decision taken at another tip is refused with its own code', async () => {
+test('a decision taken at another tip is refused and says which tips it saw', async () => {
   const s = await fixture({
     slug: 'stale-decision',
     reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
-    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null, headSha: SHA_OLD },
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null, decidedHeadSha: SHA_OLD },
   })
   try {
     const result = await merge(s)
     assert.equal(result.ok, false, 'a decision for an earlier tip cannot release the current one')
-    assert.equal(result.code, 'OWNERSHIP_DECISION_STALE')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.equal(result.detail, `row records ${SHA_OLD}, head is ${SHA_TIP}`)
     assert.equal(s.github.merges.length, 0)
-    assert.equal(audited(s.store, 'job.ownership_decision_stale').length, 1)
+    assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 1)
   } finally {
     await s.close()
   }
@@ -226,12 +230,13 @@ test('a row written before the tip was recorded is refused as stale, not trusted
   const s = await fixture({
     slug: 'legacy-row',
     reviews: [{ login: 'alice', state: 'APPROVED' }],
-    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null, headSha: null as unknown as string },
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null, decidedHeadSha: null as unknown as string },
   })
   try {
     const result = await merge(s)
     assert.equal(result.ok, false, 'an untied decision is not a decision')
-    assert.equal(result.code, 'OWNERSHIP_DECISION_STALE')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.equal(result.detail, 'head unknown (row predates binding)')
     assert.equal(s.github.merges.length, 0)
   } finally {
     await s.close()
@@ -266,9 +271,9 @@ test('the author of the pull request is not required to approve it', async () =>
     const result = await merge(s)
     assert.equal(result.ok, true, 'GitHub never lets an author approve their own change, so a sole author-owner is exempt')
     assert.equal(s.github.merges.length, 1)
-    const audits = audited(s.store, 'job.ownership_author_exemption')
+    const audits = audited(s.store, 'job.ownership_author_exempt')
     assert.equal(audits.length, 1, 'the exemption is recorded, never silent')
-    assert.match(audits[0]?.detail ?? '', /author-owner/)
+    assert.equal(audits[0]?.detail, 'job_author-owner: none:@alice (repo_author-owner)', 'the record names the excluded login and the token, and the repository')
   } finally {
     await s.close()
   }
@@ -287,6 +292,7 @@ test('the author is removed from the owner list but the other owners still gate 
     assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
     assert.match(result.detail ?? '', /bob/)
     assert.doesNotMatch(result.detail ?? '', /alice/, 'the author is not named as a required approver')
+    assert.equal(audited(s.store, 'job.ownership_author_exempt').length, 0, 'a remaining owner is a requirement, not an exemption')
     assert.equal(s.github.merges.length, 0)
   } finally {
     await s.close()
@@ -297,7 +303,7 @@ test('a matched-rule fallback never lifts the requirement: owner-overloaded stil
   const s = await fixture({
     slug: 'owner-overloaded',
     reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
-    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 5, reviewer: 'maintainer-bob', fallbackReason: 'owner-overloaded' },
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 5, reviewer: 'maintainer-bob', fallbackReason: 'owner-overloaded', loadAtDecision: 4 },
   })
   try {
     const result = await merge(s)
@@ -305,43 +311,75 @@ test('a matched-rule fallback never lifts the requirement: owner-overloaded stil
     assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
     assert.match(result.detail ?? '', /@alice/)
     assert.match(result.detail ?? '', /owner-overloaded/)
+    assert.match(result.detail ?? '', /load 4/, 'the detail carries the load figure that skipped the owner')
     assert.equal(s.github.merges.length, 0)
   } finally {
     await s.close()
   }
 })
 
-test('an owner named only by an address refuses with its own code', async () => {
-  const s = await fixture({
-    slug: 'owner-unavailable',
-    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+test('a rule with no approvable login needs the recorded maintainer to approve', async () => {
+  const refused = await fixture({
+    slug: 'owner-unavailable-refused',
+    author: 'fledge-author',
+    reviews: [{ login: 'maintainer-dana', state: 'APPROVED' }],
     routing: { requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 7, reviewer: 'maintainer-bob', fallbackReason: 'owner-unavailable' },
   })
   try {
-    const result = await merge(s)
-    assert.equal(result.ok, false)
-    assert.equal(result.code, 'OWNERSHIP_OWNER_UNAVAILABLE')
-    assert.match(result.detail ?? '', /CODEOWNERS:7/, 'the detail names the rule to fix')
-    assert.equal(s.github.merges.length, 0)
-    assert.equal(audited(s.store, 'job.ownership_decision_unavailable').length + audited(s.store, 'job.ownership_approval_missing').length, 0)
+    const result = await merge(refused)
+    assert.equal(result.ok, false, 'another maintainer cannot stand in for the recorded one')
+    assert.equal(result.code, 'OWNERSHIP_FALLBACK_NOT_APPROVED')
+    assert.equal(result.detail, 'owner-unavailable:@maintainer-bob (CODEOWNERS:7)', 'the detail names the token, the login and the rule')
+    assert.equal(refused.github.merges.length, 0)
+    assert.equal(audited(refused.store, 'job.ownership_fallback_not_approved').length, 1)
   } finally {
-    await s.close()
+    await refused.close()
+  }
+  const lifted = await fixture({
+    slug: 'owner-unavailable-lifted',
+    author: 'fledge-author',
+    reviews: [{ login: 'Maintainer-Bob', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 7, reviewer: 'maintainer-bob', fallbackReason: 'owner-unavailable' },
+  })
+  try {
+    const result = await merge(lifted)
+    assert.equal(result.ok, true, `the recorded maintainer's approval lifts the gate: ${result.message ?? ''}`)
+    assert.equal(result.fallback, 'owner-unavailable:maintainer-bob', 'the merge record names the token and the login')
+    assert.equal(lifted.github.merges.length, 1)
+  } finally {
+    await lifted.close()
   }
 })
 
-test('a routing-budget row refuses with its own code', async () => {
+test('a routing-budget row needs its recorded maintainer too, and a renamed login cannot approve', async () => {
   const s = await fixture({
     slug: 'routing-budget',
+    author: 'fledge-author',
     reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
     routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'routing-budget' },
   })
   try {
     const result = await merge(s)
-    assert.equal(result.ok, false)
-    assert.equal(result.code, 'OWNERSHIP_ROUTING_BUDGET')
-    assert.equal(s.github.merges.length, 0)
+    assert.equal(result.ok, true, `the recorded maintainer's approval lifts the budget token: ${result.message ?? ''}`)
+    assert.equal(result.fallback, 'routing-budget:maintainer-bob')
+    assert.equal(s.github.merges.length, 1)
   } finally {
     await s.close()
+  }
+  const renamed = await fixture({
+    slug: 'routing-budget-renamed',
+    author: 'fledge-author',
+    reviews: [{ login: 'someone-else', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'deleted-user', fallbackReason: 'routing-budget' },
+  })
+  try {
+    const result = await merge(renamed)
+    assert.equal(result.ok, false, 'a login that no longer exists cannot approve')
+    assert.equal(result.code, 'OWNERSHIP_FALLBACK_NOT_APPROVED')
+    assert.equal(result.detail, 'routing-budget:@deleted-user (no rule resolved)', 'the budget row never resolved a rule')
+    assert.equal(renamed.github.merges.length, 0)
+  } finally {
+    await renamed.close()
   }
 })
 
@@ -363,14 +401,235 @@ test('a team-only rule refuses with its token and a generic approval does not li
   }
 })
 
-test('no routing row leaves the merge path unchanged', async () => {
-  const s = await fixture({ slug: 'no-row', reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }], routing: null })
+test('a repository that routes reviews refuses a pull request with no routing row', async () => {
+  const s = await fixture({ slug: 'no-row', reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }], routing: null, routesReviews: true })
   try {
     const result = await merge(s)
-    assert.equal(result.ok, true, 'a PR with no recorded routing decision has no ownership requirement')
+    assert.equal(result.ok, false, 'a pull request with no recorded decision cannot merge')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING', 'no owner was asked to approve anything')
+    assert.equal(result.detail, `routing row absent: o/r (${PR_URL})`)
+    assert.equal(s.github.merges.length, 0, 'the merge is never attempted without a decision')
+    assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 1)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a repository that does not route reviews keeps merging with no row', async () => {
+  const s = await fixture({ slug: 'no-routing-repo', reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }], routing: null })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, true, 'no review routing means no ownership decision was ever due')
     assert.equal(s.github.merges.length, 1)
     assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 0)
   } finally {
     await s.close()
+  }
+})
+
+test('one approval across the union of matched rules releases the gate, and the refusal lists them all', async () => {
+  const refused = await fixture({
+    slug: 'union-refused',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: ['alice', 'bob'], rulePath: 'src/CODEOWNERS', ruleLine: 7, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const result = await merge(refused)
+    assert.equal(result.ok, false, 'a generic maintainer approval is not an owner approval')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.match(result.detail ?? '', /@alice, @bob/, 'the detail joins the required logins with a comma')
+    assert.match(result.detail ?? '', /src\/CODEOWNERS:7/, 'the detail quotes the first matched rule')
+  } finally {
+    await refused.close()
+  }
+  const released = await fixture({
+    slug: 'union-released',
+    reviews: [{ login: 'Bob', state: 'APPROVED' }],
+    routing: { requiredOwners: ['alice', 'bob'], rulePath: 'src/CODEOWNERS', ruleLine: 7, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const result = await merge(released)
+    assert.equal(result.ok, true, `any owner in the union satisfies the gate: ${result.message ?? ''}`)
+    assert.equal(released.github.merges.length, 1)
+  } finally {
+    await released.close()
+  }
+})
+
+test('COMMENTED and DISMISSED reviews never satisfy an owner requirement', async () => {
+  const s = await fixture({
+    slug: 'commented-not-approved',
+    reviews: [
+      { login: 'alice', state: 'COMMENTED' },
+      { login: 'alice', state: 'DISMISSED' },
+      { login: 'maintainer-bob', state: 'APPROVED' },
+    ],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'only APPROVED counts as an approval')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.equal(s.github.merges.length, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a no-rule fallback refuses when the recorded login has not approved', async () => {
+  const s = await fixture({
+    slug: 'fallback-refused',
+    author: 'fledge-author',
+    reviews: [{ login: 'maintainer-dana', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, false, 'another maintainer cannot stand in for the recorded login')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.equal(result.detail, 'no-rule-maintainer-fallback:@maintainer-bob (no rule matched)')
+    assert.equal(s.github.merges.length, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a legacy no-rule row with no reviewer accepts any approval and refuses without one', async () => {
+  const lifted = await fixture({
+    slug: 'fallback-null-reviewer',
+    reviews: [{ login: 'maintainer-dana', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: null, fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    const result = await merge(lifted)
+    assert.equal(result.ok, true, `a row that named nobody accepts any approval: ${result.message ?? ''}`)
+    assert.equal(result.fallback, 'no-rule-maintainer-fallback')
+    assert.equal(lifted.github.merges.length, 1)
+  } finally {
+    await lifted.close()
+  }
+  const refused = await fixture({
+    slug: 'fallback-null-reviewer-refused',
+    reviews: [],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: null, fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    const result = await merge(refused)
+    assert.equal(result.ok, false, 'with no approval at the tip the gate still refuses')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.equal(result.detail, 'no-rule-maintainer-fallback')
+    assert.equal(refused.github.merges.length, 0)
+  } finally {
+    await refused.close()
+  }
+})
+
+test('a no-rule row whose reviewer is an empty string is treated as naming nobody', async () => {
+  // `review_routing.reviewer` is a plain string on the writer's side, so an empty
+  // login can be stored where a NULL would be. Read as a requirement it would be a
+  // deadlock no approval can satisfy, so it is absent, exactly like NULL.
+  const lifted = await fixture({
+    slug: 'fallback-empty-reviewer',
+    reviews: [{ login: 'maintainer-dana', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: '', fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    const result = await merge(lifted)
+    assert.equal(result.ok, true, `an empty recorded login is nobody, so any approval stands in: ${result.message ?? ''}`)
+    assert.equal(result.fallback, 'no-rule-maintainer-fallback')
+    assert.equal(lifted.github.merges.length, 1)
+  } finally {
+    await lifted.close()
+  }
+  const refused = await fixture({
+    slug: 'fallback-empty-reviewer-refused',
+    reviews: [],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: '', fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    const result = await merge(refused)
+    assert.equal(result.ok, false, 'no approval at the tip still refuses')
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.equal(result.detail, 'no-rule-maintainer-fallback')
+    assert.equal(refused.github.merges.length, 0)
+  } finally {
+    await refused.close()
+  }
+})
+
+test('a recorded login is compared trimmed, so padding does not invent a requirement', async () => {
+  const s = await fixture({
+    slug: 'trimmed-login',
+    reviews: [{ login: 'owner-anna', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 4, reviewer: ' owner-anna ', fallbackReason: 'owner-unavailable' },
+  })
+  try {
+    const result = await merge(s)
+    assert.equal(result.ok, true, `whitespace around the recorded login is not a different person: ${result.message ?? ''}`)
+    assert.equal(result.fallback, 'owner-unavailable:owner-anna')
+    assert.equal(s.github.merges.length, 1)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a corrupt routing cell refuses instead of decoding as no requirement', async () => {
+  const unknown = await fixture({
+    slug: 'unreadable-token',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    unknown.store.run("UPDATE review_routing SET fallback_reason = 'made-up' WHERE job_id = ?", unknown.job.id)
+    const result = await merge(unknown)
+    assert.equal(result.ok, false, 'an unrecognised token is a refusal, not a fallback')
+    assert.equal(result.code, 'OWNERSHIP_ROUTING_UNREADABLE')
+    assert.match(result.detail ?? '', /fallback_reason/, 'the detail names the column that failed')
+    assert.equal(unknown.github.merges.length, 0)
+    assert.equal(audited(unknown.store, 'job.ownership_routing_unreadable').length, 1)
+  } finally {
+    await unknown.close()
+  }
+  const owners = await fixture({
+    slug: 'unreadable-owners',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    owners.store.run("UPDATE review_routing SET required_owners = 'not json' WHERE job_id = ?", owners.job.id)
+    const result = await merge(owners)
+    assert.equal(result.ok, false, 'a non-JSON owner cell cannot stand for "no owner"')
+    assert.equal(result.code, 'OWNERSHIP_ROUTING_UNREADABLE')
+    assert.match(result.detail ?? '', /required_owners/)
+    assert.equal(owners.github.merges.length, 0)
+  } finally {
+    await owners.close()
+  }
+})
+
+test('the author is exempt from the recorded substitute too, one rule for every shape', async () => {
+  const shapes: Array<[string, Routing, string]> = [
+    ['no-rule', { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'hugo-owner', fallbackReason: 'no-rule-maintainer-fallback' }, 'no-rule-maintainer-fallback'],
+    ['unavailable', { requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: 'hugo-owner', fallbackReason: 'owner-unavailable' }, 'owner-unavailable'],
+    ['budget', { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'hugo-owner', fallbackReason: 'routing-budget' }, 'routing-budget'],
+  ]
+  for (const [slug, routing, token] of shapes) {
+    const s = await fixture({ slug: `author-substitute-${slug}`, reviews: [], routing, author: 'hugo-owner' })
+    try {
+      const result = await merge(s)
+      assert.equal(result.ok, true, `a substitute only the author can satisfy is exempt (${token}): ${result.message ?? ''}`)
+      assert.equal(s.github.merges.length, 1)
+      const exempt = audited(s.store, 'job.ownership_author_exempt')
+      assert.equal(exempt.length, 1, 'the exemption is recorded on the merge path')
+      assert.equal(
+        exempt[0]?.detail,
+        `job_author-substitute-${slug}: ${token}:@hugo-owner (repo_author-substitute-${slug})`,
+        'the record names the excluded login, the row token and the repository',
+      )
+      assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 0)
+      assert.equal(audited(s.store, 'job.ownership_fallback_not_approved').length, 0)
+    } finally {
+      await s.close()
+    }
   }
 })

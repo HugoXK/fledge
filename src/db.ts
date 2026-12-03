@@ -2838,7 +2838,7 @@ export class Store {
     this.migratePrincipalColumns()
     this.migrateReleaseColumns()
     this.migrateTestRunsShape()
-    this.migrateProjectMemoryColumns(); migrateReviewRoutingColumns(this)
+    this.migrateProjectMemoryColumns(); migrateReviewRoutingColumns(this) // one line: db.ts is at its grandfathered size
     this.migrateIndexes()
     this.backfillTokenRepoIds()
     this.migrateModelsV2()

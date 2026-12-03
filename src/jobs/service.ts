@@ -164,9 +164,8 @@ export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefus
 // state stopped the merge instead of folding five different states into one row.
 const OWNERSHIP_AUDIT_ACTIONS: Record<OwnershipRefusal, string> = {
   OWNERSHIP_APPROVAL_MISSING: 'job.ownership_approval_missing',
-  OWNERSHIP_OWNER_UNAVAILABLE: 'job.ownership_owner_unavailable',
-  OWNERSHIP_ROUTING_BUDGET: 'job.ownership_routing_budget',
-  OWNERSHIP_DECISION_STALE: 'job.ownership_decision_stale',
+  OWNERSHIP_FALLBACK_NOT_APPROVED: 'job.ownership_fallback_not_approved',
+  OWNERSHIP_ROUTING_UNREADABLE: 'job.ownership_routing_unreadable',
   OWNERSHIP_DECISION_UNAVAILABLE: 'job.ownership_decision_unavailable',
 }
 
@@ -2932,6 +2931,9 @@ export class Jobs {
         reviews,
         headSha: pr.headSha,
         author: pr.author ?? '',
+        routingExpected: repo.reviewer_enabled === 1 && repo.can_review === 1,
+        repo: `${owner}/${name}`,
+        prUrl,
       })
       if (ownership.detail !== null && ownership.code !== null) {
         const action = OWNERSHIP_AUDIT_ACTIONS[ownership.code]
@@ -2948,7 +2950,7 @@ export class Jobs {
         // #1396 review: GitHub never lets a pull request author approve their own
         // change, so an owner who opened the pull request stays an owner on the
         // row but cannot satisfy it. The exemption is recorded, not silent.
-        this.store.audit(job.user_id, 'job.ownership_author_exemption', `${job.id}: ${ownership.exemption}`.slice(0, 300))
+        this.store.audit(job.user_id, 'job.ownership_author_exempt', `${job.id}: ${ownership.exemption} (${repo.id})`.slice(0, 300))
       }
       if (repo.require_protection === 1) {
         const protection = await client.getBranchProtection(owner, name, pr.base)

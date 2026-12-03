@@ -250,7 +250,7 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
       insertReviewRouting(input.store, {
         repoId: repo.id, jobId: reviewJobId, prUrl: job.pr_url, requiredOwners: [],
         rulePath: null, ruleLine: null, reviewer: null, fallbackReason: 'routing-unavailable',
-        loadAtDecision: null, headSha, decidedAt: nowIso(),
+        loadAtDecision: null, decidedHeadSha: headSha, decidedAt: nowIso(),
       })
     } catch (storeError) {
       const shown = redact(String(storeError instanceof Error ? storeError.message : storeError)).slice(0, 300)
@@ -271,7 +271,7 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
       repoId: repo.id,
       jobId: reviewJobId,
       prUrl: job.pr_url,
-      headSha,
+      decidedHeadSha: headSha,
       decidedAt: nowIso(),
       ...packet,
     })
