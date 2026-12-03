@@ -91,7 +91,7 @@ enclosing block are not read.
   and a `get`/`set` accessor member (`get value(): string`). `#1420`'s card names
   the named call signature, so those are named here and not widened silently.
 - The skip itself is unchanged: `measured === 0` still exits 0 at
-  `scripts/lib/coverage-diff.mjs:370-371`. This record narrows which shapes can
+  `scripts/lib/coverage-diff.mjs:372-373`. This record narrows which shapes can
   reach that skip; it does not remove the skip, and the separate card for a
   block-resolving or stricter rule is the right home for removing it.
 - The rule is checkable by reading the one line it is given, which is what lets
