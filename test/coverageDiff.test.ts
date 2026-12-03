@@ -189,6 +189,22 @@ test('an interface method signature is a declaration, not an executable line', (
   assert.equal(isMeasuredLine('  save(): void;'), false, 'a parameter list may be empty')
   assert.equal(isMeasuredLine('  read?(): Promise<Row>'), false, 'an optional call signature declares')
   assert.equal(isMeasuredLine('  map<T>(value: T): T'), false, 'generic parameters are part of the signature')
+  // #1438: the construct-signature guard must cover every spelling of the head,
+  // not only the one with a space. `new<` is the same declaration as `new (`; a
+  // name that merely starts with `new` is a method (word boundary, not prefix).
+  assert.equal(isMeasuredLine('  new(x: string): Foo'), true, 'a construct signature stays measured')
+  assert.equal(isMeasuredLine('  new (x: string): Foo'), true, 'a spaced construct signature stays measured')
+  assert.equal(isMeasuredLine('  new(): Foo'), true, 'an empty construct signature stays measured')
+  assert.equal(isMeasuredLine('  new<T>(x: T): T'), true, 'type parameters do not make it a method')
+  assert.equal(isMeasuredLine('  new<T> (x: T): T'), true, 'type parameters then a space stay measured')
+  assert.equal(isMeasuredLine('  new<T>(): Foo'), true, 'a generic empty construct signature stays measured')
+  assert.equal(isMeasuredLine('  new<T extends object>(x: T): T'), true, 'a type constraint stays measured')
+  assert.equal(isMeasuredLine('  newThing(x: string): Foo'), false, 'a method whose name starts with new is exempt')
+  // The exemption does not move: an accessor stays measured, `get(...)`/`set(...)`
+  // methods stay exempt exactly as before.
+  assert.equal(isMeasuredLine('  get value(): string'), true, 'an accessor member stays measured')
+  assert.equal(isMeasuredLine('  get(key: string): Row'), false, 'a method named get stays exempt')
+  assert.equal(isMeasuredLine('  set(value: string): Row'), false, 'a method named set stays exempt')
   assert.equal(
     isMeasuredLine('  on(cb: (row: Row) => void): void'),
     false,
