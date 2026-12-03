@@ -96,6 +96,23 @@ test('the matched owner and the rule path are escaped', () => {
   assert.match(html, /&lt;script&gt;x&lt;\/script&gt;/)
 })
 
+// #1516 (follow-up on #1505): the reviewer is the second string taken from the review
+// routing record, and `facts` renders it on the normal branch while both
+// fallback paragraphs interpolate it again. Dropping the escape anywhere must
+// red this case; before this case no test red when it was dropped.
+test('the reviewer is escaped on the normal path and on the fallback paths', () => {
+  const hostile = '<img src=x onerror=alert(1)>@reviewer'
+  const normal = page('en', routing({ reviewer: hostile }))
+  assert.ok(!normal.includes(hostile), 'the reviewer string is not interpolated raw on the normal path')
+  assert.match(normal, /&lt;img src=x onerror=alert\(1\)&gt;@reviewer/)
+
+  for (const fallbackReason of ['no-rule-maintainer-fallback', 'owner-overloaded'] as const) {
+    const html = page('en', routing({ reviewer: hostile, fallback_reason: fallbackReason, load_at_decision: 1 }))
+    assert.ok(!html.includes(hostile), `${fallbackReason}: the reviewer string is not interpolated raw`)
+    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;@reviewer/)
+  }
+})
+
 // AC4, recorded as the one place the card and the row disagree: `buildReviewPacket`
 // collapses a missing `CODEOWNERS` and a `CODEOWNERS` that matched nothing into
 // the same packet (`src/jobs/reviewRouting.ts:84`, `:97-99`), so the stored row
