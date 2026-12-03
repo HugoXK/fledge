@@ -1212,21 +1212,27 @@ while the merge gate kept refusing.
 The verdict's run does not start when the verdict lands. On `#1485` a
 `HugoXK-bot` PASS at `0e1a917cc8f5708ce518f8b6ce53292dbdb4c507` was submitted
 `16:15:03Z`; the `Review gate` run it fired, `46924167901`, was created
-`16:17:23Z`, 2 m 20 s later. Its `review-gate` job went green `16:18:11Z`, and
-`review-gate-repair` followed `16:18:56Z`, so the required context read red for
-3 m 08 s after the verdict — on a tip that was green a moment later. The red it
-stood on was the previous refusal: run `46921057653` attempt 1 had failed
-`15:58:19Z`, and that run's attempt 2 did not start until `16:22:38Z`, long
-after the review-triggered run had repainted the head. The event fired; the
-scheduler was late. The 2 m 20 s is one measured bound, not a promise — a busier
-queue can be slower.
+`16:17:23Z`, 2 m 20 s later, and its `review-gate` job went green `16:18:11Z`.
+That green is a new suite at the SHA, so it retires nothing. The standing reds
+were attempt 1 of the runs that had already failed: `review-gate` in
+`46921057653`, failed `15:58:19Z`, and `pr-lint` in `46921057719`, failed
+`15:58:24Z`. Each was retired by its own attempt 2, never by a green in another
+suite: `46921057653` attempt 2 started `16:18:54Z` and its job went green
+`16:22:49Z`, and `46921057719` attempt 2 went green `16:24:17Z`. A green
+`pr-lint` run `46921402892` at `16:00:28Z` is a second suite too and retired
+nothing. So the tip was fully green at `16:24:17Z`, 9 m 14 s after the verdict —
+not `3 m 08 s`, which counts only the first review-triggered green and treats a
+new suite as if it replaced the old red. The event fired; the scheduler was
+late. The 2 m 20 s is one measured bound, not a promise — a busier queue can be
+slower.
 
 The reading rule for that window: re-read the head's contexts after the wait
-instead of concluding the event is missing, and do not record the stale red as a
-real failure. A red at a required context that predates the verdict is the
-previous refusal standing, not a failing tip; the run that would replace it may
-not exist for a couple of minutes. This is a rule for the person reading the
-head, not a new gate: nothing here changes what the required checks ask for.
+with `filter=all`, because every suite at the SHA counts; a new suite's green
+retires nothing, and only a later attempt inside the same suite replaces that
+suite's red. A red that predates the verdict is the previous refusal standing,
+not a failing tip, and not a real failure to record. This is a rule for the
+person reading the head, not a new gate: nothing here changes what the required
+checks ask for.
 
 - a PASS re-runs the failed runs whose own job of that context failed, for every
   required context a verdict can invalidate — `review-gate`, owned by the
