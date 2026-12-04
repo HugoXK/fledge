@@ -155,6 +155,14 @@ function scheduleAnchor(row: ScheduleRow, repo: RepoRow): number {
 // codes stay out of this union: an enqueue refusal keeps its own code and detail.
 // #637: `REVISION_BUDGET` is the second local refusal: a review-triggered fix
 // that the review budget will not admit, decided before `enqueue`.
+/**
+ * #1521: one declared shape for a merge decision, used by the automatic and the
+ * manual path. The manual path's narrower declaration hid the refusal code and
+ * the fallback token from every route that reads a merge, so they could only be
+ * seen through a cast.
+ */
+export type MergeOutcome = { ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string }
+
 export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefusalCode | 'DUPLICATE_FOLLOWUP' | 'REVISION_BUDGET' }
 
 // #283: the whole platform stop is one `settings` row, and every reader goes back
@@ -2721,7 +2729,7 @@ export class Jobs {
     return { block, reused: false, refusal: null }
   }
 
-  private async tryMerge(job: JobRow, prUrl: string, manual: boolean, rethrowTransport = false, actorRole?: string | null): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string }> {
+  private async tryMerge(job: JobRow, prUrl: string, manual: boolean, rethrowTransport = false, actorRole?: string | null): Promise<MergeOutcome> {
     if (job.kind !== 'iterate') return { ok: false, message: '只有 iterate 任务可以合并。' }
     let repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return { ok: false, message: '仓库不存在。' }
@@ -3133,7 +3141,7 @@ export class Jobs {
     return { merged, skipped }
   }
 
-  async manualMerge(repo: RepoRow, job: JobRow, options: { rethrowTransport?: boolean; actorRole?: string | null } = {}): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean }> {
+  async manualMerge(repo: RepoRow, job: JobRow, options: { rethrowTransport?: boolean; actorRole?: string | null } = {}): Promise<MergeOutcome> {
     if (job.repo_id !== repo.id) return { ok: false, message: '任务不属于这个仓库。' }
     if (job.pr_url === null) return { ok: false, message: '这个任务没有 PR。' }
     return this.tryMerge(job, job.pr_url, true, options.rethrowTransport === true, options.actorRole)

@@ -760,3 +760,36 @@ test('#1521 AC1 — deleting the job reclaims the refusal key', async () => {
     await s.close()
   }
 })
+
+// #1521 AC3: `manualMerge`'s declared type must carry what `tryMerge` fills, so a
+// route reading a merge decision sees the refusal code and the fallback token
+// through the type instead of a cast that hides them.
+test('#1521 AC3 — manualMerge declares the refusal code and the fallback token', async () => {
+  const refused = await fixture({
+    slug: 'declared-code',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const result = await refused.built.jobs.manualMerge(refused.repo, refused.job)
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING', 'the declared type carries the refusal code')
+    assert.match(result.detail ?? '', /alice/, 'and the detail the code explains')
+  } finally {
+    await refused.close()
+  }
+
+  const fallback = await fixture({
+    slug: 'declared-fallback',
+    author: 'fledge-author',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: 'no-rule-maintainer-fallback' },
+  })
+  try {
+    const result = await fallback.built.jobs.manualMerge(fallback.repo, fallback.job)
+    assert.equal(result.ok, true)
+    assert.match(result.fallback ?? '', /no-rule-maintainer-fallback/, 'the declared type carries the fallback token a merge stood on')
+  } finally {
+    await fallback.close()
+  }
+})
