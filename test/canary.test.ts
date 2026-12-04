@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ import {
   aggregateMetrics,
   canaryDefaults,
   canaryVerdict,
+  resolveCanaryConfig,
   runCanary,
 } from '../scripts/lib/canary.mjs'
 
@@ -209,6 +211,80 @@ function readTables(dbPath: string): { pointers: unknown[]; promotions: unknown[
     db.close()
   }
 }
+
+// --- #428 review follow-up: the documented environment names -----------------
+//
+// `docs/architecture.md` says the window, the minimum sample and the tolerance
+// come from `FLEDGE_CANARY_*`, and the review measured the opposite: the script
+// read only `canaryDefaults()` and its flags, so `FLEDGE_CANARY_TOLERANCE=2.0`
+// printed `rollback` and said nothing about the value it ignored.
+
+const CANARY_ENV = ['FLEDGE_CANARY_WINDOW_DAYS', 'FLEDGE_CANARY_MIN_SAMPLES', 'FLEDGE_CANARY_TOLERANCE']
+
+/** Stable `revert_rate` 0.10 against candidate 0.20: 100% worse, which the 5%
+ *  default calls a rollback and a tolerance of 2.0 calls a promote. */
+function doubledRevert(): Array<{ version: string; metric: string; value: number; samples: number; ageDays: number }> {
+  const rows = completeRows(0.2)
+  for (const row of rows) {
+    if (row.version === '1.0.0' && row.metric === 'revert_rate') row.value = 0.1
+  }
+  return rows
+}
+
+/** The real CLI, with only the variables the case names set. */
+function runCli(dbPath: string, extraEnv: Record<string, string>): { status: number | null; out: string } {
+  const env: Record<string, string | undefined> = { ...process.env, ...extraEnv }
+  for (const name of CANARY_ENV) {
+    if (!(name in extraEnv)) delete env[name]
+  }
+  const run = spawnSync(
+    process.execPath,
+    ['scripts/canary.mjs', '--artifact', 'review-playbook', '--candidate', '1.1.0', '--db', dbPath, '--now', NOW],
+    { env, encoding: 'utf8' },
+  )
+  return { status: run.status, out: `${run.stdout ?? ''}${run.stderr ?? ''}` }
+}
+
+test('#428 review — the printed verdict changes when FLEDGE_CANARY_TOLERANCE is set', () => {
+  const fixture = makeDb(doubledRevert())
+  try {
+    const tight = runCli(fixture.path, {})
+    assert.equal(tight.status, 1, tight.out)
+    assert.match(tight.out, /rollback: 1\.1\.0 is worse than stable 1\.0\.0 on revert_rate/)
+    const loose = runCli(fixture.path, { FLEDGE_CANARY_TOLERANCE: '2.0' })
+    assert.equal(loose.status, 0, loose.out)
+    assert.match(loose.out, /promote/)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('#428 review — the three documented names resolve, and a flag still outranks them', () => {
+  assert.deepEqual(
+    resolveCanaryConfig([], {
+      FLEDGE_CANARY_WINDOW_DAYS: '7',
+      FLEDGE_CANARY_MIN_SAMPLES: '9',
+      FLEDGE_CANARY_TOLERANCE: '2',
+    }),
+    { windowDays: 7, minSamples: 9, tolerance: 2 },
+  )
+  assert.deepEqual(resolveCanaryConfig([], {}), canaryDefaults())
+  assert.deepEqual(
+    resolveCanaryConfig(['--tolerance', '0.5'], { FLEDGE_CANARY_TOLERANCE: '2' }),
+    { ...canaryDefaults(), tolerance: 0.5 },
+  )
+  // A variable exported empty by a shell is unset, not zero.
+  assert.deepEqual(resolveCanaryConfig([], { FLEDGE_CANARY_MIN_SAMPLES: '' }), canaryDefaults())
+})
+
+test('#428 review — a malformed value is refused by the name that carried it', () => {
+  assert.throws(() => resolveCanaryConfig([], { FLEDGE_CANARY_WINDOW_DAYS: 'abc' }), /FLEDGE_CANARY_WINDOW_DAYS must be a positive whole number/)
+  assert.throws(() => resolveCanaryConfig([], { FLEDGE_CANARY_MIN_SAMPLES: '1.5' }), /FLEDGE_CANARY_MIN_SAMPLES must be a positive whole number/)
+  assert.throws(() => resolveCanaryConfig([], { FLEDGE_CANARY_TOLERANCE: '-1' }), /FLEDGE_CANARY_TOLERANCE must be a non-negative number/)
+  assert.throws(() => resolveCanaryConfig(['--window-days', '0'], {}), /--window-days must be a positive whole number/)
+  // Zero tolerance is legal: "no tolerance" is a setting an operator may choose.
+  assert.deepEqual(resolveCanaryConfig([], { FLEDGE_CANARY_TOLERANCE: '0' }), { ...canaryDefaults(), tolerance: 0 })
+})
 
 // The type import keeps the .d.mts file honest: a field renamed on one side and
 // not the other fails the typecheck instead of the test.

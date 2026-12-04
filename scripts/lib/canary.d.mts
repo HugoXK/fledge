@@ -58,6 +58,9 @@ export declare const CANARY_METRICS: CanaryMetric[]
 
 export declare function canaryDefaults(): CanaryConfig
 
+/** Flag, then environment (`FLEDGE_CANARY_*`), then the compiled default. */
+export declare function resolveCanaryConfig(args?: string[], env?: Record<string, string | undefined>): CanaryConfig
+
 export declare function windowStart(now: string, windowDays: number): string
 
 export declare function aggregateMetrics(

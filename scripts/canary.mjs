@@ -4,10 +4,12 @@
 // per metric, and leaves the ledger exactly as it found it: the pointer flip is
 // the owner's, after reading this.
 import { existsSync } from 'node:fs'
-import { canaryDefaults, runCanary } from './lib/canary.mjs'
+import { resolveCanaryConfig, runCanary } from './lib/canary.mjs'
 
 const USAGE =
-  'usage: node scripts/canary.mjs --artifact <id> --candidate <version> [--db <path>] [--now <iso>] [--window-days <n>] [--min-samples <n>] [--tolerance <fraction>] [--json]'
+  'usage: node scripts/canary.mjs --artifact <id> --candidate <version> [--db <path>] [--now <iso>] [--window-days <n>] [--min-samples <n>] [--tolerance <fraction>] [--json]\n' +
+  '  window-days, min-samples and tolerance fall back to FLEDGE_CANARY_WINDOW_DAYS,\n' +
+  '  FLEDGE_CANARY_MIN_SAMPLES and FLEDGE_CANARY_TOLERANCE, then to the defaults.'
 
 const EXIT = { promote: 0, rollback: 1, hold: 2 }
 
@@ -24,14 +26,6 @@ function value(args, name) {
   return index >= 0 ? args[index + 1] : undefined
 }
 
-function number(args, name, fallback) {
-  const raw = value(args, name)
-  if (raw === undefined) return fallback
-  const parsed = Number(raw)
-  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`--${name} must be a positive number`)
-  return parsed
-}
-
 export function main(args, env = process.env, now = new Date().toISOString()) {
   if (args.includes('--help') || args.length === 0) {
     process.stdout.write(`${USAGE}\n`)
@@ -43,14 +37,9 @@ export function main(args, env = process.env, now = new Date().toISOString()) {
   if (!candidate) return fail(`--candidate is required\n${USAGE}`)
   const dbPath = value(args, 'db') ?? env.DB_PATH ?? 'data/fledge.db'
   if (!existsSync(dbPath)) return fail(`no database at ${dbPath}`)
-  const defaults = canaryDefaults()
   let config
   try {
-    config = {
-      windowDays: number(args, 'window-days', defaults.windowDays),
-      minSamples: number(args, 'min-samples', defaults.minSamples),
-      tolerance: number(args, 'tolerance', defaults.tolerance),
-    }
+    config = resolveCanaryConfig(args, env)
   } catch (error) {
     return fail(error.message)
   }

@@ -1763,7 +1763,9 @@ version's window value is the sample-weighted mean, not a mean of means; revert 
 are compared lower-is-better, the rest higher-is-better. Window length, minimum sample and
 tolerance come from `config.canary` (`FLEDGE_CANARY_WINDOW_DAYS`, `FLEDGE_CANARY_MIN_SAMPLES`,
 `FLEDGE_CANARY_TOLERANCE`), and the defaults live in `scripts/lib/canary.mjs` so the script and
-the app cannot drift: 14 days, 5 samples, 5% relative.
+the app cannot drift: 14 days, 5 samples, 5% relative. `scripts/canary.mjs` reads those variables
+itself, a flag of the same name outranks the variable, and a value that does not parse is refused
+under the name that carried it rather than ignored.
 
 The verdict is the weakest of its parts. A metric missing on either side is reported as absent
 and the verdict is `hold`; a metric under the minimum sample is `hold`; only a complete window

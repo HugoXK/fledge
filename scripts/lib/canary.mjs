@@ -24,6 +24,51 @@ export function canaryDefaults() {
   return { windowDays: 14, minSamples: 5, tolerance: 0.05 }
 }
 
+// The three settings have one name per source: the CLI flag, the environment
+// variable `src/config.ts` parses, and the compiled default. `docs/architecture.md`
+// promises an operator the `FLEDGE_CANARY_*` names, so the script that applies
+// them reads the same names instead of quietly using only its flags.
+const CANARY_SETTINGS = [
+  { key: 'windowDays', flag: 'window-days', env: 'FLEDGE_CANARY_WINDOW_DAYS', whole: true },
+  { key: 'minSamples', flag: 'min-samples', env: 'FLEDGE_CANARY_MIN_SAMPLES', whole: true },
+  { key: 'tolerance', flag: 'tolerance', env: 'FLEDGE_CANARY_TOLERANCE', whole: false },
+]
+
+function parseSetting(raw, label, whole) {
+  const parsed = Number(raw)
+  if (whole) {
+    if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`${label} must be a positive whole number`)
+    return parsed
+  }
+  if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`${label} must be a non-negative number`)
+  return parsed
+}
+
+/**
+ * The window, the minimum sample and the tolerance: flag, then environment,
+ * then default. A value that does not parse is refused by the name that carried
+ * it, because a variable a maintainer set and the script silently ignored is
+ * how a promotable candidate becomes a `rollback`.
+ */
+export function resolveCanaryConfig(args = [], env = {}) {
+  const resolved = canaryDefaults()
+  for (const setting of CANARY_SETTINGS) {
+    const index = args.indexOf(`--${setting.flag}`)
+    if (index >= 0) {
+      const raw = args[index + 1]
+      if (raw === undefined || raw.startsWith('--')) throw new Error(`--${setting.flag} requires a value`)
+      resolved[setting.key] = parseSetting(raw, `--${setting.flag}`, setting.whole)
+      continue
+    }
+    // A variable exported empty by a shell is absent, not zero.
+    const fromEnv = env[setting.env]
+    if (typeof fromEnv === 'string' && fromEnv.trim() !== '') {
+      resolved[setting.key] = parseSetting(fromEnv.trim(), setting.env, setting.whole)
+    }
+  }
+  return resolved
+}
+
 export function windowStart(now, windowDays) {
   return new Date(Date.parse(now) - windowDays * DAY_MS).toISOString()
 }
