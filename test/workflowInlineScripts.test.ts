@@ -23,7 +23,11 @@ const WORKFLOW_DIR = fileURLToPath(new URL('../.github/workflows/', import.meta.
 // `node`, any flags, then `-e` and the opening quote of a single-quoted body. A
 // double-quoted body is not scanned: it is a different defect class (bash expands inside
 // it) and no workflow in this tree uses one for a whole module.
-const OPEN = /node\s+(?:--?[A-Za-z-]+(?:=\S+)?\s+)*-e\s+'/g
+//
+// A flag must start with a letter after its dashes (`--?[A-Za-z]`). With `[A-Za-z-]+` a
+// bare `--` had two readings — one flag `--` or two `-` — and CodeQL read the repetition
+// as exponential backtracking (alert 213 on the first tip of this branch).
+const OPEN = /node\b(?:[ \t]+--?[A-Za-z][A-Za-z-]*(?:=\S+)?)*[ \t]+-e[ \t]+'/g
 
 interface InlineScript {
   file: string
