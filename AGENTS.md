@@ -47,7 +47,14 @@ Core paths:
    bridge. Do not add a shell runner, a clone-and-build runner, or a second agent
    runtime.
 3. **One issue → one branch → one PR.** If an issue already has a PR, push to
-   that branch. Never open a second PR and close the first.
+   that branch. Never open a second PR and close the first. A PR may close a
+   **same-area bundle** of cards instead: one `area:` label across all of them,
+   each card's own `Issue-review: PASS` naming its live body hash recomputed at
+   push time, a `Bundle: #a, #b` line and a `Fixes` line listing exactly the
+   same set, at most six cards, and a card in no other open bundle. The 1:1
+   path stays the default and needs no `Bundle:` line; `scripts/pr-lint.mjs`
+   counts every closing reference, so a body closing several cards without the
+   header is refused rather than read as one.
 4. **Test first.** A regression test must fail on the unbroken tip, then pass
    with the fix. Keep both halves of the evidence.
 5. **No admin merge, no bypass.** Merge only through auto-merge (or the merge
