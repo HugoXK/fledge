@@ -45,7 +45,7 @@ async function fakeDsh(
 }
 
 async function withBridge(
-  body: (context: { port: number; calls: DshCall[] }) => Promise<void>,
+  body: (context: { port: number; calls: DshCall[]; stdout: () => string }) => Promise<void>,
   reply?: (call: DshCall) => DshReply,
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'fledge-bridge-contract-'))
@@ -56,7 +56,7 @@ async function withBridge(
   try {
     const bridge = await startBridge({ web: dsh.url, log: logPath })
     child = bridge.child
-    await body({ port: bridge.port, calls: dsh.calls })
+    await body({ port: bridge.port, calls: dsh.calls, stdout: bridge.stdout })
   } finally {
     child?.kill('SIGKILL')
     await dsh.close()
@@ -76,6 +76,26 @@ function postJson(port: number, path: string, body: unknown, authorized = true):
     },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   })
+}
+
+// The bridge writes each line with `console.log` before it answers, but the pipe
+// delivers asynchronously, so read until the event shows up instead of assuming
+// the write landed with the response.
+async function logEvent(stdout: () => string, event: string, deadlineMs = 2_000): Promise<Record<string, unknown>> {
+  const until = Date.now() + deadlineMs
+  for (;;) {
+    for (const line of stdout().split('\n')) {
+      if (line === '') continue
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>
+        if (parsed.event === event) return parsed
+      } catch {
+        // A half-delivered line; the next pass reads it whole.
+      }
+    }
+    if (Date.now() >= until) throw new Error(`no ${event} line in the bridge log: ${stdout().slice(-400)}`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
 }
 
 function runJob(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -156,13 +176,16 @@ test('a DSH refusal answers 502 and a token in its answer comes back redacted', 
   // the secret scanner red for a fixture that is not a secret.
   const leaked = ['github', 'pat', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_')
   await withBridge(
-    async ({ port }) => {
+    async ({ port, stdout }) => {
       const response = await postJson(port, '/run', runJob())
       assert.equal(response.status, 502)
       const body = (await response.json()) as { error: string; detail: string }
       assert.equal(body.error, 'DSH did not accept the job')
       assert.match(body.detail, /\[redacted-github-token\]/)
       assert.doesNotMatch(body.detail, /github_pat_/, 'the bridge never relays a token it was shown')
+      const logged = await logEvent(stdout, 'job-failed')
+      assert.match(String(logged.error), /\[redacted-github-token\]/, 'the log line is redacted too, not just the answer')
+      assert.ok(!stdout().includes(leaked), 'the raw token never reaches the log')
     },
     () => ({ status: 500, body: { error: { message: `refused: leaked ${leaked} in the answer` } } }),
   )
@@ -193,4 +216,62 @@ test('a body over the limit answers 413 instead of a destroyed socket', async ()
     assert.equal(response.status, 413, 'an oversized dispatch is a size refusal, not a parse error')
     assert.deepEqual(await response.json(), { error: 'body too large' })
   })
+})
+
+// #1525: the bridge had its own four-pattern redactor, so a `gho_`, a JWT, a
+// `flg_` or a bare BRIDGE_TOKEN reached the FlyBot host's log. The module test
+// pins each rule; this one proves the bridge actually runs it, on the log line
+// as well as on the 502 body.
+test('every shape reaches the shared recogniser on the /dsh failure path', async () => {
+  // Assembled from parts: a literal token in a tracked file trips
+  // scripts/secret-scan.mjs, and these are fixtures, not credentials.
+  const samples: Array<[string, string]> = [
+    [['ghp', '_', 'a'.repeat(30)].join(''), '[redacted-github-token]'],
+    [['gho', '_', 'b'.repeat(30)].join(''), '[redacted-github-token]'],
+    [['github', '_pat_', 'c'.repeat(30)].join(''), '[redacted-github-token]'],
+    [['eyJhbGciOi', 'eyJzdWIiOiIx', 'SflKxwRJSM'].join('.'), '[redacted-jwt]'],
+    [['sk', '-', 'd'.repeat(20)].join(''), '[redacted-api-key]'],
+    [['flg', '_', 'e'.repeat(30)].join(''), '[redacted-fledge-token]'],
+    [['AKIA', 'A'.repeat(16)].join(''), '[redacted-aws-key]'],
+    [['AIza', 'f'.repeat(35)].join(''), '[redacted-google-key]'],
+    [['Bear', 'er abcdefghijklmnop'].join(''), '[redacted]'],
+    [['https://user', ':hunter2hunter2@', 'fledge.invalid/repo.git'].join(''), '[redacted-credentials]'],
+    [['pass', 'word=longpass'].join(''), '[redacted]'],
+    [['-----BEGIN RSA PRIVATE', ' KEY-----MIIEow-----END RSA PRIVATE', ' KEY-----'].join(''), '[redacted-private-key]'],
+  ]
+  let next = 0
+  await withBridge(
+    async ({ port, stdout }) => {
+      for (const [raw, placeholder] of samples) {
+        const response = await postJson(port, '/dsh', { endpoint: 'state', payload: {} })
+        assert.equal(response.status, 502)
+        const body = (await response.json()) as { error: string }
+        assert.equal(body.error.split(raw).length, 1, 'the answer never relays the value it was shown')
+        assert.ok(body.error.includes(placeholder), `the answer names ${placeholder}`)
+      }
+      // One line per request, so read them all: a single line would only prove
+      // the first sample was redacted.
+      const until = Date.now() + 2_000
+      let lines: string[] = []
+      for (;;) {
+        lines = stdout()
+          .split('\n')
+          .filter((line) => line.includes('"dsh-failed"'))
+        if (lines.length >= samples.length || Date.now() >= until) break
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      assert.equal(lines.length, samples.length, 'every refused call left one log line')
+      const text = lines.join('\n')
+      for (const [raw] of samples) {
+        assert.equal(text.split(raw).length, 1, 'the raw value never reaches the log line')
+      }
+      for (const [, placeholder] of samples) {
+        assert.ok(text.includes(placeholder), `the log line names ${placeholder}`)
+      }
+    },
+    () => {
+      const sample = samples[next++ % samples.length]!
+      return { status: 500, body: { error: { message: `refused: ${sample[0]}` } } }
+    },
+  )
 })

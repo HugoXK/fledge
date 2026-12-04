@@ -38,6 +38,12 @@ The bridge reads the current DSH web token from the log (it changes when DSH
 restarts), logs in, and calls `/api/bot` with `endpoint: "send"`. It listens on
 loopback only; keep it that way.
 
+The bridge imports its log redactor from `scripts/lib/redact-shapes.mjs`, the
+same module `src/lib/redact.ts` runs, so a shape added for the app covers the
+bridge too. Run it from a checkout of this repository: copying
+`bridge/flybot-bridge.mjs` alone onto the FlyBot host leaves that import
+dangling, and the bridge exits before it listens.
+
 ## Contract
 
 Every path except `/healthz` needs `Authorization: Bearer $BRIDGE_TOKEN`, and the
@@ -233,5 +239,8 @@ header can refuse a job.
 - The job token is scoped to one user and revoked when the job finishes.
 - The bridge token is a shared secret; rotate it by updating both sides.
 - The bridge logs no credential; `FLYBOT_LOG` is read for the DSH session token
-  and never printed.
+  and never printed. `redact()` runs over every error string before it reaches a
+  log line or a 502 body, and it registers `BRIDGE_TOKEN`,
+  `FLEDGE_GATEWAY_TOKEN` and `MODEL_PROXY_KEY` by value because none of the three
+  has a shape a pattern could recognise.
 - Bind to `127.0.0.1` or a private Tailscale address; never expose it publicly.
