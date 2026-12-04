@@ -83,7 +83,11 @@ function redact(text) {
 
 function logEvent(event, fields = {}) {
   const line = { ts: new Date().toISOString(), event, ...fields }
-  console.log(JSON.stringify(line))
+  // #1536 review B1: every field is untrusted — `endpoint` and `jobId` are
+  // request payload — so the writer redacts the serialised line instead of
+  // trusting each call site. The placeholders carry no quote or backslash, so
+  // the line stays valid JSON.
+  console.log(redact(JSON.stringify(line)))
 }
 
 // #1408: the job's trace context arrives as the W3C `traceparent` header. The

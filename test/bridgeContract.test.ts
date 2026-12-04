@@ -283,6 +283,25 @@ test('every shape reaches the shared recogniser on the /dsh failure path', async
   )
 })
 
+// #1536 review B1: a request-controlled field other than `error` reached the log
+// raw. `endpoint` is taken from the dispatch body and `jobId` from the job
+// payload, so redacting only the strings a call site wraps leaves the writer
+// open; this pins the writer itself, where the fix lives.
+test('#1536 the log writer redacts request-controlled fields, not only error', async () => {
+  const literal = ['ghp', '_', 'z'.repeat(36)].join('')
+  await withBridge(
+    async ({ port, stdout }) => {
+      const response = await postJson(port, '/dsh', { endpoint: literal, payload: {} })
+      assert.equal(response.status, 502)
+      const line = await logEvent(stdout, 'dsh-failed')
+      assert.equal(line.endpoint, '[redacted-github-token]', 'the field keeps its key when the value is a secret')
+      const text = JSON.stringify(line)
+      assert.equal(text.split(literal).length, 1, 'the raw endpoint never reaches the log line')
+    },
+    (call) => ({ status: 500, body: { error: { message: `refused ${String(call.endpoint)}` } } }),
+  )
+})
+
 // #1525 AC2: the three values registered by value have no shape any pattern can
 // recognise, so the proof has to run on the bridge path — the 502 body, the
 // job-failed detail and the log line — not only in the module that implements
