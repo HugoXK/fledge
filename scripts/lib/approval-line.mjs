@@ -27,6 +27,7 @@ export const APPROVAL_REFUSALS = {
   UNREADABLE_BODY: 'unreadable-body',
   UNREADABLE_POLICY: 'unreadable-policy',
   NO_PATCH: 'no-patch',
+  IMPERSONATED: 'impersonated',
 }
 
 /** The tier that needs an approval line. Computed from the diff, never a label. */
@@ -73,6 +74,7 @@ const PLACEHOLDER = /[<>]|\bhex\b|\bUTC\b/
 // says the most about who wrote what. A valid line anywhere wins over all of them.
 const PRECEDENCE = [
   'pr-author',
+  'impersonated',
   'edited-comment',
   'not-relay',
   'bad-timestamp',
@@ -198,6 +200,14 @@ export function matchApprovalLine(input) {
         refusals.add(APPROVAL_REFUSALS.WRONG_SHA)
         continue
       }
+      // The comment's own account must be the identity the line names: a login in
+      // the text is a declaration, and `entry.author` is the signature. The body
+      // route has no account, so it stays exempt (AC6).
+      if (entry.where !== 'body' && !sameLogin(entry.author, who)) {
+        refusals.add(APPROVAL_REFUSALS.IMPERSONATED)
+        if (sameLogin(who, input.prAuthor)) refusals.add(APPROVAL_REFUSALS.PR_AUTHOR)
+        continue
+      }
       // The requester is the one identity guaranteed to be able to write the
       // phrase next to the sha, so it is refused before the relay list is read.
       if (entry.where !== 'body' && sameLogin(who, input.prAuthor)) {
@@ -236,6 +246,8 @@ function reasonFor(code, head) {
       return `an approval line names a different sha than the head ${head.slice(0, 8)}`
     case APPROVAL_REFUSALS.EDITED_COMMENT:
       return 'the approving comment was edited after it was posted'
+    case APPROVAL_REFUSALS.IMPERSONATED:
+      return 'the approval line names an identity that did not write the comment carrying it'
     case APPROVAL_REFUSALS.PR_AUTHOR:
       return 'the approving comment was written by the pull request author'
     case APPROVAL_REFUSALS.NOT_RELAY:

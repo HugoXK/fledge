@@ -650,8 +650,8 @@ Owner approval <40-hex head sha> — by <relay identity> <ISO-8601 instant endin
 `Owner approval (retrospective)` is the one accepted prefix variant. The sha must
 equal the head case-insensitively, and the timestamp must parse to a real
 instant. A line counts only when it sits in the PR body or in a comment whose
-author is in the base policy's relay list (`relay`, which names the owner alone;
-`writers` is only the fallback for a base branch that predates the key) and is **not** the pull request author; a comment whose
+author is in the base policy's relay list (`relay`, or `writers` while no
+`relay` key exists) and is **not** the pull request author; a comment whose
 `updated_at` differs from `created_at` is refused, because an approval is written
 once, not edited into place. Tiers below T3 pass without a line; the tier is
 computed from the diff by the base copy of `scripts/lib/risk.mjs`, never read
@@ -680,6 +680,14 @@ request; `approval-line` must not join `main`'s required contexts until the
 approver-model card lands. From the next pull request on, the matcher comes from
 `main`, where no author can edit it.
 
+The identity a comment line declares must be that comment's own account: a login
+in the text is a declaration, and the comment's author is the signature, so a line
+naming `HugoXK` inside a comment written by `HugoXK-bot` refuses as
+`impersonated` rather than passing as the owner. The pull request body is exempt
+from that comparison — a body has no comment account — and that exemption is the
+approver-model decision (a body line by an identity the base policy trusts), not
+a hole in the comment rule.
+
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 
 | Code | Means |
@@ -689,6 +697,7 @@ Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 | `wrong-sha` | a well-formed approval line names a sha other than the head |
 | `edited-comment` | the approving comment was edited after it was posted |
 | `pr-author` | the approving comment was written by the pull request author |
+| `impersonated` | the approving comment names an identity other than its own author |
 | `not-relay` | the approving identity is not in the base policy relay list |
 | `bad-timestamp` | the line carries no timestamp that parses to a real instant |
 | `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |

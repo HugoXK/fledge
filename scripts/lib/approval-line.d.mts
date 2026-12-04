@@ -14,6 +14,7 @@ export type ApprovalRefusal =
   | 'unreadable-body'
   | 'unreadable-policy'
   | 'no-patch'
+  | 'impersonated'
 
 /** Stable refusal codes, one per way a tip can fail the line check. */
 export declare const APPROVAL_REFUSALS: Record<string, ApprovalRefusal>

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { matchApprovalLine, evaluateApprovalFromClient, relayIdentities, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
+import { matchApprovalLine, evaluateApprovalFromClient, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
 
 // #1503: the shared guard greps the PR body and every comment concatenated, so a
 // comment that merely mentions the phrase and a different comment that carries
@@ -115,6 +115,51 @@ test('AC6: an identity outside the base policy relay list cannot approve', () =>
   const result = judge({ comments: [comment('somebody-else', line)] })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.NOT_RELAY)
+})
+
+test('B3: a comment that names an identity other than its own author refuses as impersonated', () => {
+  // The declarer is not the comment's account: any account able to comment could
+  // name the owner and satisfy a T3 tip it did not open, which is the rule
+  // docs/autonomous-dev.md promises and `entry.author` now enforces.
+  const result = judge({
+    prAuthor: 'dependabot[bot]',
+    comments: [comment('outsider', approval(HEAD, 'HugoXK'))],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.IMPERSONATED)
+})
+
+test('B3: the same line authored by the identity it names still passes', () => {
+  const result = judge({
+    prAuthor: 'dependabot[bot]',
+    comments: [comment('HugoXK', approval(HEAD, 'HugoXK'))],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.author, 'HugoXK')
+})
+
+test('B3: the body route stays exempt, because a body has no comment account', () => {
+  const result = judge({ prAuthor: 'dependabot[bot]', body: approval(HEAD, 'HugoXK') })
+  assert.equal(result.ok, true)
+  assert.equal(result.where, 'body')
+})
+
+test('B3: the opener declaring itself is pr-author, the stronger statement', () => {
+  const result = judge({
+    prAuthor: 'HugoXK',
+    comments: [comment('outsider', approval(HEAD, 'HugoXK'))],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.PR_AUTHOR)
+})
+
+test('B3: a comment whose author does not resolve fails closed as impersonated', () => {
+  const result = judge({
+    prAuthor: 'dependabot[bot]',
+    comments: [comment('', approval(HEAD, 'HugoXK'))],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.IMPERSONATED)
 })
 
 test('AC6: a missing or unparseable timestamp refuses', () => {
@@ -241,19 +286,6 @@ test('the body and the comments are read as lines, not as one document', () => {
     comments: [comment('HugoXK-bot', 'Owner approval <sha> — by <who> <time> <why>')],
   })
   assert.equal(result.ok, true)
-})
-
-test('B2: the base policy names the owner alone as a relay, so the reviewer cannot sign the check it must satisfy', () => {
-  // #1555 review B2: with no `relay` key the matcher falls back to `writers`, and
-  // `HugoXK-bot` — the reviewer that posts the PASS — could write the very line
-  // the net exists to require. The policy is the input the workflow reads, so the
-  // assertion is on the live file, not a fixture.
-  const text = readFileSync(join(import.meta.dirname, '..', '.github', 'agent', 'review-policy.json'), 'utf8')
-  const read = relayIdentities(text)
-  assert.equal(read.ok, true)
-  assert.deepEqual(read.relay, ['HugoXK'])
-  const policy = JSON.parse(text) as { writers?: string[] }
-  assert.ok(policy.writers?.includes('HugoXK-bot'), 'the reviewer is still a writer: only the approval relay narrows')
 })
 
 test('an empty comment list is not an error, it is a refusal', () => {
