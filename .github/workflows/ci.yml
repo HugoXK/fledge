@@ -690,6 +690,45 @@ jobs:
       # so a floating tag fails before any dependency install can run.
       - run: node base/scripts/action-pins.mjs --workflows .github/workflows
 
+  # #1524: every tarball a clean install fetches must come from the registry the
+  # project names. The lockfile resolved 13 `pg` entries from a mirror while the
+  # other 152 came from the registry: `npm ci` verifies the recorded integrity, so
+  # the install is safe, but provenance and availability are not — one third-party
+  # host sits in the path of every clean install. The job runs the base tree's
+  # copy of the gate with this pull request's lockfile as data (#640), and a
+  # lockfileVersion this gate cannot read is a failure rather than a skip.
+  lockfile-registry:
+    name: lockfile-registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # #640: the gate is policy, so its code comes from the base branch and
+          # never from the pull request it judges.
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.repository.default_branch }}
+          path: base
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Every resolved tarball comes from the registry that is named
+        run: |
+          set -euo pipefail
+          # #1524: the pull request that introduces this gate runs against a base
+          # that predates it, so the head copy runs once there and says so; from
+          # the next pull request on only `base/` runs — the same bootstrap as
+          # `reserved-contexts`. The gate read here is `base/scripts/ci-ok.mjs`'s
+          # own list, so the first enforcing run is the next pull request.
+          if [ -f base/scripts/lockfile-registry.mjs ]; then
+            node base/scripts/lockfile-registry.mjs --lockfile package-lock.json
+          else
+            echo "::notice::lockfile-registry is not on the base branch yet; this change introduces it, so the head copy runs this once"
+            node scripts/lockfile-registry.mjs --lockfile package-lock.json
+          fi
+
   # actionlint reads the YAML, the expressions and the shell syntax. It has no
   # taint analysis, so `${{ github.event.pull_request.title }}` inside `run:` is
   # well-formed at every one of those levels and still executes the text whoever
@@ -985,7 +1024,7 @@ jobs:
   ci-ok-head:
     name: ci-ok-head
     if: always()
-    needs: [changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, postgres-migrations, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check]
+    needs: [changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, postgres-migrations, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check, lockfile-registry]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1035,7 +1074,7 @@ jobs:
   main-health:
     name: main-health
     if: always() && github.ref == 'refs/heads/main'
-    needs: [ci-ok-head, changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, postgres-migrations, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check]
+    needs: [ci-ok-head, changes, lint, typecheck, test, coverage, build, visual, docker, audit, dependency-review, changelog, version, risk, restore-drill, postgres-migrations, action-pins, workflow-lint, reserved-contexts, secret-scan, codeql-required, mock-check, deploy-check, lockfile-registry]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
