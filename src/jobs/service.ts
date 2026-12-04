@@ -161,6 +161,16 @@ function scheduleAnchor(row: ScheduleRow, repo: RepoRow): number {
  * the fallback token from every route that reads a merge, so they could only be
  * seen through a cast.
  */
+/**
+ * #1521: the bulk summary's three buckets, each counted once. An ownership skip
+ * is not also a failed check, and a job-state skip is neither.
+ */
+export function summarizeSkips(skipped: ReadonlyArray<MergeSkip>): { jobState: number; ownership: number; gate: number } {
+  const jobState = skipped.filter((entry) => entry.reason === 'job-state').length
+  const ownership = skipped.filter((entry) => entry.reason === 'ownership').length
+  return { jobState, ownership, gate: skipped.length - jobState - ownership }
+}
+
 /** One entry a bulk merge refused: which job, why, and which bucket it reads in. */
 export type MergeSkip = { jobId: string; message: string; reason: 'job-state' | 'ownership' | 'gate'; code?: EnqueueRefusalCode }
 

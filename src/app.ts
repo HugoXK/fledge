@@ -53,7 +53,7 @@ import { cachedRouterProbe } from './lib/routerHealth.js'
 import { registerIncidentRoute } from './lib/incidentRoute.js'
 import { previewQuery, queryText } from './lib/queryText.js'
 import { changeStoryAttribution, readChangeStory, type ChangeStory } from './lib/changeStory.js'
-import { DEFAULT_TRIAGE_GOAL, Jobs } from './jobs/service.js'
+import { DEFAULT_TRIAGE_GOAL, Jobs, summarizeSkips } from './jobs/service.js'
 import { reviewRoutingForJob } from './jobs/reviewRouting.js'
 import { parseIssueUrl, parsePrUrl } from './jobs/prUrl.js'
 import { createRunner, type Runner } from './jobs/runner.js'
@@ -4613,13 +4613,13 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('只有 maintainer 可以批量合并 PR。')}#delivery`)
     const result = await jobs.mergeCleanPrs(repo.id, role)
     store.audit(viewer.user.id, 'delivery.merge_clean', `${repo.id} merged=${result.merged.length} skipped=${result.skipped.length}`)
-    const jobStateSkips = result.skipped.filter((entry) => entry.reason === 'job-state').length
-    const gateSkips = result.skipped.length - jobStateSkips
-    // Two different reasons, two clauses: a job-state skip must not be reported
-    // to the operator as a failed check or a missing protection, and the other
+    // #1521: three different reasons, three clauses, each counted once. An
+    // owner-blocked skip reads as its own fact, not as a failed check; the last
     // clause stays wide enough for a path-guard or a non-open PR refusal.
+    const { jobState: jobStateSkips, ownership: ownershipSkips, gate: gateSkips } = summarizeSkips(result.skipped)
     const skipParts = [
       jobStateSkips === 0 ? '' : `跳过 ${jobStateSkips} 个（最新任务还没有成功）`,
+      ownershipSkips === 0 ? '' : `跳过 ${ownershipSkips} 个（负责人未批准）`,
       gateSkips === 0 ? '' : `跳过 ${gateSkips} 个（未通过合并检查）`,
     ].filter((part) => part !== '')
     const message = `已合并 ${result.merged.length} 个 PR${skipParts.length === 0 ? '' : `，${skipParts.join('，')}`}`

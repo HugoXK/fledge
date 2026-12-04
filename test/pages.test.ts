@@ -2102,6 +2102,7 @@ test('every redirect banner value has an English form', () => {
   for (const composed of [
     '已合并 1 个 PR，跳过 2 个（最新任务还没有成功）',
     '已合并 0 个 PR，跳过 1 个（未通过合并检查）',
+    '已合并 0 个 PR，跳过 1 个（负责人未批准）',
     '2 个模型已通过测试并保存；失败：a, b',
   ]) {
     assert.doesNotMatch(localizeMessage('en', composed) ?? '', CJK, `a composed banner keeps Chinese: ${composed}`)

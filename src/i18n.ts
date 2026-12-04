@@ -329,6 +329,7 @@ export function localizeMessage(locale: Locale, message: string | undefined): st
     const skipped = (merged[2] ?? '')
       .replace(/跳过 (\d+) 个（最新任务还没有成功）/g, (_whole: string, skippedJobs: string) => `skipped ${skippedJobs} (the latest job has not succeeded)`)
       .replace(/跳过 (\d+) 个（未通过合并检查）/g, (_whole: string, skippedPrs: string) => `skipped ${skippedPrs} (the merge checks did not pass)`)
+      .replace(/跳过 (\d+) 个（负责人未批准）/g, (_whole: string, skippedOwners: string) => `skipped ${skippedOwners} (the required owner has not approved)`)
       .split('，')
       .filter((part) => part !== '')
       .join(', ')

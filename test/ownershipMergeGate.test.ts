@@ -6,6 +6,7 @@ import { Store } from '../src/db.js'
 import type { JobRow, RepoRow, UserRow } from '../src/db.js'
 import { insertReviewRouting, type FallbackReason } from '../src/db/reviewRouting.js'
 import { MockRunner } from '../src/jobs/mock.js'
+import { summarizeSkips } from '../src/jobs/service.js'
 import type { Runner } from '../src/jobs/runner.js'
 import { encryptSecret, sha256Hex } from '../src/lib/secrets.js'
 import { makeTerminalJob, makeUser, MemoryMailer, startFakeServer, testConfig, json } from './helpers.js'
@@ -858,6 +859,33 @@ test('#1521 AC4 — a bulk merge carries the refusal code and its own bucket', a
     assert.equal(entry.code, 'OWNERSHIP_APPROVAL_MISSING', 'the skip carries the code the gate returned')
     assert.equal(entry.reason, 'ownership', 'an ownership refusal is its own bucket, not the generic gate')
     assert.match(entry.message, /alice/)
+  } finally {
+    await s.close()
+  }
+})
+
+// #1521 AC4: the three buckets partition `skipped` exactly once each, so the
+// route cannot report an ownership refusal in two clauses at once.
+test('#1521 AC4 — the three skip buckets partition the list once each', async () => {
+  const PR_URL_2 = 'https://github.example/o/r/pull/10'
+  const s = await fixture({
+    slug: 'bulk-partition',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    makeTerminalJob(s.store, {
+      id: 'job_bulk_partition_failed', repoId: s.repo.id, userId: s.repo.user_id, trigger: 'manual', goal: 'g',
+      callbackHash: sha256Hex('cb-bulk-partition-failed'), platformTokenHash: '', kind: 'iterate', baseBranch: 'main', baseSha: SHA_OLD,
+    })
+    s.store.updateJob('job_bulk_partition_failed', { status: 'failed', pr_url: PR_URL_2 })
+
+    const result = await s.built.jobs.mergeCleanPrs(s.repo.id)
+    assert.equal(result.skipped.length, 2, 'one ownership refusal and one job-state skip')
+    const buckets = summarizeSkips(result.skipped)
+    assert.deepEqual(buckets, { jobState: 1, ownership: 1, gate: 0 })
+    assert.equal(buckets.jobState + buckets.ownership + buckets.gate, result.skipped.length, 'the buckets partition the list')
+    assert.deepEqual(result.skipped.map((entry) => entry.reason).sort(), ['job-state', 'ownership'])
   } finally {
     await s.close()
   }
