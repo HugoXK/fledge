@@ -212,6 +212,8 @@ test('an interface method signature is a declaration, not an executable line', (
   assert.equal(isMeasuredLine('  new<T extends object>(x: T): T'), true, 'a type constraint stays measured')
   assert.equal(isMeasuredLine('  newThing(x: string): Foo'), false, 'a method whose name starts with new is exempt')
   assert.equal(isMeasuredLine('  new$(x: string): Row'), false, 'a name continuing with $ is a method, not a construct signature')
+  assert.equal(isMeasuredLine('  new?(): Foo'), true, 'an optional construct signature stays measured')
+  assert.equal(isMeasuredLine('  new$foo(): void'), false, 'a $-suffixed name with an empty parameter list is a method')
   // The exemption does not move for methods named `get`/`set`.
   assert.equal(isMeasuredLine('  get(key: string): Row'), false, 'a method named get stays exempt')
   assert.equal(isMeasuredLine('  set(value: string): Row'), false, 'a method named set stays exempt')
