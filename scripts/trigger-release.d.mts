@@ -35,7 +35,7 @@ export interface DispatchProof extends DispatchReleaseResult {
 }
 
 /** #881: no request was made, because the clock had not reached the day's
- * `02:00Z` boundary yet. */
+ * `12:00Z Friday` boundary yet. */
 export interface DispatchRefusal {
   ok: false
   reason: string

@@ -249,6 +249,48 @@ test('an existing patch tag blocks the same-week release instead of repeating it
   assert.equal(plan.reason, 'tag-exists')
 })
 
+// #1502: the version is allocated from the tag list, so a tag whose publish
+// failed still consumes its number. Reading only tags is how v0.5.1 and v0.6.0
+// vanished from the feed without a record. The planner now demands that the
+// highest tag is either published or recorded as abandoned.
+test('a last tag without a GitHub Release fails closed and names the tag', () => {
+  const ten = [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)]
+  const plan = planRelease(input({
+    lastTag: 'v0.5.1', packageVersion: '0.5.1', existingTags: ['v0.5.0', 'v0.5.1'],
+    publishedTags: ['v0.5.0'], abandonedTags: [], prs: ten,
+  }))
+  assert.equal(plan.shouldRelease, false)
+  assert.match(plan.reason, /^unreleased-tag: v0\.5\.1/)
+  assert.match(plan.reason, /docs\/releases\/abandoned\.json/)
+})
+
+test('a published last tag does not need a ledger entry', () => {
+  const ten = [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)]
+  const plan = planRelease(input({ publishedTags: ['v0.2.4'], abandonedTags: [], prs: ten }))
+  assert.equal(plan.shouldRelease, true)
+  assert.deepEqual(plan.supersedes, [])
+})
+
+test('an abandoned tag is a recorded decision, and the next release names what it carries past', () => {
+  const ten = [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)]
+  const plan = planRelease(input({
+    lastTag: 'v0.6.1', packageVersion: '0.6.1', existingTags: ['v0.6.0', 'v0.6.1'],
+    publishedTags: ['v0.6.1'], abandonedTags: ['v0.6.0'], prs: ten,
+  }))
+  assert.equal(plan.shouldRelease, true)
+  assert.deepEqual(plan.supersedes, ['v0.6.0'], 'the body can say the version its changes shipped in')
+  assert.equal(plan.reason, 'ok')
+})
+
+test('supersedes lists abandoned versions oldest first, and drops one that is already published', () => {
+  const ten = [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)]
+  const plan = planRelease(input({
+    lastTag: 'v0.7.0', packageVersion: '0.7.0', existingTags: ['v0.5.1', 'v0.6.0', 'v0.6.5', 'v0.7.0'],
+    publishedTags: ['v0.6.5', 'v0.7.0'], abandonedTags: ['v0.6.0', 'v0.5.1', 'v0.6.5'], prs: ten,
+  }))
+  assert.deepEqual(plan.supersedes, ['v0.5.1', 'v0.6.0'], 'oldest first, and a tag that did publish is not superseded')
+})
+
 test('the plan is pure: the same input twice gives the same output and the input is not mutated', () => {
   const source = input({ prs: [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)] })
   const snapshot = JSON.stringify(source)

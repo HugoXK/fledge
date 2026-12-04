@@ -11,6 +11,7 @@ export interface ReleasePlanArtifact {
     features?: number
     fragments?: number
     lastTag?: string
+    supersedes?: string[]
   }
 }
 

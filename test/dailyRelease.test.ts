@@ -136,9 +136,9 @@ function permissionBlock(job: string): Record<string, string> {
   return Object.fromEntries(entries)
 }
 
-test('the schedule is 10:00 Asia/Shanghai (02:00 UTC) with a 03:00Z catch-up, a manual dispatch defaults to a dry run, and a push is filtered to release-shaped paths', () => {
-  assert.match(daily, /schedule:\s*\n(?:.*\n)*?\s*- cron: '0 2 \* \* \*'/)
-  assert.match(daily, /schedule:\s*\n(?:.*\n)*?\s*- cron: '0 3 \* \* \*'/)
+test('the schedule is Friday 20:00 Asia/Shanghai (12:00 UTC) with a 13:00Z catch-up, a manual dispatch defaults to a dry run, and a push is filtered to release-shaped paths', () => {
+  assert.match(daily, /schedule:\s*\n(?:.*\n)*?\s*- cron: '0 12 \* \* 5'/)
+  assert.match(daily, /schedule:\s*\n(?:.*\n)*?\s*- cron: '0 13 \* \* 5'/)
   assert.match(daily, /workflow_dispatch:/)
   assert.match(daily, /dry_run:/)
   assert.match(daily, /default: true/)
@@ -435,9 +435,9 @@ test('the planner and the state projection are still the tested modules', () => 
 
 test('#881: the planner is given the slot boundary, not the runner clock', () => {
   // The week that decides minor-vs-patch, and the slot the tag is judged
-  // against, must both be the scheduled 02:00Z slot. `new Date()` made them the
+  // against, must both be the scheduled Friday 12:00Z slot. `new Date()` made them the
   // runner's instant, which on a host 28 minutes ahead (#758) is the previous
-  // day's slot and can release the same slot twice.
+  // week's slot and can release the same slot twice.
   const planStep = between('      - name: Plan', '      - name: Decide')
   assert.match(planStep, /releaseAt: latestBoundary\(/, 'releaseAt is derived from the slot boundary')
   assert.match(planStep, /import \{ latestBoundary \} from "\.\/scripts\/lib\/release-trigger\.mjs"/, 'the boundary is the tested module, not a literal in the YAML')

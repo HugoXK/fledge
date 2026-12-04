@@ -57,7 +57,7 @@ jobs:
     name: open one card when the release slot shipped nothing
     # #941: the hourly tick is the existing watchdog path, so the release slot
     # gets its backstop here rather than in a second service. The job judges the
-    # 02:00Z slot's UTC day once its grace window has passed; before that it is
+    # Friday 12:00Z slot's week once its grace window has passed; before that it is
     # a no-op. A scheduled run that fires late or not at all cannot be told to
     # fix itself, so the failure of the slot is recorded as one issue per day.
     runs-on: ubuntu-latest

@@ -59,6 +59,22 @@ test('a tag that already has its release is a no-op, so a second run cannot publ
   assert.match(result.reason, /both exist/)
 })
 
+// #1502: a failed publish leaves an immutable tag, so re-dispatching it every
+// week can only fail the same way. The owner's ledger is the decision that the
+// number is abandoned; the tag job must obey it instead of retrying forever.
+test('an abandoned tag is skipped instead of re-dispatched every week', () => {
+  const result = decide({ tags: ['v0.3.2'], abandonedTags: ['v0.3.2'] })
+  assert.equal(result.action, 'skip')
+  assert.match(result.reason, /superseded/)
+  assert.match(result.reason, /v0\.3\.2/)
+  assert.match(result.reason, /abandoned\.json/)
+})
+
+test('the ledger only blocks the tag it names, not the next release', () => {
+  const result = decide({ abandonedTags: ['v0.2.9'] })
+  assert.equal(result.action, 'create', 'a ledger entry for an older tag must not stop v0.3.2')
+})
+
 test('the identity check gates the publish path, so an ordinary push cannot re-dispatch a release', () => {
   // A push that is not the release merge — here the squash sha differs — must not
   // act on a tag that happens to exist, even though its package.json version is

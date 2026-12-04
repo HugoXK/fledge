@@ -4,7 +4,7 @@
 //   GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/release-slot-watchdog.mjs
 //   GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/release-slot-watchdog.mjs --dry-run
 //
-// Runs from the existing hourly CI watchdog workflow, after the 02:00Z slot's
+// Runs from the existing hourly CI watchdog workflow, after the Friday 12:00Z slot's
 // grace window. The clock reading is the API's own `Date` response header: the
 // host clock is never consulted and no wall-clock subtraction is made from it.
 // The only write is the one card; the detector dispatches no workflow, creates

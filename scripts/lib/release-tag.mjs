@@ -137,7 +137,7 @@ function livePublishRunAt(tag, publishRuns) {
   return found ?? null
 }
 
-export function plan({ pulls, tags, release, packageVersion, sha, openReleasePrs, publishRuns } = {}) {
+export function plan({ pulls, tags, release, packageVersion, sha, openReleasePrs, publishRuns, abandonedTags } = {}) {
   const commit = String(sha ?? '')
   if (!COMMIT.test(commit)) {
     return skip(null, commit, `"${commit}" is not a 40-character sha; a short sha is refused, never resolved`)
@@ -147,6 +147,16 @@ export function plan({ pulls, tags, release, packageVersion, sha, openReleasePrs
     return skip(null, commit, `package.json at ${commit} has no readable version; refusing to guess the tag name`)
   }
   const tag = `v${version}`
+
+  // The owner's ledger of tags whose publish gate failed. A failed tag is
+  // immutable, so re-dispatching it every week can only fail the same way. The
+  // ledger is the decision that the version is abandoned; this path must never
+  // publish it again, and the planner refuses to advance past it until the
+  // entry exists. Both halves read the same file.
+  const abandoned = Array.isArray(abandonedTags) ? abandonedTags.map(String) : []
+  if (abandoned.includes(tag)) {
+    return skip(tag, commit, `superseded: ${tag} is recorded abandoned in docs/releases/abandoned.json; the next release carries its changes`)
+  }
 
   // The identity comes first, and it gates both writes: only the squash of the
   // mechanical release pull request may create a tag, and only it may re-dispatch

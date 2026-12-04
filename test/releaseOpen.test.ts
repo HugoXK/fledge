@@ -187,6 +187,7 @@ test('opens exactly one pull request from the verified branch and asserts what i
   assert.match(body, new RegExp(`compare/${MAIN}\\.\\.\\.${BRANCH.replace('/', '\\/')}`))
   assert.match(body, /merged pull requests since `v0\.4\.0`: \*\*12\*\*/)
   assert.match(body, /features: \*\*6\*\*/)
+  assert.doesNotMatch(body, /carries past the abandoned tags/, 'a week with nothing abandoned says nothing about it')
 
   // The materialised tree was read back through the adapter, and the reads that
   // built it are the exact seven surfaces, nothing wider.
@@ -215,6 +216,13 @@ test('opens exactly one pull request from the verified branch and asserts what i
     assert.deepEqual(Object.keys(exec.env), ['PATH'])
     assert.notEqual(exec.cwd, '')
   }
+})
+
+test('a release that carries an abandoned tag past says so in its pull request body', async () => {
+  const { result, calls } = await run({ artifact: artifact({ supersedes: ['v0.5.1', 'v0.6.0'] }) })
+  assert.equal(result.status, 'opened')
+  const body = String(posts(calls)[0]?.body?.body ?? '')
+  assert.match(body, /carries past the abandoned tags: `v0\.5\.1`, `v0\.6\.0`/, 'the skipped numbers are named, not left as a gap')
 })
 
 test('reuses an open pull request at the same head sha and writes nothing', async () => {

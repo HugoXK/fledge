@@ -8,14 +8,15 @@
 // a subtraction from it would place the slot on the wrong day.
 //
 // Invariants:
-//   - the slot is 02:00Z on the current UTC day (10:00 Asia/Shanghai, ADR 0024);
-//     a reading before that boundary belongs to the previous slot, which is what
-//     lets an early-morning tick keep judging yesterday rather than today.
+//   - the slot is Friday 12:00Z (Friday 20:00 Asia/Shanghai, ADR 0030); a
+//     reading before that boundary belongs to the previous week's slot, which is
+//     what lets a tick before Friday noon keep judging last week rather than
+//     this one.
 //   - nothing is said before the grace window ends. A release that is merely
-//     late is the workflow's business; the card is for a day that has no release
+//     late is the workflow's business; the card is for a week that has no release
 //     after the window.
-//   - a release counts only when `published_at` falls in [slot, slot + 24h).
-//     A release published before the boundary belongs to the previous day, and
+//   - a release counts only when `published_at` falls in [slot, slot + 7 days).
+//     A release published before the boundary belongs to the previous week, and
 //     the manual dispatch the card's evidence names is exactly that shape.
 //   - one card per slot, ever: the card carries a marker built from the slot,
 //     and the planner refuses when any issue (open or closed) already carries
@@ -41,12 +42,13 @@ import { inflateRawSync } from 'node:zlib'
 
 import { readReleaseDecision } from './release-decision.mjs'
 
-export const SLOT_HOUR_UTC = 2
+export const SLOT_WEEKDAY_UTC = 5
+export const SLOT_HOUR_UTC = 12
 export const GRACE_MINUTES = 60
 export const SLOT_MARKER_PREFIX = 'release-slot-watchdog'
 
 const MINUTE_MS = 60_000
-const DAY_MS = 24 * 60 * 60 * 1000
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 function parseTime(value) {
   if (typeof value !== 'string' || value === '') return null
@@ -58,16 +60,17 @@ function iso(ms) {
   return new Date(ms).toISOString()
 }
 
-/** The slot governing `now`, its day and the instant its grace window ends. */
+/** The slot governing `now`, its week and the instant its grace window ends. */
 export function slotFor(now, graceMinutes = GRACE_MINUTES) {
   const ms = parseTime(String(now ?? ''))
   if (ms === null) return null
   const at = new Date(ms)
-  let slotMs = Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate(), SLOT_HOUR_UTC, 0, 0, 0)
-  // A reading before today's boundary still belongs to yesterday's slot: the
-  // slot's day window runs from 02:00Z to the next 02:00Z, so an early tick is
-  // the last chance to catch yesterday, not a too-early look at today.
-  if (ms < slotMs) slotMs -= DAY_MS
+  const back = (at.getUTCDay() - SLOT_WEEKDAY_UTC + 7) % 7
+  let slotMs = Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() - back, SLOT_HOUR_UTC, 0, 0, 0)
+  // A reading before this Friday's boundary still belongs to last week's slot:
+  // the slot's window runs Friday 12:00Z to the next Friday, so an early Friday
+  // tick is the last chance to catch last week, not a too-early look at this one.
+  if (ms < slotMs) slotMs -= WEEK_MS
   const slot = iso(slotMs)
   return { slot, day: slot.slice(0, 10), graceEnds: iso(slotMs + graceMinutes * MINUTE_MS) }
 }
@@ -231,12 +234,12 @@ function zipEntry(buffer, wanted) {
 
 function cardBody({ window, checkedAt, observed, alarm }) {
   const lines = [
-    `release-watchdog: the ${window.day} ${window.slot.slice(11, 16)}Z slot shipped no release`,
+    `release-watchdog: the ${window.day} 12:00Z slot shipped no release`,
     '',
-    `No release was published for the ${window.day} UTC day inside its window \`${window.slot}\` → \`${iso(Date.parse(window.slot) + DAY_MS)}\`.`,
+    `No release was published for the week starting \`${window.slot}\` inside its window \`${window.slot}\` → \`${iso(Date.parse(window.slot) + WEEK_MS)}\`.`,
     '',
-    `- Day: ${window.day} (UTC)`,
-    `- Expected slot: \`${window.slot}\` (10:00 Asia/Shanghai, ADR 0024)`,
+    `- Week of: ${window.day} (UTC)`,
+    `- Expected slot: \`${window.slot}\` (Friday 20:00 Asia/Shanghai, ADR 0030)`,
     `- Grace window: ${GRACE_MINUTES} minutes, ending \`${window.graceEnds}\``,
     `- API Date used: ${checkedAt} (this is the clock reading; no host wall-clock subtraction)`,
     `- Releases seen in the window: none`,
@@ -246,7 +249,7 @@ function cardBody({ window, checkedAt, observed, alarm }) {
     '',
     `Alarm: ${alarmText(alarm, observed)}`,
     '',
-    'The detector is read-only: this card is its only write. A rerun of the same UTC day/slot opens no second card because the marker below already exists.',
+    'The detector is read-only: this card is its only write. A rerun of the same week/slot opens no second card because the marker below already exists.',
     '',
     'Refs #941',
     '',
@@ -287,7 +290,7 @@ export function decideSlotWatchdog(input = {}) {
   }
 
   const fromMs = Date.parse(window.slot)
-  const toMs = fromMs + DAY_MS
+  const toMs = fromMs + WEEK_MS
   const shipped = (Array.isArray(releases) ? releases : [])
     .map(releaseOf)
     .filter((entry) => entry !== null)
@@ -296,7 +299,7 @@ export function decideSlotWatchdog(input = {}) {
     return {
       ...base,
       action: 'shipped',
-      reason: `${shipped.tag === '' ? 'a release' : shipped.tag} was published at ${shipped.publishedAt}, inside this slot's day`,
+      reason: `${shipped.tag === '' ? 'a release' : shipped.tag} was published at ${shipped.publishedAt}, inside this slot's week`,
       release: { tag: shipped.tag, publishedAt: shipped.publishedAt },
     }
   }
@@ -366,11 +369,11 @@ export function decideSlotWatchdog(input = {}) {
   return {
     ...base,
     action: 'missed',
-    reason: `no release was published for the ${window.day} UTC day by ${window.graceEnds}`,
+    reason: `no release was published for the ${window.day} UTC slot by ${window.graceEnds}`,
     alarm,
     observedRuns: observed,
     issue: {
-      title: `release-watchdog: the ${window.day} ${window.slot.slice(11, 16)}Z slot shipped no release`,
+      title: `release-watchdog: the ${window.day} 12:00Z slot shipped no release`,
       body: cardBody({ window, checkedAt: base.checkedAt, observed, alarm }),
     },
   }

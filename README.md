@@ -30,7 +30,7 @@ correct fix, opens one pull request, and reports back. Fledge never pushes to th
 default branch, does not merge by default, and never runs a user repository itself.
 
 > **Status:** `v0.6.1` is the latest release (2026-12-03) at <https://fledge.hugoxk.online/>.
-> A weekly minor release goes out on Monday morning (10:00 Asia/Shanghai); later releases in the same week are patch releases.
+> One release a week goes out on Friday evening (20:00 Asia/Shanghai); the first release of a UTC week bumps the minor, and a later release in the same week bumps the patch.
 > Login is GitHub OAuth: the production OAuth App is configured and the token login is disabled. Documentation is at
 > <https://docs.fledge.hugoxk.online/>; the project homepage and guide are at
 > <https://hugoxk.online/fledge/>.
@@ -214,7 +214,7 @@ The user guide and reference live at
 
 ## Releases and docs
 
-The daily release routine runs at **10:00 Asia/Shanghai**. It plans the next
+The release routine runs weekly, on **Friday at 20:00 Asia/Shanghai** (12:00 UTC, ADR 0030). It plans the next
 version, pushes `release/v<version>` and opens one mechanical pull request. The
 first release of an ISO week bumps the minor; every later release in the same
 week bumps the patch. After the release PR merges, the tag job writes the
