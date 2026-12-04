@@ -698,3 +698,65 @@ test('the author exemption compares GitHub logins case-insensitively in both dir
     }
   }
 })
+
+// #1521 AC1: the refusal is recorded once per pull-request tip and refusal code,
+// however many reconcile passes it survives, while every pass still refuses.
+// `reconcileAutoMerge` retries every five minutes by default, so a pull request
+// parked on an owner used to write two rows per pass, all day.
+test('#1521 AC1 — three reconcile passes over one tip write one refusal pair', async () => {
+  const s = await fixture({
+    slug: 'refusal-once',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const jobs = s.built.jobs as unknown as {
+      reconcileAutoMerge: () => Promise<void>
+      manualMerge: (repo: RepoRow, job: JobRow) => Promise<MergeResult>
+    }
+    for (let pass = 0; pass < 3; pass += 1) {
+      // Bypass the per-job interval; the guard must dedupe the record, not the check.
+      s.store.setSetting(`merge_reconcile:${s.job.id}`, '2000-01-01T00:00:00.000Z')
+      await jobs.reconcileAutoMerge()
+    }
+    const audits = audited(s.store, 'job.ownership_approval_missing')
+    assert.equal(audits.length, 1, `three passes over one tip must write one audit row, got ${audits.length}`)
+    const events = s.store.listJobEvents(s.job.id).filter((event) => event.kind === 'job.ownership_approval_missing')
+    assert.equal(events.length, 1, `three passes must write one event, got ${events.length}`)
+
+    // Every pass still refuses, observed where a route can see it.
+    const manual = await jobs.manualMerge(s.repo, s.job)
+    assert.equal(manual.ok, false, 'a refused gate stays refused on the manual surface')
+    assert.equal(manual.code, 'OWNERSHIP_APPROVAL_MISSING')
+    assert.match(manual.detail ?? '', /alice/)
+    assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 1, 'the manual attempt is deduped by the same key')
+    assert.equal(s.github.merges.length, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+// #1521 AC1 (lifecycle): the refusal key is reclaimed by the existing orphan
+// walk when its job is gone, and by no retention window.
+test('#1521 AC1 — deleting the job reclaims the refusal key', async () => {
+  const s = await fixture({
+    slug: 'refusal-reclaim',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const jobs = s.built.jobs as unknown as { reconcileAutoMerge: () => Promise<void> }
+    s.store.setSetting(`merge_reconcile:${s.job.id}`, '2000-01-01T00:00:00.000Z')
+    await jobs.reconcileAutoMerge()
+    const key = `merge_refusal:${s.job.id}:OWNERSHIP_APPROVAL_MISSING:${SHA_TIP}`
+    assert.notEqual(s.store.getSetting(key), undefined, 'the guard writes its key beside the pair')
+
+    s.store.run('DELETE FROM job_events WHERE job_id = ?', s.job.id)
+    s.store.run('DELETE FROM jobs WHERE id = ?', s.job.id)
+    const swept = s.store.cleanupOrphans()
+    assert.equal(s.store.getSetting(key), undefined, 'the orphan walk reclaims a refusal key whose job is gone')
+    assert.equal(swept.refusals, 1)
+  } finally {
+    await s.close()
+  }
+})

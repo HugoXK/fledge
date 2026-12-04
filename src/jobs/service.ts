@@ -2937,8 +2937,15 @@ export class Jobs {
       })
       if (ownership.detail !== null && ownership.code !== null) {
         const action = OWNERSHIP_AUDIT_ACTIONS[ownership.code]
-        this.store.audit(job.user_id, action, `${job.id}: ${ownership.detail}`.slice(0, 300))
-        this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: job.user_id, kind: action, step: 'merge', meta: ownership.detail.slice(0, 200) })
+        // #1521: one record per tip and refusal code, however many reconcile
+        // passes the pull request survives. The guard dedupes the write, never
+        // the check: every pass still returns the refusal below.
+        const refusalKey = `merge_refusal:${job.id}:${ownership.code}:${pr.headSha}`
+        if (this.store.getSetting(refusalKey) === undefined) {
+          this.store.audit(job.user_id, action, `${job.id}: ${ownership.detail}`.slice(0, 300))
+          this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: job.user_id, kind: action, step: 'merge', meta: ownership.detail.slice(0, 200) })
+          this.store.setSetting(refusalKey, nowIso())
+        }
         return {
           ok: false,
           code: ownership.code,
