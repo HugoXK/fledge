@@ -657,3 +657,44 @@ test('the author is exempt from the recorded substitute too, one rule for every 
     }
   }
 })
+
+test('the author exemption compares GitHub logins case-insensitively in both directions', async () => {
+  // GitHub logins are case-insensitive, so the spelling in CODEOWNERS and the
+  // spelling in pull_request.user.login are independent: either side may carry
+  // the mixed case. A one-sided compare (lowercasing only the recorded login, or
+  // only the author) still deadlocks the merge, so every pair is exercised.
+  const spellings = ['hugo-owner', 'Hugo-Owner']
+  const shapes: Array<[string, string, (login: string) => Routing]> = [
+    ['owner', 'none', (login) => ({ requiredOwners: [login], rulePath: 'docs/CODEOWNERS', ruleLine: 4, reviewer: login, fallbackReason: null })],
+    ['substitute', 'owner-unavailable', (login) => ({ requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: login, fallbackReason: 'owner-unavailable' })],
+    ['no-rule', 'no-rule-maintainer-fallback', (login) => ({ requiredOwners: [], rulePath: null, ruleLine: null, reviewer: login, fallbackReason: 'no-rule-maintainer-fallback' })],
+  ]
+  for (const [shape, token, routingFor] of shapes) {
+    for (const recorded of spellings) {
+      for (const author of spellings) {
+        const slug = `author-case-${shape}-${recorded.toLowerCase()}-${author === recorded ? 'same' : 'diff'}`
+        const s = await fixture({ slug, reviews: [], routing: routingFor(recorded), author })
+        try {
+          const result = await merge(s)
+          const label = `${shape}: recorded ${recorded}, author ${author}`
+          assert.equal(result.ok, true, `a case-differing spelling is still the author (${label}): ${result.message ?? ''}`)
+          assert.equal(s.github.merges.length, 1, `the merge goes through (${label})`)
+          const exempt = audited(s.store, 'job.ownership_author_exempt')
+          assert.equal(exempt.length, 1, `the exemption is recorded (${label})`)
+          // The owner shape records the author's own spelling; a substitute shape
+          // records the row's reviewer spelling. Pinning the whole detail keeps a
+          // mislabelled token or a dropped login from passing as an exemption.
+          assert.equal(
+            exempt[0]?.detail,
+            `job_${slug}: ${token}:@${shape === 'owner' ? author : recorded} (repo_${slug})`,
+            `the record names the excluded login, the row token and the repository (${label})`,
+          )
+          assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 0, `no owner-approval refusal (${label})`)
+          assert.equal(audited(s.store, 'job.ownership_fallback_not_approved').length, 0, `no fallback refusal (${label})`)
+        } finally {
+          await s.close()
+        }
+      }
+    }
+  }
+})
