@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { json, startFakeServer } from './helpers.js'
 import { bodyHashes } from '../scripts/lib/issue-body-hash.mjs'
-import { parseBundle } from '../scripts/lib/pr-bundle.mjs'
+import { parseBundle, parseClosingRefs } from '../scripts/lib/pr-bundle.mjs'
 
 const execFileAsync = promisify(execFile)
 const lintScript = fileURLToPath(new URL('../scripts/pr-lint.mjs', import.meta.url))
@@ -264,4 +264,30 @@ test('two "Bundle:" lines are refused as one unreadable set', () => {
   const parsed = parseBundle('Bundle: #1, #2\nBundle: #3, #4')
   assert.equal(parsed.present, true)
   assert.match(parsed.errors.join(' '), /exactly one "Bundle:" line/)
+})
+
+// --- B1/B2: prose and quoted grammar are not claims -------------------------
+test('a sentence that opens with the word Fixes is prose, not a closing line', () => {
+  const parsed = parseClosingRefs('Fixes the flaky test by relaxing the timeout.')
+  assert.deepEqual(parsed.refs, [])
+  assert.deepEqual(parsed.errors, [])
+  assert.equal(parsed.present, false)
+})
+
+test('a Fixes line with a hash but no readable card is still refused', () => {
+  const parsed = parseClosingRefs('Fixes #')
+  assert.deepEqual(parsed.refs, [])
+  assert.match(parsed.errors.join(' '), /names no card/)
+})
+
+test('a fenced block that quotes the grammar is not a bundle or a closing set', () => {
+  const body = ['Example:', '', '```', 'Bundle: #1, #2', 'Fixes #1, #2', '```', ''].join('\n')
+  assert.deepEqual(parseBundle(body), { present: false, refs: [], errors: [] })
+  assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
+})
+
+test('an inline code span is not a bundle or a closing set', () => {
+  const body = 'Write `Bundle: #1, #2` and `Fixes #1, #2` when the cards ship.'
+  assert.deepEqual(parseBundle(body), { present: false, refs: [], errors: [] })
+  assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
 })
