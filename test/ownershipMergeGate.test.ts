@@ -657,3 +657,29 @@ test('the author is exempt from the recorded substitute too, one rule for every 
     }
   }
 })
+
+test('the author exemption compares GitHub logins case-insensitively', async () => {
+  // GitHub logins are case-insensitive, so a CODEOWNERS entry and
+  // pull_request.user.login may differ in case and still name one account.
+  // A case-sensitive compare here deadlocks the merge instead of exempting.
+  const shapes: Array<[string, Routing]> = [
+    ['owner', { requiredOwners: ['Hugo-Owner'], rulePath: 'docs/CODEOWNERS', ruleLine: 4, reviewer: 'Hugo-Owner', fallbackReason: null }],
+    ['substitute', { requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: 'HUGO-OWNER', fallbackReason: 'owner-unavailable' }],
+    ['no-rule', { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'hugo-owner', fallbackReason: 'no-rule-maintainer-fallback' }],
+  ]
+  for (const [slug, routing] of shapes) {
+    const s = await fixture({ slug: `author-case-${slug}`, reviews: [], routing, author: 'hugo-owner' })
+    try {
+      const result = await merge(s)
+      assert.equal(result.ok, true, `a case-differing spelling is still the author (${slug}): ${result.message ?? ''}`)
+      assert.equal(s.github.merges.length, 1, `the merge goes through (${slug})`)
+      const exempt = audited(s.store, 'job.ownership_author_exempt')
+      assert.equal(exempt.length, 1, `the exemption is recorded (${slug})`)
+      assert.match(exempt[0]?.detail ?? '', /@hugo-owner/i, `the record names the excluded login (${slug})`)
+      assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 0, `no owner-approval refusal (${slug})`)
+      assert.equal(audited(s.store, 'job.ownership_fallback_not_approved').length, 0, `no fallback refusal (${slug})`)
+    } finally {
+      await s.close()
+    }
+  }
+})
