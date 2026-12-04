@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
+import { purgeRowCounts } from '../src/lib/purgeCounts.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { adminDeleteUserPage } from '../src/views/pages.js'
 import { makeTerminalJob, makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
@@ -139,6 +140,30 @@ test('the preview names every table the purge counts, one row per key', async ()
   } finally {
     await built.close()
   }
+})
+
+test('the purge counts job history for an account that owns no repository', () => {
+  // The guard was `repoIds.length > 0`, and it took two counts with it that never
+  // needed a repository id: `job_events` reads through `jobs.user_id`, and
+  // `job_context_files` can read the same way. A repo-less account therefore read
+  // 0 for both while the final `DELETE FROM users` still cascaded the rows away.
+  const counts = purgeRowCounts(
+    {
+      get<T>(query: string): T | undefined {
+        if (query.includes('FROM job_events')) return { n: 4 } as T
+        if (query.includes('FROM job_context_files')) return { n: 2 } as T
+        return { n: 0 } as T
+      },
+      all<T>(): T[] {
+        return []
+      },
+    },
+    'user_repo_less',
+    [],
+    'repo-less',
+  )
+  assert.equal(counts.job_events, 4, 'job_events must not sit behind the repository-id guard')
+  assert.equal(counts.job_context_files, 2, 'job_context_files must read through jobs.user_id, not repo ids')
 })
 
 test('the preview numbers are the purge semantics, not the console lists', async () => {
