@@ -9,12 +9,14 @@ Pin: `ba112c5c0c48563a335b4c07a249abee9f53336a` — every `file:line` resolves a
 ## Context
 
 Every caller touches the concrete SQLite class: `src/db.ts:2789` declares `Store`
-with more than a hundred methods, and `src/jobs/service.ts` alone makes **112**
-distinct `store.*` calls, `src/app.ts` **233**. A literal Store-wide interface is
-therefore larger than the change that needs it, and the card's own 400-line bound
-cannot hold it.
+with more than a hundred methods, and at the pin `src/jobs/service.ts` alone
+makes **113** distinct `store.<method>` names, `src/app.ts` **233**. A literal
+Store-wide interface is therefore larger than the change that needs it, and the
+card's own 400-line bound cannot hold it.
 
-The counts are per file and deduplicated within it. The unit this card moves is
+The counts are of distinct `store.<method>` names, deduplicated within each file,
+with module paths such as `../store.js` excluded — counted that way the
+dispatcher unit reads two methods, not three. The unit this card moves is
 smaller than either file: `tickOnce()` touches **27** store methods directly in
 its 317 lines, and the dispatcher's claim decision touches two (`countRunningJobs`,
 `claimQueuedJob`). That is why the seam starts at the dispatcher rather than at the
