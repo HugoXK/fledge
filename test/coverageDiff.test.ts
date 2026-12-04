@@ -228,6 +228,25 @@ test('an interface method signature is a declaration, not an executable line', (
   assert.equal(isMeasuredLine('  handler: (x: number) => void'), false, 'a function-typed value member is unchanged')
 })
 
+// #1437: the type-parameter block nests, and `?` may sit before it. A
+// fixed-depth regex such as `<[^<>]*(?:<[^<>]*>[^<>]*)*>` stops silently at two
+// levels: the head then reads as measured and a declaration joins the
+// changed-lines denominator. The rows below pin the new shapes and the
+// `new`/`get`/`set` decisions #1420 and #1438 fixed.
+test('a nested or optional type-parameter block is still a declaration head', () => {
+  assert.equal(isMeasuredLine('  map<T extends Record<string, number>>(x: T): T'), false, 'one nested level declares')
+  assert.equal(isMeasuredLine('  m?<T>(x: T): T'), false, 'a method may be optional before its type parameters')
+  assert.equal(isMeasuredLine('  map<T extends Record<string, Array<number>>>(x: T): T'), false, 'three levels declare')
+  assert.equal(isMeasuredLine('  mapRows<T extends (x: number) => void>(x: T): T'), false, 'an arrow inside the constraint is not a bracket')
+  // The decisions #1420 and #1438 fixed must not move with the new scan.
+  assert.equal(isMeasuredLine('  is(x: unknown): x is Foo'), true, 'a type predicate stays measured')
+  assert.equal(isMeasuredLine('  get(key: string): Row'), false, 'a method named get stays exempt')
+  assert.equal(isMeasuredLine('  set(value: string): Row'), false, 'a method named set stays exempt')
+  assert.equal(isMeasuredLine('  new<T>(x: T): T'), true, 'the #1438 pin still holds')
+  assert.equal(isMeasuredLine('  new?(): Foo'), true, 'the optional construct signature still holds')
+  assert.equal(isMeasuredLine('  new<T extends Record<string, number>>(x: T): T'), true, 'a nested generic construct signature stays measured')
+})
+
 // The false negative end to end: a diff of code the report lists as uncovered
 // must never become the `skip` path, because `skip` exits 0 on a red report.
 test('a diff of a one-line namespace body and a dynamic import is measured, not skipped', () => {
@@ -797,6 +816,23 @@ test('#1411: a declaration head carries its continuation lines, in one file with
   // a function body, is not a declaration head.
   assert.equal(measuredOn("store.claimQueuedJob("), true, 'a multi-line call in a function body stays measured')
   assert.equal(measuredOn('function caller(store: QueueStore): JobRow | undefined {'), true, 'a function head with a body runs')
+})
+
+// #1437: the walker reads the same head shape, so a nested type-parameter block
+// on an interface method opens the same span as a plain one.
+test('#1437: an interface method with nested type parameters carries its parameter continuation', () => {
+  const source = `interface Repo {
+  mapRows<T extends Record<string, Array<number>>>(
+    value: T,
+  ): T
+  plain(id: string): void
+}
+`
+  const measured = new Set(measuredLines(source))
+  assert.equal(measured.has(2), false, 'the nested generic head opens the span')
+  assert.equal(measured.has(3), false, 'the parameter continuation belongs to the head')
+  assert.equal(measured.has(4), false, 'the closing line belongs to the head')
+  assert.equal(measured.has(5), false, 'a plain signature still declares')
 })
 
 test('#1411: the walker never measures a line the one-line rule refuses, on live files', () => {
