@@ -588,6 +588,17 @@ is written either, the next head move leaves it stale (`row records <sha>, head 
 <sha>`) and it refuses until a push or a new review job writes a fresh decision at
 the new head, or the merge is done by hand.
 
+A refusal is recorded once per decision, not once per pass (#1521). The auto-merge
+reconciler re-reads the same head every interval and reaches the same decision
+again, so the ownership audit row (`job.ownership_approval_missing` and its
+siblings) and its `job_events` row are written only when the head, the code or the
+detail differs from what the previous pass recorded, kept in the
+`ownership_refusal:<job id>:<pull request url>` setting. The pass still returns the
+refusal every time, and `manualMerge` answers with the `code`, `detail` and
+`fallback` the gate decided, so a deduplicated record never turns a red gate green.
+`job.merge_skipped` and `merge.reconciled` keep their per-pass cadence: they are
+the evidence the reconciler is still running.
+
 The pull request author is never a required approver, because GitHub does not let
 an author approve its own change. The author is excluded from every login the
 gate would require — the recorded owners and the recorded substitute alike — so a

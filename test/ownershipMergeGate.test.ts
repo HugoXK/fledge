@@ -87,7 +87,7 @@ interface Fixture {
   close: () => Promise<void>
 }
 
-async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean; author?: string; routesReviews?: boolean }): Promise<Fixture> {
+async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean; author?: string; routesReviews?: boolean; reconcileMinutes?: number }): Promise<Fixture> {
   const github = await fakeGithub(options.reviews, options.mergeRejected === true, options.author)
   const store = new Store(':memory:')
   const base = testConfig()
@@ -114,6 +114,12 @@ async function fixture(options: { slug: string; reviews: Review[]; routing: Rout
 }
 
 interface MergeResult { ok: boolean; message?: string; code?: string; detail?: string; fallback?: string }
+
+// The reconcile interval is one `settings` row per job, and `loadConfig` floors it
+// at one minute, so a test that wants several passes moves the row back instead.
+function expireReconcile(s: Fixture): void {
+  s.store.setSetting(`merge_reconcile:${s.job.id}`, '2026-01-01T00:00:00.000Z')
+}
 
 function merge(s: Fixture): Promise<MergeResult> {
   const jobs = s.built.jobs as unknown as { tryMerge: (job: JobRow, prUrl: string, manual: boolean) => Promise<MergeResult> }
@@ -696,5 +702,39 @@ test('the author exemption compares GitHub logins case-insensitively in both dir
         }
       }
     }
+  }
+})
+
+// #1521: the reconcile pass runs every few minutes over the same tip, and each
+// pass used to write the ownership refusal pair again — an audit row and an
+// event per tick for one unchanged commit. The refusal is still returned every
+// time; only the record is written once per tip.
+test('three reconcile passes over one tip record the ownership refusal once', async () => {
+  const s = await fixture({
+    slug: 'refusal-once',
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+    reconcileMinutes: 0,
+  })
+  try {
+    const jobs = s.built.jobs as unknown as { reconcileAutoMerge: () => Promise<void>; manualMerge: (repo: RepoRow, job: JobRow) => Promise<MergeResult> }
+    for (let pass = 0; pass < 3; pass += 1) {
+      expireReconcile(s)
+      await jobs.reconcileAutoMerge()
+    }
+    assert.equal(audited(s.store, 'merge.reconciled').length, 3, 'three passes actually ran')
+    assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 1, 'one audit row for one tip')
+    const events = s.store.listJobEvents(s.job.id).filter((event) => event.kind === 'job.ownership_approval_missing')
+    assert.equal(events.length, 1, 'one event for one tip')
+    assert.equal(s.github.merges.length, 0, 'no pass merged')
+    // The record is deduplicated, the decision is not: the gate still refuses,
+    // and it still names the owner.
+    const refused = await jobs.manualMerge(s.repo, s.job)
+    assert.equal(refused.ok, false)
+    assert.equal(refused.code, 'OWNERSHIP_APPROVAL_MISSING', 'a caller reads the code the function already returns')
+    assert.match(refused.detail ?? '', /alice/)
+    assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 1, 'the later refusal at the same tip records nothing new')
+  } finally {
+    await s.close()
   }
 })
