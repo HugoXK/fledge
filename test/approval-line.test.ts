@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { matchApprovalLine, evaluateApprovalFromClient, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
+import { matchApprovalLine, evaluateApprovalFromClient, relayIdentities, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
 
 // #1503: the shared guard greps the PR body and every comment concatenated, so a
 // comment that merely mentions the phrase and a different comment that carries
@@ -241,6 +241,19 @@ test('the body and the comments are read as lines, not as one document', () => {
     comments: [comment('HugoXK-bot', 'Owner approval <sha> — by <who> <time> <why>')],
   })
   assert.equal(result.ok, true)
+})
+
+test('B2: the base policy names the owner alone as a relay, so the reviewer cannot sign the check it must satisfy', () => {
+  // #1555 review B2: with no `relay` key the matcher falls back to `writers`, and
+  // `HugoXK-bot` — the reviewer that posts the PASS — could write the very line
+  // the net exists to require. The policy is the input the workflow reads, so the
+  // assertion is on the live file, not a fixture.
+  const text = readFileSync(join(import.meta.dirname, '..', '.github', 'agent', 'review-policy.json'), 'utf8')
+  const read = relayIdentities(text)
+  assert.equal(read.ok, true)
+  assert.deepEqual(read.relay, ['HugoXK'])
+  const policy = JSON.parse(text) as { writers?: string[] }
+  assert.ok(policy.writers?.includes('HugoXK-bot'), 'the reviewer is still a writer: only the approval relay narrows')
 })
 
 test('an empty comment list is not an error, it is a refusal', () => {

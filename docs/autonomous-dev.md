@@ -650,8 +650,8 @@ Owner approval <40-hex head sha> — by <relay identity> <ISO-8601 instant endin
 `Owner approval (retrospective)` is the one accepted prefix variant. The sha must
 equal the head case-insensitively, and the timestamp must parse to a real
 instant. A line counts only when it sits in the PR body or in a comment whose
-author is in the base policy's relay list (`relay`, or `writers` while no
-`relay` key exists) and is **not** the pull request author; a comment whose
+author is in the base policy's relay list (`relay`, which names the owner alone;
+`writers` is only the fallback for a base branch that predates the key) and is **not** the pull request author; a comment whose
 `updated_at` differs from `created_at` is refused, because an approval is written
 once, not edited into place. Tiers below T3 pass without a line; the tier is
 computed from the diff by the base copy of `scripts/lib/risk.mjs`, never read
