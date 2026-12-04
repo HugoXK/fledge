@@ -2967,8 +2967,16 @@ export class Jobs {
       })
       if (ownership.detail !== null && ownership.code !== null) {
         const action = OWNERSHIP_AUDIT_ACTIONS[ownership.code]
-        this.store.audit(job.user_id, action, `${job.id}: ${ownership.detail}`.slice(0, 300))
-        this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: job.user_id, kind: action, step: 'merge', meta: ownership.detail.slice(0, 200) })
+        // #1521: the reconcile pass re-reads the same tip every interval and gets
+        // the same refusal. The record is written once per tip — the tip, the code
+        // and the detail are the key, because a re-decision at the same tip that
+        // names a different owner is a different refusal and must be recorded.
+        const recordKey = `ownership_refusal:${job.id}:${prUrl}`
+        const record = `${pr.headSha}|${ownership.code}|${ownership.detail}`
+        const alreadyRecorded = this.store.getSetting(recordKey) === record
+        if (!alreadyRecorded) this.store.setSetting(recordKey, record)
+        if (!alreadyRecorded) this.store.audit(job.user_id, action, `${job.id}: ${ownership.detail}`.slice(0, 300))
+        if (!alreadyRecorded) this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: job.user_id, kind: action, step: 'merge', meta: ownership.detail.slice(0, 200) })
         return {
           ok: false,
           code: ownership.code,
@@ -3156,7 +3164,9 @@ export class Jobs {
     return { merged, skipped }
   }
 
-  async manualMerge(repo: RepoRow, job: JobRow, options: { rethrowTransport?: boolean; actorRole?: string | null } = {}): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean }> {
+  // #1521: the decision the gate took is already in `tryMerge`'s answer, so the
+  // route reads it instead of parsing the refusal sentence back out of `message`.
+  async manualMerge(repo: RepoRow, job: JobRow, options: { rethrowTransport?: boolean; actorRole?: string | null } = {}): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string }> {
     if (job.repo_id !== repo.id) return { ok: false, message: '任务不属于这个仓库。' }
     if (job.pr_url === null) return { ok: false, message: '这个任务没有 PR。' }
     return this.tryMerge(job, job.pr_url, true, options.rethrowTransport === true, options.actorRole)
