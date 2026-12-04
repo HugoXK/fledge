@@ -17,6 +17,16 @@
 # `.github/workflows/release-slot.yml` runs it at 12:10Z on Friday, and by hand it
 # is
 #   node scripts/trigger-release.mjs --check-slot
+# A past slot is re-readable by naming it (#1325); without --slot the slot is the
+# one the current clock governs, which before Friday 12:00Z is the previous week's:
+#   node scripts/trigger-release.mjs --check-slot --slot 2026-11-27T12:00:00.000Z
+#
+# Exit contract (#1325): 0 = the slot passed (slot-dispatched / slot-pending),
+# 1 = it failed (slot-late / slot-missed), 2 = no judgement — an unborn
+# slot-future, an unreadable run list, a window truncated at a full page of 50
+# runs, or a --slot that is not a Friday 12:00Z boundary. Read the printed state
+# string to tell those apart; a hand-run before Friday noon now ends 2 where it
+# used to end 0.
 #
 # This line must reach the API inside [12:00Z, 12:05Z] on Friday. On a host whose
 # clock runs ahead (#758) `0 12 * * 5` fires before the 12:00Z boundary; the

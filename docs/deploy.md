@@ -537,6 +537,26 @@ only reads the runs API; it dispatches nothing and changes no release record. Ru
 it by hand with `node scripts/trigger-release.mjs --check-slot` and the same
 `GITHUB_REPOSITORY` / `GITHUB_TOKEN` variables.
 
+The check can also be asked about a **named** slot (#1325):
+`node scripts/trigger-release.mjs --check-slot --slot 2026-11-27T12:00:00.000Z`
+reads that slot's own `[boundary − 5min, next boundary − 5min)` window, so a past
+slot stays re-readable and the answer no longer depends on when the command is
+run. Without `--slot` the slot is the one the current clock governs, which means
+a tick before Friday `12:00Z` judges the previous week's slot rather than this
+one's unborn slot.
+The window comes from the slot, never from the host clock: a host offset (#758)
+can change whether the named slot is still `slot-future` and nothing else. The two
+windows abut, so a dispatch landing a few seconds before the boundary belongs to
+exactly one slot — the one it precedes — and is named once. There are five
+states: `slot-dispatched`, `slot-pending`, `slot-future` (the slot has not opened:
+no judgement, neither a pass nor a failure), `slot-late` — naming the **earliest**
+run in the window, because that is the fill — and `slot-missed`. The exit contract
+is **0 = the slot passed, 1 = it failed, 2 = no judgement**, and 2 also covers an
+unreadable run list, a window that came back as a full page of 50 runs (a
+truncated read is refused rather than read as the whole window) and a `--slot`
+value that is not a Friday `12:00Z` slot boundary; the printed state string tells
+those apart.
+
 A failing verdict also prints the recovery that can act on it (#1374). The check
 reads one `[12:00Z, 12:05Z]` window, so re-running it re-reads the same closed
 window and cannot pass; the printed `release-slot-recovery:` line says so and

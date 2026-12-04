@@ -128,6 +128,22 @@ test('a rerun of the same week opens no second card', () => {
   assert.match(marker, /2026-11-20T12:00:00\.000Z/)
 })
 
+test('#1325 AC7 — the early-read shape is a fixture, not a story', () => {
+  // `#1515`: the detector read on a Saturday, nothing inside the week's
+  // `Friday 12:00Z`–`12:05Z` promise, and `release-slot` had delivered early.
+  const decision = decideSlotWatchdog({ now: '2026-12-05T15:32:28.000Z', releases: [], runs: [], issues: [] })
+  assert.equal(decision.action, 'missed')
+  assert.equal(decision.alarm, 'no-run')
+  assert.match(decision.issue?.body ?? '', /slot=2026-12-04T12:00:00\.000Z/)
+  const again = decideSlotWatchdog({
+    now: '2026-12-05T16:32:28.000Z',
+    releases: [],
+    runs: [],
+    issues: [issue(decision.issue?.body ?? '')],
+  })
+  assert.equal(again.action, 'already-open', 'one card per slot, so the instance cannot open a second')
+})
+
 test('a closed card for the same slot still counts as the one record', () => {
   const marker = markerFor(SLOT)
   const decision = decideSlotWatchdog({
