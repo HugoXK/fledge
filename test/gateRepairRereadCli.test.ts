@@ -168,8 +168,12 @@ async function runRepair(first: Snapshot, second: Snapshot, verdict = PASS): Pro
       return
     }
     if (path === '/repos/o/r/pulls/7/files') {
-      // A T3 path, so the gate needs the PASS served below.
-      json(response, 200, [{ filename: 'scripts/gate-repair.mjs', status: 'modified', additions: 1, deletions: 1 }])
+      // A T2 path, so the PASS served below is a full quorum. Since #1514 a
+      // computed T3 refuses a tip whose policy cannot admit two reviewer
+      // logins, which would decide this fixture before the re-read path these
+      // tests exist for is reached; the tier is incidental here, the re-read is
+      // not.
+      json(response, 200, [{ filename: 'src/lib/attribution.ts', status: 'modified', additions: 1, deletions: 1 }])
       return
     }
     if (path === '/repos/o/r/pulls/7/commits') {
