@@ -7,8 +7,7 @@
 import { appendFileSync, readFileSync } from 'node:fs'
 
 import { apiClient, pullRequestNumber, readEvent } from './lib/gate-env.mjs'
-import { evaluateApprovalFromClient, relayIdentities } from './lib/approval-line.mjs'
-import { tierForChanges } from './lib/risk.mjs'
+import { classifyChangedFiles, evaluateApprovalFromClient, relayIdentities } from './lib/approval-line.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const REPO = process.env.GITHUB_REPOSITORY ?? ''
@@ -16,14 +15,23 @@ const API = process.env.GITHUB_API_URL ?? 'https://api.github.com'
 const EVENT = process.env.GITHUB_EVENT_PATH ?? ''
 const MAX_PAGES = 20
 
-function report(line) {
-  if (line.startsWith('approval-line: PASS')) console.log(line)
+// The step summary carries a constant, never the refusal text: the detail can
+// quote an API error message, and code-scanning read that as an http-to-file
+// write (alert 214). `scripts/pr-lint.mjs` settled the same class the same way —
+// a fixed sentence in the summary, the reason in the log.
+const SUMMARY_PASS = 'approval-line: PASS\n'
+const SUMMARY_FAIL = 'approval-line: FAIL — see the job log\n'
+
+function report(line, ok) {
+  if (ok) console.log(line)
   else console.error(line)
-  if (process.env.GITHUB_STEP_SUMMARY !== undefined) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`)
+  if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, ok ? SUMMARY_PASS : SUMMARY_FAIL)
+  }
 }
 
 function fail(code, message) {
-  report(`approval-line: FAIL — ${code}: ${message}`)
+  report(`approval-line: FAIL — ${code}: ${message}`, false)
   process.exit(1)
 }
 
@@ -76,7 +84,9 @@ try {
   fail('api-error', error instanceof Error ? error.message : String(error))
 }
 
-const tier = tierForChanges(files).tier
+const classified = classifyChangedFiles(files)
+if (!classified.ok) fail(classified.code, classified.reason)
+const tier = classified.tier
 const outcome = await evaluateApprovalFromClient({
   client: {
     readPull: async () => ({ body: pulled.body ?? null, headSha: pulled.head?.sha ?? '' }),
@@ -93,7 +103,7 @@ const outcome = await evaluateApprovalFromClient({
 
 if (outcome.ok) {
   const line = outcome.required ? `line: ${String(outcome.author)} at ${String(outcome.where)}` : 'the tier does not require an approval line'
-  report(`approval-line: PASS — ${tier} (${line})`)
+  report(`approval-line: PASS — ${tier} (${line})`, true)
   process.exit(0)
 }
 fail(outcome.code, outcome.reason)

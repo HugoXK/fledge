@@ -246,3 +246,63 @@ test('an empty comment list is not an error, it is a refusal', () => {
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
 })
+
+// The next three cases are the #1514 hole this check was built to net: the tier
+// must come from `classify()` over the *changed* lines, never from
+// `tierForChanges()` (escalations only) and never from a patch's context lines.
+
+test('#1514: the #1554 shape is T3 by diff pattern, so its tip refuses with no-line', async () => {
+  const { classifyChangedFiles } = await import('../scripts/lib/approval-line.mjs')
+  // #1554: one added test file that imports node:child_process — T1 by path,
+  // T3 by diff pattern. It merged with zero seats.
+  const patch = "@@ -0,0 +1,2 @@\n+import { execFileSync } from 'node:child_process'\n+export const x = 1\n"
+  const result = classifyChangedFiles([{ path: 'test/workflowInlineScripts.test.ts', patch }])
+  assert.equal(result.ok, true)
+  assert.equal(result.tier, 'T3')
+  assert.match(result.basis, /diff pattern .*child_process/)
+  const verdict = judge({ tier: result.tier, body: 'no approval here' })
+  assert.equal(verdict.ok, false)
+  assert.equal(verdict.code, APPROVAL_REFUSALS.NO_LINE)
+})
+
+test('#1514: a context line that mentions child_process cannot raise the tier', async () => {
+  const { classifyChangedFiles } = await import('../scripts/lib/approval-line.mjs')
+  // The middle line is context (leading space): nobody changed it. Only the
+  // +/- lines may feed the pattern match, or an untouched import freezes the PR.
+  const patch = "@@ -1,3 +1,3 @@\n import { x } from 'node:child_process'\n-const a = 1\n+const a = 2\n"
+  const result = classifyChangedFiles([{ path: 'src/views/console.ts', patch }])
+  assert.equal(result.ok, true)
+  assert.equal(result.tier, 'T2')
+  const verdict = judge({ tier: result.tier, body: 'no approval here' })
+  assert.equal(verdict.ok, true)
+  assert.equal(verdict.required, false)
+})
+
+test('#1514: a changed file with no patch refuses with a named code and the path', async () => {
+  const { classifyChangedFiles } = await import('../scripts/lib/approval-line.mjs')
+  const result = classifyChangedFiles([{ path: 'public/logo.png' }])
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'no-patch')
+  assert.match(result.reason, /public\/logo\.png/)
+})
+
+test('#1514: the CLI classifies with classify(), not the escalations-only half', () => {
+  const cli = readFileSync(join(import.meta.dirname, '..', 'scripts', 'approval-line.mjs'), 'utf8')
+  assert.ok(cli.includes('classifyChangedFiles'), 'the CLI must classify the changed lines')
+  assert.ok(!cli.includes('tierForChanges'), 'the escalations-only half never applies the T3 diff patterns')
+})
+
+test('the bootstrap branch refuses with bootstrap-no-matcher before the matcher runs', () => {
+  const workflow = readFileSync(join(import.meta.dirname, '..', '.github', 'workflows', 'approval-line.yml'), 'utf8')
+  assert.ok(
+    workflow.includes('approval-line: FAIL — bootstrap-no-matcher: the base ref does not carry the matcher yet'),
+    'the guard names its own code, so a green run on a T3 tip nobody judged is impossible',
+  )
+  const guard = workflow.indexOf('bootstrap-no-matcher')
+  const run = workflow.indexOf('node scripts/approval-line.mjs')
+  assert.ok(guard > 0 && run > 0, 'both the guard and the matcher call must exist')
+  assert.ok(guard < run, 'the guard must come before the matcher call')
+  const before = workflow.slice(0, run)
+  assert.ok(before.includes('scripts/approval-line.mjs') && before.includes('scripts/lib/approval-line.mjs'))
+  assert.ok(!/bootstrap:[^a-z-]/.test(workflow), 'the old bootstrap code is gone')
+})

@@ -53,11 +53,13 @@ jobs:
         run: |
           # The workflow checks the base commit out, and the pull request that
           # introduces this matcher has a base that predates it: that one run
-          # cannot decide anything, so it fails closed and says so. Every later
-          # pull request reads the matcher from main, where an author cannot edit
-          # it, which is the whole point of the base-ref checkout.
-          if [ ! -f scripts/approval-line.mjs ]; then
-            echo "approval-line: FAIL — bootstrap: the base commit has no scripts/approval-line.mjs yet, so this run cannot decide; the check goes green from the next pull request on"
+          # cannot decide anything, so it fails closed and says so. It must never
+          # exit 0 here — a green run on a T3 tip nobody judged is a false green
+          # on the check that gates T3, and would be one on a required context
+          # too. Every later pull request reads the matcher from main, where an
+          # author cannot edit it, which is the point of the base-ref checkout.
+          if [ ! -f scripts/approval-line.mjs ] || [ ! -f scripts/lib/approval-line.mjs ]; then
+            echo "approval-line: FAIL — bootstrap-no-matcher: the base ref does not carry the matcher yet" >&2
             exit 1
           fi
           node scripts/approval-line.mjs

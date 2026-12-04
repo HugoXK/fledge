@@ -655,12 +655,21 @@ author is in the base policy's relay list (`relay`, or `writers` while no
 `updated_at` differs from `created_at` is refused, because an approval is written
 once, not edited into place. Tiers below T3 pass without a line; the tier is
 computed from the diff by the base copy of `scripts/lib/risk.mjs`, never read
-from a label.
+from a label. It is `classify()`, the same call the CI gate makes, over the
+`+`/`-` lines alone: the escalations-only half never applies the T3
+`diffPatterns`, so using it would let a T3-by-pattern tip (an added test that
+imports `node:child_process`, the `#1554` shape) clear itself. Context lines are
+stripped because a patch carries three of them and an untouched line is not a
+change. A changed file the API returned without a patch — a binary, or a diff too
+large to inline — refuses with `no-patch` and the path instead of falling
+through to T1/T2.
 
 The pull request that introduces the check cannot pass it: the workflow reads
 the base commit, and that base predates `scripts/approval-line.mjs`. That one run
-fails closed with a `bootstrap:` line in the log; from the next pull request on,
-the matcher comes from `main`, where no author can edit it.
+fails closed with `bootstrap-no-matcher` before the matcher is called — it never
+exits 0, because a green run on a T3 tip nobody judged would be a false green on
+the check that gates T3. From the next pull request on, the matcher comes from
+`main`, where no author can edit it.
 
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 
@@ -678,6 +687,13 @@ Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 | `truncated-comments` | the comment list was cut short, so the check judged nothing |
 | `unreadable-body` | the pull request body could not be read |
 | `unreadable-policy` | the base review policy is empty, not JSON, or names no relay |
+| `no-patch` | a changed file arrived without a patch, so its lines could not be classified |
+
+The workflow adds one code of its own, before the matcher runs:
+
+| Code | Means |
+|---|---|
+| `bootstrap-no-matcher` | the base ref predates the matcher, so the run cannot judge anything |
 
 Every one of these is a refusal, never a pass: a check that cannot see the
 evidence does not clear the tip. Publishing the check is **not** the same as

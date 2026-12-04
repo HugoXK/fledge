@@ -13,12 +13,25 @@ export type ApprovalRefusal =
   | 'truncated-comments'
   | 'unreadable-body'
   | 'unreadable-policy'
+  | 'no-patch'
 
 /** Stable refusal codes, one per way a tip can fail the line check. */
 export declare const APPROVAL_REFUSALS: Record<string, ApprovalRefusal>
 
 /** The tier that needs an approval line. */
 export declare const APPROVAL_TIER: 'T3'
+
+export interface ChangedFile {
+  path: string
+  patch?: string
+}
+
+export type TierOutcome =
+  | { ok: true; tier: string; basis: string }
+  | { ok: false; code: ApprovalRefusal; reason: string }
+
+/** The tier `classify()` computes from the changed lines, refusing a file with no patch. */
+export declare function classifyChangedFiles(files: ChangedFile[], rules?: unknown): TierOutcome
 
 export interface ApprovalComment {
   author: string

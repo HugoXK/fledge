@@ -10,6 +10,8 @@
 // The matcher is pure: the workflow fetches the body, the comments and the tier
 // and passes them in, so every refusal is testable without an API.
 
+import { classify } from './risk.mjs'
+
 /** Refusal codes. Each is a stable string a workflow log and a doc can name. */
 export const APPROVAL_REFUSALS = {
   NO_LINE: 'no-line',
@@ -24,10 +26,43 @@ export const APPROVAL_REFUSALS = {
   TRUNCATED_COMMENTS: 'truncated-comments',
   UNREADABLE_BODY: 'unreadable-body',
   UNREADABLE_POLICY: 'unreadable-policy',
+  NO_PATCH: 'no-patch',
 }
 
 /** The tier that needs an approval line. Computed from the diff, never a label. */
 export const APPROVAL_TIER = 'T3'
+
+/**
+ * The tier the CI gate itself would compute for this change: `classify()` applies
+ * the T3 diff patterns, while `tierForChanges()` (the escalations-only half)
+ * never does, so a T3-by-pattern tip would read T1/T2 here and clear itself.
+ *
+ * The diff text is rebuilt from the `+`/`-` lines alone. A patch carries three
+ * context lines and `classify()` matches the patterns against the whole text, so
+ * a context line nobody changed would otherwise raise the tier. A file the API
+ * returned without a patch (a binary, or a diff too large to inline) refuses:
+ * nothing may be inferred from lines nobody read.
+ */
+export function classifyChangedFiles(files, rules) {
+  const parts = []
+  for (const file of files) {
+    if (typeof file.patch !== 'string') {
+      return {
+        ok: false,
+        code: APPROVAL_REFUSALS.NO_PATCH,
+        reason: `the changed file ${String(file.path)} arrived without a patch, so its lines cannot be classified`,
+      }
+    }
+    const changed = []
+    for (const line of file.patch.split('\n')) {
+      if (line.startsWith('+++') || line.startsWith('---')) continue
+      if (line.startsWith('+') || line.startsWith('-')) changed.push(line)
+    }
+    parts.push(`diff --git a/${file.path} b/${file.path}`, ...changed)
+  }
+  const result = classify(files.map((file) => file.path), parts.join('\n'), rules)
+  return { ok: true, tier: result.tier, basis: result.basis }
+}
 
 const LINE = /^\s*Owner approval(?: \(retrospective\))? ([0-9a-fA-F]{40}) — by (\S+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z) (\S.*?)\s*$/
 const PHRASE = /\bOwner approval\b/
