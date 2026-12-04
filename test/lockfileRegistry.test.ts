@@ -22,13 +22,17 @@ test('an entry resolved from a host that is not the registry is a finding, and t
   })
   const { findings } = checkLockfile(lock)
   assert.equal(findings.length, 1)
-  assert.equal(findings[0].problem, 'off-allowlist-host')
-  assert.equal(findings[0].entry, 'node_modules/pg')
-  assert.equal(findings[0].host, 'registry.example.com')
-  const line = describeFinding(findings[0])
+  const [finding] = findings
+  assert.ok(finding, 'the finding exists')
+  assert.equal(finding.problem, 'off-allowlist-host')
+  assert.equal(finding.entry, 'node_modules/pg')
+  assert.equal(finding.host, 'registry.example.com')
+  const line = describeFinding(finding)
   assert.ok(line.includes('node_modules/pg'), 'the entry is named')
   assert.ok(line.includes('registry.example.com'), 'the offending host is named')
-  assert.ok(line.includes(ALLOWED_HOSTS[0]), 'the allowlist is named, so the fix is obvious')
+  const allowlisted = ALLOWED_HOSTS[0]
+  assert.ok(allowlisted, 'the allowlist names a host')
+  assert.ok(line.includes(allowlisted), 'the allowlist is named, so the fix is obvious')
 })
 
 test('an entry that names a tarball but carries no integrity is a finding', () => {
@@ -37,8 +41,10 @@ test('an entry that names a tarball but carries no integrity is a finding', () =
   })
   const { findings } = checkLockfile(lock)
   assert.equal(findings.length, 1)
-  assert.equal(findings[0].problem, 'missing-integrity')
-  assert.match(describeFinding(findings[0]), /cannot verify/)
+  const [finding] = findings
+  assert.ok(finding, 'the finding exists')
+  assert.equal(finding.problem, 'missing-integrity')
+  assert.match(describeFinding(finding), /cannot verify/)
 })
 
 test('the repository lockfile has no findings', () => {
