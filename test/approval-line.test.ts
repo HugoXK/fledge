@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { matchApprovalLine, evaluateApprovalFromClient, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
+
+// #1503: the shared guard greps the PR body and every comment concatenated, so a
+// comment that merely mentions the phrase and a different comment that carries
+// the head sha satisfy it (#1500). These cases pin the repo-side net: one line,
+// one comment author, one real instant.
+
+const HEAD = '1fbbec31c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7'
+const WHOLE = '2026-12-02T23:20:19Z'
+const RELAY = ['HugoXK', 'HugoXK-bot']
+
+function approval(sha: string, who = 'HugoXK-bot', at = WHOLE, reason = 'reviewed the diff and the incident record'): string {
+  return `Owner approval ${sha} — by ${who} ${at} ${reason}`
+}
+
+function comment(author: string, body: string, at = WHOLE, updated = at) {
+  return { author, createdAt: at, updatedAt: updated, body }
+}
+
+function judge(overrides: Record<string, unknown> = {}) {
+  return matchApprovalLine({
+    headSha: HEAD,
+    tier: 'T3',
+    body: '',
+    comments: [],
+    relay: RELAY,
+    prAuthor: 'Fledge Platform Dev-1',
+    ...overrides,
+  })
+}
+
+test('AC1: a tip with no approval line refuses with no-line', () => {
+  const result = judge({ body: 'Fixes #1500\n\nusual body, nothing about approval.' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
+  assert.match(result.reason, /no line/i)
+})
+
+test('AC2: a quoted template is a placeholder, never an approval', () => {
+  const quoted = 'Owner approval <head sha> — by <relay> <ISO-8601 UTC timestamp> <reason>'
+  const result = judge({ body: `the template reads:\n${quoted}` })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.PLACEHOLDER_LINE)
+  assert.match(result.reason, /placeholder|template/i)
+})
+
+test('AC2: a literal "hex" or "UTC" word in the line is a placeholder too', () => {
+  const line = `Owner approval ${'0'.repeat(40)} — by HugoXK-bot 2026-12-02T23:20:19Z reason said hex, UTC`
+  const result = judge({ comments: [comment('HugoXK-bot', line)] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.PLACEHOLDER_LINE)
+})
+
+test('AC3: a well-formed line for a different sha refuses with wrong-sha', () => {
+  const other = 'abcdef0123456789abcdef0123456789abcdef01'
+  const result = judge({ comments: [comment('HugoXK-bot', approval(other))] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.WRONG_SHA)
+  assert.match(result.reason, new RegExp(HEAD.slice(0, 8)))
+})
+
+test('AC3: the sha comparison is case-insensitive', () => {
+  const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD.toUpperCase()))] })
+  assert.equal(result.ok, true)
+})
+
+test('AC4: a line-anchored, sha-matched, timestamped line passes', () => {
+  const line = approval(HEAD)
+  const result = judge({ comments: [comment('HugoXK-bot', `lgtm\n${line}\nthanks`)] })
+  assert.equal(result.ok, true)
+  assert.equal(result.line, line)
+  assert.equal(result.author, 'HugoXK-bot')
+})
+
+test('AC4: the retrospective variant is a legal line', () => {
+  const line = `Owner approval (retrospective) ${HEAD} — by HugoXK ${WHOLE} written after the fact`
+  const result = judge({ body: line })
+  assert.equal(result.ok, true)
+  assert.equal(result.author, 'HugoXK')
+})
+
+test('AC5: each of AC1-AC4 is a separate case in this file', () => {
+  const source = readFileSync(new URL(import.meta.url), 'utf8')
+  for (const marker of ['AC1:', 'AC2:', 'AC3:', 'AC4:']) {
+    assert.ok(source.includes(`test('${marker}`), `the file must carry a case named ${marker}`)
+  }
+})
+
+test('AC6: a comment edited after posting is not an approval', () => {
+  const line = approval(HEAD)
+  const edited = comment('HugoXK-bot', line, WHOLE, '2026-12-03T00:00:01Z')
+  const result = judge({ comments: [edited] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.EDITED_COMMENT)
+})
+
+test('AC6: the PR author cannot approve its own tip', () => {
+  // A PR opened with the owner token is authored by HugoXK, who is also a relay
+  // identity: membership of the relay list must not let the author approve itself.
+  const line = approval(HEAD, 'HugoXK')
+  const result = judge({ prAuthor: 'HugoXK', comments: [comment('HugoXK', line)] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.PR_AUTHOR)
+})
+
+test('AC6: an identity outside the base policy relay list cannot approve', () => {
+  const line = approval(HEAD, 'somebody-else')
+  const result = judge({ comments: [comment('somebody-else', line)] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NOT_RELAY)
+})
+
+test('AC6: a missing or unparseable timestamp refuses', () => {
+  const noTime = `Owner approval ${HEAD} — by HugoXK-bot`
+  const badTime = `Owner approval ${HEAD} — by HugoXK-bot 2026-02-30T25:61:61Z reason`
+  const dateOnly = `Owner approval ${HEAD} — by HugoXK-bot 2026-12-02 reason`
+  for (const line of [noTime, badTime, dateOnly]) {
+    const result = judge({ comments: [comment('HugoXK-bot', line)] })
+    assert.equal(result.ok, false, line)
+    assert.ok(
+      result.code === APPROVAL_REFUSALS.BAD_TIMESTAMP || result.code === APPROVAL_REFUSALS.NO_LINE,
+      `${line} → ${String(result.code)}`,
+    )
+  }
+})
+
+test('AC6: the old concatenated greps are not satisfied by two comments', () => {
+  // The phrase in one comment, the head sha in another: `grep -F 'Owner approval' | grep -qF "$sha"`
+  // over the concatenation passes, a per-line read does not.
+  const phrase = 'Owner approval belongs in a comment that says so.'
+  const shaOnly = `the tip under review is ${HEAD}`
+  const result = judge({ comments: [comment('HugoXK', phrase), comment('HugoXK-bot', shaOnly)] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.SPLIT_ACROSS_COMMENTS)
+})
+
+test('AC6: the phrase and the sha on one line of a comment still need the whole grammar', () => {
+  const result = judge({ comments: [comment('HugoXK-bot', `Owner approval ${HEAD} seen, ok?`)] })
+  assert.equal(result.ok, false)
+  assert.ok(result.code === APPROVAL_REFUSALS.NO_LINE || result.code === APPROVAL_REFUSALS.BAD_TIMESTAMP)
+})
+
+test('AC7: a rejecting client runs the check to refuse, not to pass', async () => {
+  const client = {
+    readPull: async () => {
+      throw new Error('502 from the API')
+    },
+    listComments: async () => ({ items: [], truncated: false }),
+  }
+  const result = await evaluateApprovalFromClient({
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, prAuthor: 'x',
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.API_ERROR)
+})
+
+test('AC7: a truncated comment page refuses instead of judging what it saw', async () => {
+  const client = {
+    readPull: async () => ({ body: '', headSha: HEAD }),
+    listComments: async () => ({ items: [{ author: 'HugoXK-bot', createdAt: WHOLE, updatedAt: WHOLE, body: approval(HEAD) }], truncated: true }),
+  }
+  const result = await evaluateApprovalFromClient({
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, prAuthor: 'x',
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.TRUNCATED_COMMENTS)
+})
+
+test('AC7: an unreadable body refuses rather than passing', async () => {
+  const client = {
+    readPull: async () => ({ body: null, headSha: HEAD }),
+    listComments: async () => ({ items: [], truncated: false }),
+  }
+  const result = await evaluateApprovalFromClient({
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, prAuthor: 'x',
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.UNREADABLE_BODY)
+})
+
+test('AC8: below T3 the check passes with no line at all', () => {
+  for (const tier of ['T0', 'T1', 'T2']) {
+    const result = judge({ tier, body: 'no approval here' })
+    assert.equal(result.ok, true, tier)
+    assert.equal(result.required, false, tier)
+  }
+})
+
+test('AC8: the tier comes from the diff, and a T3 diff then demands the line', async () => {
+  const { tierForChanges } = await import('../scripts/lib/risk.mjs')
+  const t2 = tierForChanges([{ path: 'docs/quota.md' }, { path: 'src/views/console.ts' }])
+  const t3 = tierForChanges([{ path: 'scripts/lib/approval-line.mjs' }])
+  assert.equal(t2.tier, 'T2')
+  assert.equal(t3.tier, 'T3')
+  assert.equal(judge({ tier: t2.tier }).ok, true)
+  assert.equal(judge({ tier: t3.tier, body: 'nothing' }).ok, false)
+})
+
+test('AC9: the workflow checks out the base ref, never the head sha', () => {
+  const workflow = readFileSync(join(import.meta.dirname, '..', '.github', 'workflows', 'approval-line.yml'), 'utf8')
+  assert.ok(
+    workflow.includes('github.event.pull_request.base.sha'),
+    'the checkout must name the base sha, so the head cannot supply its own evaluator',
+  )
+  assert.ok(
+    !workflow.includes('pull_request.head.sha'),
+    'the workflow must not read the head sha at all',
+  )
+})
+
+test('AC10: one check run named approval-line, on pull_request and merge_group, cancelling its predecessor', () => {
+  const workflow = readFileSync(join(import.meta.dirname, '..', '.github', 'workflows', 'approval-line.yml'), 'utf8')
+  assert.match(workflow, /^\s{2}approval-line:\s*$/m, 'exactly one job named after the required context')
+  assert.match(workflow, /^\s{4}name: approval-line\s*$/m)
+  assert.match(workflow, /concurrency:/)
+  assert.match(workflow, /cancel-in-progress: true/)
+  assert.match(workflow, /pull_request:/)
+  assert.match(workflow, /merge_group:/)
+  assert.match(workflow, /permissions:\s*\n\s*contents: read\s*\n\s*pull-requests: read\s*\n\s*issues: read/)
+})
+
+test('AC11: the refusal codes are exported and named in the docs', () => {
+  const docs = readFileSync(join(import.meta.dirname, '..', 'docs', 'autonomous-dev.md'), 'utf8')
+  assert.ok(docs.includes('approval-line'), 'docs/autonomous-dev.md must name the check')
+  for (const code of Object.values(APPROVAL_REFUSALS)) {
+    assert.ok(docs.includes(code), `docs/autonomous-dev.md must name the refusal code ${code}`)
+  }
+})
+
+test('the body and the comments are read as lines, not as one document', () => {
+  // A valid line in the PR body passes even when a later comment quotes a template.
+  const result = judge({
+    body: approval(HEAD),
+    comments: [comment('HugoXK-bot', 'Owner approval <sha> — by <who> <time> <why>')],
+  })
+  assert.equal(result.ok, true)
+})
+
+test('an empty comment list is not an error, it is a refusal', () => {
+  const result = judge({ comments: [] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
+})
