@@ -96,8 +96,8 @@ test('an edited pull request body re-runs pr-lint, and nothing else', () => {
   assert.ok(pullRequest, `${file} must answer pull_request`)
   assert.deepEqual(
     pullRequest.types,
-    ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
-    'an edited body is the whole point: the types list must name it beside the default ones',
+    ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited', 'labeled', 'unlabeled'],
+    'a label write after the last push must re-run the lint, or a wrong risk label stays green (#1511)',
   )
   // A body edit must not start the full suite or the review gate either; the new
   // file answers exactly one event, so a future `push:` here is a red test.

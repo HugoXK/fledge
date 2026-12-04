@@ -368,6 +368,60 @@ test('a night the planner declined is declined on either count, and opens no car
   }
 })
 
+// #1534: `unreleased-tag` is a refusal the planner records, but the declined path
+// swallowed it: `decideRelease` maps every `shouldRelease: false` to
+// `declined-no-fragments`, the run stays green, and the slot watchdog reads that as
+// a quiet week. Only the three quiet tokens may answer `declined`.
+const UNRELEASED_TAG = {
+  shouldRelease: false,
+  reason: 'unreleased-tag: v0.5.0 has no GitHub Release; publish it or record it abandoned in docs/releases/abandoned.json',
+  total: 12,
+  features: 6,
+  fragments: 2,
+}
+
+test('an unpublished tag is a miss with a card that still names the tag, not a quiet week', () => {
+  const decision = decideSlotWatchdog({
+    now: NOW,
+    releases: [],
+    runs: [run(45006001540, 'schedule', '2026-11-20T12:00:30Z')],
+    issues: [],
+    plan: UNRELEASED_TAG,
+  })
+  assert.equal(decision.action, 'missed')
+  assert.notEqual(decision.issue, undefined)
+  assert.match(decision.issue?.title ?? '', /shipped no release/)
+  assert.ok((decision.issue?.body ?? '').trim() !== '', 'the miss must carry a card body')
+  assert.match(decision.issue?.body ?? '', /unreleased-tag: v0\.5\.0/, 'a miss that loses the tag is no better than the silence')
+  assert.equal(decision.planReason, UNRELEASED_TAG.reason)
+})
+
+test('the three quiet tokens still decline, and a reason that merely starts with one is not one of them', () => {
+  const quiet = ['not-enough-prs', 'not-enough-features', 'no-fragments']
+  for (const reason of quiet) {
+    const decision = decideSlotWatchdog({
+      now: NOW,
+      releases: [],
+      runs: [run(45006001540, 'schedule', '2026-11-20T12:00:30Z')],
+      issues: [],
+      plan: { shouldRelease: false, reason, total: 0, features: 0, fragments: 0 },
+    })
+    assert.equal(decision.action, 'declined', `${reason} is a quiet week`)
+    assert.equal(decision.issue, undefined)
+  }
+  for (const reason of ['tag-exists', 'open-release-pr', 'invalid-version', 'version-tag-mismatch']) {
+    const decision = decideSlotWatchdog({
+      now: NOW,
+      releases: [],
+      runs: [run(45006001540, 'schedule', '2026-11-20T12:00:30Z')],
+      issues: [],
+      plan: { shouldRelease: false, reason, total: 12, features: 6, fragments: 2 },
+    })
+    assert.equal(decision.action, 'missed', `${reason} is a refusal, not a quiet week`)
+    assert.match(decision.planReason ?? '', new RegExp(reason))
+  }
+})
+
 test('a night the planner said release is still a miss, with a card', () => {
   const decision = decideSlotWatchdog({
     now: NOW,

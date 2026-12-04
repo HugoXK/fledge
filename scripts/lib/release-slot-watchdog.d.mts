@@ -70,6 +70,10 @@ export interface SlotWatchdogDecision {
   issue?: { title: string; body: string }
 }
 
+// The only plan reasons that may answer `declined` (#1534): every other
+// `shouldRelease: false` token is a refusal and falls through to the missed path.
+export declare const QUIET_PLAN_REASONS: readonly string[]
+
 export declare const SLOT_HOUR_UTC: number
 export declare const GRACE_MINUTES: number
 export declare const SLOT_MARKER_PREFIX: string

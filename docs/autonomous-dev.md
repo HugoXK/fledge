@@ -1161,9 +1161,18 @@ as an incomplete list rather than as a body complaint.
 
 `pr-lint` is its own workflow (`.github/workflows/pr-lint.yml`), so a fixed PR
 body repaints that check and nothing else. Its activity types are `opened`,
-`synchronize`, `reopened`, `ready_for_review` and `edited`; the review gate
-keeps GitHub's default three and is not restarted by a body edit, because
-`review-gate` is the check that must move only when a verdict does.
+`synchronize`, `reopened`, `ready_for_review`, `edited`, `labeled` and
+`unlabeled`; the review gate keeps GitHub's default three and is not restarted by
+a body edit, because `review-gate` is the check that must move only when a
+verdict does.
+
+The label types are there because `pr-lint` is the check that refuses a `risk:T*`
+label disagreeing with the computed tier (#1511). Before them it ran only on body
+or push activity, so a label written after the last run was never judged: the
+required context stayed green and covered a label that said the opposite tier,
+and a merge script that keys its two-seat rule off `risk:T3` could skip the
+second seat. A label write now re-runs the lint, and the lint writes nothing but
+its own check run, so the write cannot loop.
 
 `review-gate` runs on `pull_request`, `pull_request_review` and `merge_group`,
 and it parses the newest conclusion at the PR head. A verdict posted as a comment
