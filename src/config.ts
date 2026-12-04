@@ -12,6 +12,7 @@ import { DEFAULT_RATE_LIMIT_BUDGETS, type RateLimitBudgets } from './lib/rateLim
 import { parseManagementService, type ManagementServiceMode } from './management/mode.js'
 import { parsePolicyDocuments, type PolicyDocumentsMode } from './lib/policy.js'
 import { RETENTION_CLASSES, retentionDefaultWindows, retentionWindow, type RetentionId, type RetentionWindows } from '../scripts/lib/retention.mjs'
+import { canaryDefaults, type CanaryConfig } from '../scripts/lib/canary.mjs'
 
 export type RunnerMode = 'mock' | 'flybot'
 export type MailTransport = 'console' | 'smtp'
@@ -253,6 +254,12 @@ export interface Config {
   }
   dataDir: string
   dbPath: string
+  /**
+   * #428: the window, the minimum sample and the tolerance the canary verdict
+   * compares a candidate against the stable pointer with. The defaults live in
+   * `scripts/lib/canary.mjs` so the script and the app cannot drift.
+   */
+  canary: CanaryConfig
   /**
    * #1388 b1: a PostgreSQL database named by `DATABASE_URL`, or null for the
    * SQLite file above. The schema and the migration runner ship before the
@@ -708,6 +715,11 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     },
     dataDir,
     dbPath: resolve(text('DB_PATH', `${dataDir}/fledge.db`)),
+    canary: {
+      windowDays: Math.max(1, number('FLEDGE_CANARY_WINDOW_DAYS', canaryDefaults().windowDays)),
+      minSamples: Math.max(1, number('FLEDGE_CANARY_MIN_SAMPLES', canaryDefaults().minSamples)),
+      tolerance: Math.max(0, number('FLEDGE_CANARY_TOLERANCE', canaryDefaults().tolerance)),
+    },
     databaseUrl: text('DATABASE_URL') === '' ? null : text('DATABASE_URL'),
     backup: {
       dir: resolve(text('BACKUP_DIR', `${dataDir}/backups`)),

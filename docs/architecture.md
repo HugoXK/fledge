@@ -1748,6 +1748,31 @@ so `./src/auth/session.ts` and `src/jobs/../auth/session.ts` cannot walk around
 it. The migration fills one `stable` pointer per promoted artifact rather than
 one for the whole table.
 
+### The promotion canary reads, and never promotes
+
+`node scripts/canary.mjs --artifact <id> --candidate <version> [--json]` answers one question
+before a pointer flip: is the candidate at least as good as the version the `stable` pointer
+names? It opens the database read-only (`new DatabaseSync(dbPath, { readOnly: true })`), reads
+the `evaluations` rows inside the window for both versions plus the `stable` pointer, and prints
+`promote`, `rollback` or `hold` with one line per metric and an exit code of 0, 1 or 2 (2 also
+covers "no judgement": a missing version, a missing pointer, a missing database).
+
+Six metrics are compared: success rate, merge rate, revert rate, review score, evidence
+completeness and cost per merged PR. Every `evaluations` row carries a `samples` weight, so a
+version's window value is the sample-weighted mean, not a mean of means; revert rate and cost
+are compared lower-is-better, the rest higher-is-better. Window length, minimum sample and
+tolerance come from `config.canary` (`FLEDGE_CANARY_WINDOW_DAYS`, `FLEDGE_CANARY_MIN_SAMPLES`,
+`FLEDGE_CANARY_TOLERANCE`), and the defaults live in `scripts/lib/canary.mjs` so the script and
+the app cannot drift: 14 days, 5 samples, 5% relative.
+
+The verdict is the weakest of its parts. A metric missing on either side is reported as absent
+and the verdict is `hold`; a metric under the minimum sample is `hold`; only a complete window
+with nothing outside tolerance is `promote`. A regression beyond tolerance is `rollback`, and
+the line names the metric. The script carries no write statement — the test asserts that over
+the source — and a run leaves `artifact_pointers` and `promotions` holding exactly the rows they
+held before, which the test also asserts. Moving the pointer stays the owner's action, taken
+after reading the verdict.
+
 ### Failure categories and recovery guidance
 
 A failed job carries a stable category derived from its error (`quota`,
