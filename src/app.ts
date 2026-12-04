@@ -6448,24 +6448,18 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (viewer.preview === true) return reply.redirect('/console')
     const user = store.userById(String((request.params as Record<string, string>).id))
     if (user === undefined) throw httpError(404, '用户不存在。', 'USER_NOT_FOUND')
+    // #1287: the preview is fed the purge's own count map. The route used to
+    // build nine numbers by hand, three of them from console lists that count a
+    // different set (`listRepos` includes memberships, `listApiTokens` hides
+    // revoked rows), so an account could lose rows the page never named.
+    const preview = store.purgePreview(user.id, user.login)
     return reply.type('text/html').send(adminDeleteUserPage({
       config,
       locale: request.locale ?? 'zh',
       viewer: viewOf(viewer),
       user,
-      counts: {
-        repos: store.listRepos(user.id).length,
-        jobs: store.countJobsForUser(user.id),
-        running: store.countJobsForUser(user.id, { status: 'running' }),
-        queued: store.countJobsForUser(user.id, { status: 'queued' }),
-        instances: store.listRepoInstances().filter((row) => row.user_id === user.id).length,
-        tokens: store.listApiTokens(user.id).length,
-        installations: store.listInstallations(user.id).length,
-        // #846: both rows survive the account on a `SET NULL` key, so the preview
-        // counts them the same way the purge does.
-        errorReports: store.countErrorReportsForUser(user.id),
-        feedbackTriage: store.countFeedbackTriageForUser(user.id),
-      },
+      counts: preview.counts,
+      jobBreakdown: preview.breakdown,
       blocked: accountDeleteBlocked(viewer, user),
       notice: request.flash?.notice?.text,
       error: request.flash?.error?.text,
