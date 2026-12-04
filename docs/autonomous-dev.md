@@ -1176,9 +1176,12 @@ completeness before any rule that reads the paths, so a truncated list is report
 as an incomplete list rather than as a body complaint.
 
 `pr-lint` is its own workflow (`.github/workflows/pr-lint.yml`), so a fixed PR
-body repaints that check and nothing else. Its activity types are `opened`,
-`synchronize`, `reopened`, `ready_for_review` and `edited`; the review gate
-keeps GitHub's default three and is not restarted by a body edit, because
+body or a label write repaints that check and nothing else. Its activity types
+are `opened`, `synchronize`, `reopened`, `ready_for_review`, `edited`, `labeled`
+and `unlabeled`: `risk:*` is advisory, and this check is what refuses a label
+that disagrees with the diff, so a label written after the last push must repaint
+it or the stale label stays green (#1511). The review gate keeps GitHub's default
+three and is not restarted by a body edit or a label write, because
 `review-gate` is the check that must move only when a verdict does.
 
 `review-gate` runs on `pull_request`, `pull_request_review` and `merge_group`,

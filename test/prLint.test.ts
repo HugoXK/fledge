@@ -123,6 +123,9 @@ interface FakeState {
   // that is not a dependency bump is written by a human and unexempt.
   author: string
   files: string[]
+  // The labels the pull-request API reports. `pr-lint` reads `risk:T*` off this
+  // list, so a fixture that cannot express a label cannot test the label rule.
+  labels: Array<{ name: string }>
   policy: unknown
   comments: Array<Record<string, unknown>>
   reviews: Array<Record<string, unknown>>
@@ -136,6 +139,7 @@ function state(overrides: Partial<FakeState> = {}): FakeState {
     body: BOT_SIGNED,
     author: 'HugoXK',
     files: [],
+    labels: [],
     policy: POLICY,
     comments: [],
     reviews: [],
@@ -151,7 +155,7 @@ async function withFakeGitHub(current: FakeState, run: (env: Record<string, stri
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     const path = url.pathname
     if (path === '/repos/o/r/pulls/7') {
-      json(response, 200, { number: 7, head: { sha: SHA }, user: { login: current.author }, labels: [], body: current.body, ...current.size, changed_files: current.size.changed_files ?? current.files.length, commits: 0 })
+      json(response, 200, { number: 7, head: { sha: SHA }, user: { login: current.author }, labels: current.labels, body: current.body, ...current.size, changed_files: current.size.changed_files ?? current.files.length, commits: 0 })
       return
     }
     if (path === '/repos/o/r/pulls/7/files') {
@@ -495,6 +499,24 @@ test('pr-lint accepts a PR body that names the bot that wrote it', async () => {
     const result = await runScript(lintScript, ['--pr', '7'], env)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /pr-lint: ok/)
+  })
+})
+
+// A label is advisory only if a stale one cannot stay green on the next push
+// (#1511). The fixture has to return the label, or this rule is untested while
+// the script still carries it.
+test('a risk label that disagrees with the diff fails the lint that reads it', async () => {
+  const body = `${BOT_SIGNED}\nChangelog-not-needed: fixture\n`
+  const files = ['src/db.ts', 'docs/architecture.md']
+  await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T0' }] }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1, result.stdout)
+    assert.match(result.stderr, /label risk:T0 does not match the computed tier risk:T3/)
+  })
+  await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T3' }] }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
   })
 })
 
