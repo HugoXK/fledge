@@ -30,7 +30,11 @@ function tailOf(store: AuditChainStore): AuditTail | null {
 
 // One setting holds the pair, so an id from one row and a hash from another cannot
 // be combined into a plausible head. A NULL hash is a row from before the chain
-// existed: there is no anchor it could name.
+// existed: there is no anchor it could name, which is why the narrowed overload
+// exists: a caller that has already refused a NULL hash gets a string back instead
+// of a fallback that could only ever write an unparseable head.
+function anchorFor(tail: AuditTail & { hash: string }): string
+function anchorFor(tail: AuditTail | null): string | null
 function anchorFor(tail: AuditTail | null): string | null {
   return tail === null || tail.hash === null ? null : `${String(tail.id)}:${String(tail.hash)}`
 }
@@ -95,6 +99,6 @@ export function migrateAuditAnchor(store: AuditChainStore): void {
   if (store.getSetting(ANCHOR) !== undefined) return
   const tail = tailOf(store)
   if (tail === null || tail.hash === null) return
-  if (store.getSetting(HEAD) === undefined) store.setSetting(HEAD, anchorFor(tail) ?? '')
+  if (store.getSetting(HEAD) === undefined) store.setSetting(HEAD, anchorFor({ id: tail.id, hash: tail.hash }))
   store.setSetting(ANCHOR, nowIso())
 }
