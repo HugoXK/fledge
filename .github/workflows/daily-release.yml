@@ -238,7 +238,7 @@ jobs:
             // A tag with no Release is a broken chain, not a quiet decline: the
             // weekly slot must be red until it is published or the ledger records
             // the decision, or the release feed silently stops at that number.
-            if (String(result.reason).startsWith('unreleased-tag')) {
+            if (String(result.reason).startsWith("unreleased-tag")) {
               console.error(`::error::${result.reason}`)
               process.exit(1)
             }
