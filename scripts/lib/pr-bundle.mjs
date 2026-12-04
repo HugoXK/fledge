@@ -12,6 +12,19 @@ const REF = /^#([1-9]\d*)$/
 const CLOSING_LINE = /(^|\n)[ \t]*Fixes\b([^\n]*)/g
 const BUNDLE_LINE = /(^|\n)[ \t]*Bundle:[ \t]*([^\n]*)/g
 const CARD_IN_TEXT = /#(\d+)\b/g
+const FENCED = /^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[^\n]*$/gm
+const INDENTED = /^(?: {4}|\t).*$/gm
+const INLINE_CODE = /`[^`\n]*`/g
+
+/**
+ * The body without code. A doc block that quotes the grammar — including the
+ * `Bundle:` example this repository teaches — is not a claim, and neither is a
+ * sentence that opens with the word `Fixes` in prose. Parsing the prose keeps
+ * the gate additive: it reacts to the grammar, not to English.
+ */
+function proseOnly(body) {
+  return body.replace(FENCED, '').replace(INDENTED, '').replace(INLINE_CODE, '')
+}
 
 export const BUNDLE_MAX = 6
 
@@ -20,7 +33,7 @@ export function parseClosingRefs(body) {
   const refs = []
   const errors = []
   const seen = new Set()
-  for (const match of body.matchAll(CLOSING_LINE)) {
+  for (const match of proseOnly(body).matchAll(CLOSING_LINE)) {
     const value = match[2] ?? ''
     let found = 0
     for (const card of value.matchAll(CARD_IN_TEXT)) {
@@ -38,7 +51,9 @@ export function parseClosingRefs(body) {
       refs.push(number)
       found += 1
     }
-    if (found === 0 && value.trim() !== '') {
+    // A line with no `#` is prose ("Fixes the flaky test by …"), not a claim.
+    // One with a `#` but no readable card is a malformed claim and is refused.
+    if (found === 0 && value.includes('#')) {
       errors.push(`a "Fixes" line names no card: "Fixes${value}"`)
     }
   }
@@ -47,7 +62,8 @@ export function parseClosingRefs(body) {
 
 /** The one `Bundle:` header, or the errors that make the body's set unreadable. */
 export function parseBundle(body) {
-  const lines = [...body.matchAll(BUNDLE_LINE)]
+  const lines = [...proseOnly(body).matchAll(BUNDLE_LINE)]
+
   if (lines.length === 0) return { present: false, refs: [], errors: [] }
   const errors = []
   if (lines.length > 1) return { present: true, refs: [], errors: ['exactly one "Bundle:" line is allowed'] }
