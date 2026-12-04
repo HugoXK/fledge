@@ -95,7 +95,16 @@ export function buildReviewPacket(input: ReviewPacketInput): ReviewPacket {
     }
   }
   if (rulePath === null) {
-    return { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: maintainer, fallbackReason: 'no-rule-maintainer-fallback', loadAtDecision: null }
+    // #1523: the two absences call for different actions — add a file, or fix the
+    // rules — and only this function knows which one happened.
+    return {
+      requiredOwners: [],
+      rulePath: null,
+      ruleLine: null,
+      reviewer: maintainer,
+      fallbackReason: parsed === null ? 'no-codeowners-file' : 'no-rule-matched-paths',
+      loadAtDecision: null,
+    }
   }
   if (owners.length === 0) {
     return {

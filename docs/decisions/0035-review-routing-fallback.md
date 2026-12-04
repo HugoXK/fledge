@@ -43,11 +43,17 @@ or `deploy/` lands with whichever maintainer happens to pick it up.
    never recomputed from the live file, so a later `CODEOWNERS` edit cannot
    rewrite the answer an opened pull request was reviewed under.
 5. **The fallback vocabulary is fixed here.** `owner-unavailable`,
-   `owner-overloaded`, `no-rule-maintainer-fallback`, `team-entry-unexpanded`,
-   `routing-budget`. Exactly one may be set; it is set with the fallback reviewer
-   (the maintainer), or with `reviewer = null` for
-   `no-rule-maintainer-fallback`. An unmatched path or a missing file both name
-   the maintainer with `no-rule-maintainer-fallback`. `routing-budget` is the
+   `owner-overloaded`, `no-rule-maintainer-fallback`, `no-codeowners-file`,
+   `no-rule-matched-paths`, `team-entry-unexpanded`, `routing-budget`,
+   `routing-unavailable`. Exactly one may be set; it is set with the fallback
+   reviewer (the maintainer), or with `reviewer = null` for
+   `no-rule-maintainer-fallback` and `routing-unavailable`. #1523 split the
+   absence in two, because the reader has to act differently: a repository with
+   no `CODEOWNERS` file stores `no-codeowners-file` (add one), and a file whose
+   rules claimed none of the changed paths stores `no-rule-matched-paths` (widen
+   the rules). Rows written before the split keep
+   `no-rule-maintainer-fallback`, which still renders the merged cause and still
+   decides the same way at the gate. `routing-budget` is the
    refusal to run an over-costly decision at all: the caps bound the parse, not
    the match, so the estimated DP slots (`Σ_rules (tokens+1) × (path+1)`) are
    checked first and an over-budget decision falls back to the maintainer and
