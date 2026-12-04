@@ -158,12 +158,61 @@ function isDeclarationMember(trimmed, options = STRICT_TYPE) {
 // joined the changed-lines denominator and `#1418` read 6/256 on a diff whose
 // added lines are declarations no test can execute.
 //
-// The head is `name` with optional `readonly`, optional `<T>` and optional `?`,
-// then a balanced parameter list and a `: Type` annotation. A line that carries
-// a body stays measured (`): void {`), and so does a head that continues on the
-// next line (`claimNextQueued(`): those run when the method is called. Whether
-// the line sits inside an `interface` is not consulted — the block is not read.
-const CALL_SIGNATURE_HEAD = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^<>]*>)?\??\s*\(/
+// The head is `name` with optional `readonly`, an optional type-parameter block
+// and an optional `?` on either side of it, then a balanced parameter list and a
+// `: Type` annotation. A line that carries a body stays measured (`): void {`),
+// and so does a head that continues on the next line (`claimNextQueued(`): those
+// run when the method is called. Whether the line sits inside an `interface` is
+// not consulted — the block is not read.
+//
+// #1437: the type-parameter block nests (`<T extends Record<string, Array<number>>>`),
+// so it is scanned with a depth counter instead of matched by a regex, and `?`
+// is accepted before the block too (`m?<T>(`). A fixed-depth regex stops
+// silently at two levels and reproduces the bug it was written to fix.
+const CALL_SIGNATURE_NAME = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*/
+
+function typeParameterEnd(text, start) {
+  let depth = 0
+  for (let index = start; index < text.length; index += 1) {
+    const character = text[index]
+    if (character === '<') depth += 1
+    else if (character === '>') {
+      // `=>` inside a constraint is an arrow, not a closing bracket.
+      if (text[index - 1] === '=') continue
+      depth -= 1
+      if (depth === 0) return index + 1
+    }
+  }
+  return -1
+}
+
+// The index of the `(` that opens the parameter list, or -1 when the line is not
+// a call-signature head. The multi-line walker uses the same shape, so a nested
+// type-parameter block opens a span there too.
+function callSignatureOpenParen(trimmed) {
+  const name = CALL_SIGNATURE_NAME.exec(trimmed)
+  if (name === null) return -1
+  let index = name[0].length
+  const skipSpace = () => {
+    while (index < trimmed.length && /\s/.test(trimmed[index])) index += 1
+  }
+  skipSpace()
+  if (trimmed[index] === '?') {
+    index += 1
+    skipSpace()
+  }
+  if (trimmed[index] === '<') {
+    const end = typeParameterEnd(trimmed, index)
+    if (end === -1) return -1
+    index = end
+    skipSpace()
+    if (trimmed[index] === '?') {
+      index += 1
+      skipSpace()
+    }
+  }
+  return trimmed[index] === '(' ? index : -1
+}
 
 function isCallSignature(trimmed) {
   // `new (x: string): Foo` and `new<T>(x: T): T` are construct signatures, and
@@ -173,12 +222,12 @@ function isCallSignature(trimmed) {
   // only when no identifier character follows, so a name that merely starts with
   // `new` (`newThing(`, `new$foo(`) keeps its `(` directly and stays exempt.
   if (/^(?:new(?![\w$])|(?:get|set)\s)/.test(trimmed)) return false
-  const head = CALL_SIGNATURE_HEAD.exec(trimmed)
-  if (head === null) return false
+  const open = callSignatureOpenParen(trimmed)
+  if (open === -1) return false
   // The parameter list may nest a function type: `on(cb: (row: Row) => void): void`.
   let depth = 0
   let close = -1
-  for (let index = head[0].length - 1; index < trimmed.length; index += 1) {
+  for (let index = open; index < trimmed.length; index += 1) {
     if (trimmed[index] === '(') depth += 1
     else if (trimmed[index] === ')' && --depth === 0) {
       close = index
@@ -240,8 +289,6 @@ export function isMeasuredLine(line) {
 // Braces inside parentheses are type annotations and never open a block. A bare
 // call inside a function body is not a declaration head: the enclosing context
 // is `block`, and its argument lines stay measured.
-const MEMBER_HEAD = /^(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^<>]*>)?\??\s*\(/
-
 // Blank strings and comments so their braces and parentheses cannot move the
 // state. The state spans lines for a block comment or a template literal.
 function scrubForStructure(line, state) {
@@ -378,7 +425,7 @@ export function measuredLines(text) {
     // A member head whose parameter list is open on the line, inside an
     // interface or an object initializer, is a declaration until that list
     // closes. In a function body the same shape is a call and stays measured.
-    if (!exempt && before === 0 && after > 0 && (top() === 'interface' || top() === 'object') && MEMBER_HEAD.test(trimmedCode)) {
+    if (!exempt && before === 0 && after > 0 && (top() === 'interface' || top() === 'object') && callSignatureOpenParen(trimmedCode) !== -1) {
       exempt = true
       paramsDepth = after
     }
