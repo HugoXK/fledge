@@ -97,21 +97,43 @@ export function verifyReceipt(input) {
       throw new ReceiptError('the receipt is not JSON')
     }
   }
+  // #1536 B1: `null` parses, so the shape has to be refused before any field is
+  // read, or a hand-edited file crashes the CLI instead of being named.
+  if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    throw new ReceiptError('the receipt is not an object')
+  }
   const mismatches = []
 
   if (receipt.format !== RECEIPT_FORMAT || receipt.version !== RECEIPT_VERSION) mismatches.push('format')
 
+  const distRoot = join(root, 'dist')
   const actual = new Map()
-  for (const rel of listDistFiles(join(root, 'dist'))) actual.set(rel, sha256File(join(root, 'dist', rel)))
+  // #1536 B2: a missing tree is a refusal with the path in it, not an ENOENT
+  // from deep inside the walker.
+  let files
+  try {
+    files = listDistFiles(distRoot)
+  } catch (error) {
+    if (error instanceof DistManifestError || error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+      throw new ReceiptError(`no dist/ at ${distRoot}, so the tree cannot be verified`)
+    }
+    throw error
+  }
+  for (const rel of files) actual.set(rel, sha256File(join(distRoot, rel)))
   const expected = receipt.artifacts ?? {}
   for (const rel of [...new Set([...Object.keys(expected), ...actual.keys()])].sort()) {
     if (expected[rel] !== actual.get(rel)) mismatches.push(`dist/${rel}`)
   }
 
-  if (receipt.rules !== null) {
-    const path = receipt.rules?.path
-    const file = path ? (isAbsolute(path) ? path : join(root, path)) : null
-    if (file === null || !existsSync(file) || sha256File(file) !== receipt.rules.sha256) mismatches.push('rules')
+  // #1536 B3: the rules digest is mandatory. `buildReceipt` always writes it and
+  // refuses a missing rules file, so a `null` here is a hand-edited payload and
+  // skipping the comparison would answer `ok` on it.
+  const rules = receipt.rules
+  const rulesPath = typeof rules?.path === 'string' ? rules.path : null
+  const rulesSha = typeof rules?.sha256 === 'string' ? rules.sha256 : null
+  const file = rulesPath ? (isAbsolute(rulesPath) ? rulesPath : join(root, rulesPath)) : null
+  if (file === null || !/^[0-9a-f]{64}$/.test(rulesSha ?? '') || !existsSync(file) || sha256File(file) !== rulesSha) {
+    mismatches.push('rules')
   }
 
   return { ok: mismatches.length === 0, mismatches }

@@ -143,3 +143,64 @@ test('#427 the CLI writes the file it is told to write and verifies it back', ()
   assert.equal(status, 1)
   assert.equal(raw.trim(), 'mismatch dist/main.js')
 })
+
+// #1536 B1–B3: the verifier failed open on three hand-edited receipts. A
+// verifier that answers `ok` on a shape the writer cannot emit is worse than no
+// verifier, because the release host reads `ok` as evidence.
+
+function verifyExit(root: string, receiptPath: string): { status: number; stdout: string; stderr: string } {
+  try {
+    const stdout = execFileSync(process.execPath, [join(ROOT, 'scripts', 'receipt.mjs'), '--verify', receiptPath], { cwd: root, encoding: 'utf8' })
+    return { status: 0, stdout, stderr: '' }
+  } catch (error) {
+    const failure = error as { status?: number; stdout?: string; stderr?: string }
+    return { status: failure.status ?? 0, stdout: failure.stdout ?? '', stderr: failure.stderr ?? '' }
+  }
+}
+
+function built(root: string): string {
+  const out = join(root, 'receipt.json')
+  execFileSync(
+    process.execPath,
+    [join(ROOT, 'scripts', 'receipt.mjs'), '--tag', 'v0.6.1', '--out', out, '--evidence', join(root, 'evidence.json'), '--rules', join(root, 'rules.json')],
+    { cwd: root, encoding: 'utf8' },
+  )
+  return out
+}
+
+test('#1536 B1 a receipt that parses to null is refused by name, not by a TypeError', () => {
+  const root = tree({ after: (dir) => process.on('exit', () => rmSync(dir, { recursive: true, force: true })) })
+  const receiptPath = join(root, 'null.json')
+  writeFileSync(receiptPath, 'null\n')
+
+  const result = verifyExit(root, receiptPath)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /the receipt is not an object/)
+  assert.doesNotMatch(result.stderr, /TypeError/)
+})
+
+test('#1536 B2 a tree without dist/ is refused by name, not with an ENOENT stack', () => {
+  const root = tree({ after: (dir) => process.on('exit', () => rmSync(dir, { recursive: true, force: true })) })
+  const receiptPath = built(root)
+  rmSync(join(root, 'dist'), { recursive: true, force: true })
+
+  const result = verifyExit(root, receiptPath)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /no dist\/ at /)
+  assert.doesNotMatch(result.stderr, /ENOENT/)
+})
+
+test('#1536 B3 a receipt with rules: null does not verify ok after the rules file changes', () => {
+  const root = tree({ after: (dir) => process.on('exit', () => rmSync(dir, { recursive: true, force: true })) })
+  const receiptPath = built(root)
+  const forged = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>
+  forged.rules = null
+  writeFileSync(receiptPath, `${JSON.stringify(forged)}\n`)
+  writeFileSync(join(root, 'rules.json'), '{"rules":[{"path":"src/**","tier":"T2"}]}\n')
+
+  // The writer can never emit this shape, so the verifier must not accept it.
+  assert.deepEqual(verifyReceipt({ root, receipt: readFileSync(receiptPath, 'utf8') }), { ok: false, mismatches: ['rules'] })
+  const result = verifyExit(root, receiptPath)
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /mismatch rules/)
+})

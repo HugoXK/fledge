@@ -10,7 +10,7 @@ export interface Receipt {
   tag: string
   commit: string
   artifacts: Record<string, string>
-  rules: { path: string; sha256: string } | null
+  rules: { path: string; sha256: string }
   evidence: { rows: number; sha256: string } | null
 }
 
