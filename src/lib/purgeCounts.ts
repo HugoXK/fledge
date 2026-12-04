@@ -104,16 +104,21 @@ export function purgeRowCounts(sql: PurgeSql, userId: string, repoIds: string[],
     for (const table of PURGE_REPO_TABLES) {
       counts[table] = Number(sql.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE repo_id IN (${marks})`, ...repoIds)?.n ?? 0)
     }
-    counts.job_events = Number(
-      sql.get<{ n: number }>('SELECT COUNT(*) AS n FROM job_events WHERE job_id IN (SELECT id FROM jobs WHERE user_id = ?)', userId)?.n ?? 0,
-    )
-    counts.job_context_files = Number(
-      sql.get<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM job_context_files WHERE job_id IN (SELECT job_id FROM job_contexts WHERE repo_id IN (${marks}))`,
-        ...repoIds,
-      )?.n ?? 0,
-    )
   }
+  // #1287: the job history reaches the account through `jobs.user_id`, not
+  // through a repository id. Both tables cascade from `jobs` and the purge
+  // deletes the account through `DELETE FROM users`, so an account that owns no
+  // repository still owns these rows; counting them inside the guard above read
+  // 0 for rows the purge removed.
+  counts.job_events = Number(
+    sql.get<{ n: number }>('SELECT COUNT(*) AS n FROM job_events WHERE job_id IN (SELECT id FROM jobs WHERE user_id = ?)', userId)?.n ?? 0,
+  )
+  counts.job_context_files = Number(
+    sql.get<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM job_context_files WHERE job_id IN (SELECT id FROM jobs WHERE user_id = ?)',
+      userId,
+    )?.n ?? 0,
+  )
   counts.audit_log = Number(sql.get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_log WHERE user_id = ?', userId)?.n ?? 0)
   // #697: `budget_scopes` is keyed by a scope id, not by `user_id`, and no
   // cascade reaches it. Count both shapes the purge deletes: the principal row
