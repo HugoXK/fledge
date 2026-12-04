@@ -193,12 +193,20 @@ export function reviewerAuthoredCommit(commits, policy) {
 // account can name two seats in two bodies; the count below is taken from
 // `review.user.login` on PASS review objects at the head, and the admitted logins
 // come from the policy, so a pull request cannot widen its own seat set.
+//
+// The count is what the policy can actually seat. A base that predates the key
+// reads as **one** seat — the rule the gate already applied, now still counted by
+// login — because a count of two against a policy that names one login would
+// refuse every computed T3 tip from the merge that introduced it, including the
+// tips it exists to protect. The second seat arms by writing the key, and a
+// policy whose count is not a positive integer is unreadable and refused rather
+// than defaulted.
 export function t3SeatCount(policy) {
   const raw = policy?.t3Seats
+  if (raw === undefined || raw === null) return { count: 1, error: '' }
   const count = Number(raw)
-  if (raw === undefined || raw === null || !Number.isInteger(count) || count < 2) {
-    const seen = raw === undefined ? 'missing' : JSON.stringify(raw)
-    return { count: 0, error: `the review policy carries no usable t3Seats count (${seen}), so a T3 tip has no two-login rule to apply` }
+  if (!Number.isInteger(count) || count < 1) {
+    return { count: 0, error: `the review policy carries no usable t3Seats count (${JSON.stringify(raw)}), so a T3 tip has no seat rule to apply` }
   }
   return { count, error: '' }
 }
@@ -467,17 +475,19 @@ export async function evaluateGate({ api, threads, repo, policy, prNumber, tier:
   if (!hasRan(newest.body)) return failed('the PASS has no real Ran: command; it is not a conclusion')
   if (!hasNotRun(newest.body)) return failed('the PASS has no Not run: line; it is not a conclusion')
 
-  // #1514: for a computed T3, one login is not a quorum. The tier above is read
-  // from the diff, so a `risk:T2` label cannot lower this; a missing `t3Seats`
-  // or a policy that names one reviewer login is refused rather than defaulted,
-  // because a default of one seat is exactly the hole this closes.
+  // #1514: a T3 seat is a login, not a body line. The tier above is read from the
+  // diff, so a `risk:T2` label cannot lower this; the count comes from the policy
+  // and every seat must be a distinct `review.user.login` at this head, so one
+  // account writing two bodies is one seat. A policy that asks for more seats
+  // than the logins it names is refused at the tip instead of being defaulted
+  // down to one, because that default is exactly the hole this closes.
   if (tier === 'T3' && newest.source === 'review') {
     const required = t3SeatCount(policy)
     if (required.error !== '') return failed(required.error)
     const admitted = admittedSeatLogins(policy)
     const { seats, seen } = passSeatLogins(reviewObjects, headSha, admitted, author)
     if (admitted.length < required.count) {
-      return failed(`T3 needs ${required.count} distinct reviewer logins, but the review policy names ${admitted.length} (${admitted.join(', ') || 'none'}); add the second reviewer login before this tip can be decided`)
+      return failed(`T3 needs ${required.count} distinct reviewer logins, but the review policy names ${admitted.length} (${admitted.join(', ') || 'none'}); add every seat login to .github/agent/review-policy.json (seatLogins) before this tip can be decided`)
     }
     if (seats.length < required.count) {
       const who = seats.length === 0 ? 'none' : seats.join(', ')

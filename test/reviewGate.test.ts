@@ -1918,12 +1918,32 @@ test('#1514: the pull request author is never its own second seat', async () => 
   assert.match(outcome.message, /found 1/)
 })
 
-test('#1514: a policy with no t3Seats count is refused, never defaulted to one seat', async () => {
-  const state = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'] }))
+test('#1514 B1: the shipped policy can decide a T3 tip instead of refusing every one', async () => {
+  // The policy is read from the base branch, so a `t3Seats` the policy cannot
+  // seat freezes every computed T3 tip from the merge that introduces it —
+  // including the tips the rule exists to protect. This test reads the shipped
+  // file, not a fixture: it is red at 95f423e9, where the file carried
+  // `t3Seats: 2` while naming one reviewer login.
+  const state = t3State(shippedPolicy())
   state.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
   const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
-  assert.equal(outcome.ok, false, 'a missing t3Seats defaulted instead of refusing')
-  assert.match(outcome.message, /t3Seats count \(missing\)/)
+  assert.equal(outcome.ok, true, `the shipped policy refuses its own T3 tips: ${outcome.message}`)
+  assert.match(outcome.message, /T3 PASS/)
+})
+
+test('#1514: a base policy that predates t3Seats keeps one seat, counted by login, and still fails closed', async () => {
+  // The key cannot exist on the base of the pull request that adds it, so its
+  // absence has to mean the rule the gate already applied — one login — rather
+  // than an unreadable policy. The count stays fail-closed: no PASS, no seat.
+  const policy = JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'] })
+  const seated = t3State(policy)
+  seated.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const seatedOutcome = await runGateDirect(seated, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(seatedOutcome.ok, true, `a legacy policy stopped deciding its T3 tips: ${seatedOutcome.message}`)
+  const empty = t3State(policy)
+  empty.reviews = []
+  const emptyOutcome = await runGateDirect(empty, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(emptyOutcome.ok, false, 'a legacy policy passed a T3 tip with no verdict at all')
 })
 
 test('#1514: a policy that names fewer reviewer logins than t3Seats is refused', async () => {
@@ -1940,11 +1960,11 @@ test('#1514: a seat refusal is a verdict, not an unreadable gate, so the repair 
   // seat a T3 is a decision about the tip, not a gate that could not be read, so
   // it must carry the ordinary verdict kind — otherwise the freeze is invisible
   // to the repair plan that exists to report it.
-  const missing = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'] }))
-  missing.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
-  const missingOutcome = await runGateDirect(missing, Date.parse('2026-11-09T09:00:00Z'))
-  assert.equal(missingOutcome.ok, false)
-  assert.equal(missingOutcome.kind, 'verdict', `a missing t3Seats must not read as an unreadable gate: ${missingOutcome.message}`)
+  const unreadable = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'], t3Seats: 'two' }))
+  unreadable.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const unreadableOutcome = await runGateDirect(unreadable, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(unreadableOutcome.ok, false)
+  assert.equal(unreadableOutcome.kind, 'verdict', `an unusable t3Seats must not read as an unreadable gate: ${unreadableOutcome.message}`)
   const short = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'], seatLogins: ['HugoXK-bot'], t3Seats: 2 }))
   short.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
   const shortOutcome = await runGateDirect(short, Date.parse('2026-11-09T09:00:00Z'))

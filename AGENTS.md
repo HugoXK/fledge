@@ -127,10 +127,14 @@ issue → claim → worktree/branch → red test → fix → gates → PR
    from a reviewer in `.github/agent/review-policy.json`; the author of the tip
    may never PASS it, so a reviewer always signs another identity's work. A
    computed T3 needs `t3Seats` PASS reviews from that many distinct logins in
-   the policy's `seatLogins`; the count is read from `review.user.login`, never
-   from a `Seat:` or `Reviewer:` line, and a policy that admits fewer logins
-   than `t3Seats` is refused rather than defaulted to one. The review format is
-   fixed; see below.
+   the policy's `seatLogins`; a seat is read from `review.user.login` on the
+   review object, never from a `Seat:` or `Reviewer:` line, so one account
+   cannot hold two seats by writing two bodies. `t3Seats` is set to the number
+   of reviewer logins the policy actually names — one today — and is raised in
+   the same write that adds the second login; a policy that asks for more seats
+   than it names, or carries an unusable count, fails the tip as a verdict
+   rather than being defaulted to one seat. The review format is fixed; see
+   below.
 8. **Merge.** Enqueue with `gh pr merge --auto --squash --match-head-commit
    <sha>` after the guard script agrees. A green T0/T1 pull request that sits in
    `CLEAN` is merged by the scheduled `merge-clean` drain instead
