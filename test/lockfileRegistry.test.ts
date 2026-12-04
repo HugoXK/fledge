@@ -27,12 +27,12 @@ test('an entry resolved from a host that is not the registry is a finding, and t
   assert.equal(finding.problem, 'off-allowlist-host')
   assert.equal(finding.entry, 'node_modules/pg')
   assert.equal(finding.host, 'registry.example.com')
-  const line = describeFinding(finding)
-  assert.ok(line.includes('node_modules/pg'), 'the entry is named')
-  assert.ok(line.includes('registry.example.com'), 'the offending host is named')
-  const allowlisted = ALLOWED_HOSTS[0]
-  assert.ok(allowlisted, 'the allowlist names a host')
-  assert.ok(line.includes(allowlisted), 'the allowlist is named, so the fix is obvious')
+  // The whole line, so naming the entry, the offending host and the allowlist
+  // is one exact comparison instead of three substring checks.
+  assert.equal(
+    describeFinding(finding),
+    `node_modules/pg: resolved host registry.example.com is not on the allowlist (${ALLOWED_HOSTS.join(', ')})`,
+  )
 })
 
 test('an entry that names a tarball but carries no integrity is a finding', () => {
