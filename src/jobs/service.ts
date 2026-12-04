@@ -371,13 +371,15 @@ export class Jobs {
   ) {
     this.quotaNotifier = new QuotaNotifier(store, mailer, config)
     this.jobSpans = new JobSpans(store)
-    // #1390: the environment constant seeds the stored limit once. A restart with
-    // a different `PLATFORM_MAX_ACTIVE_JOBS` must not overwrite what an operator
-    // saved on the host, so the write happens only while the row is absent.
+    // #1390: the environment constant re-seeds the stored limit on every start,
+    // so the knob in `deploy/` stays the source of truth across restarts; an
+    // operator's edit to the row applies from the next tick until that restart.
+    // The line names what was replaced, so a restart that changes the cap for
+    // every process over this database is visible in the log.
     ensureLeaderLease(store)
-    const cap = seedMaxActiveJobs(store, config.runner.maxActiveJobs)
-    if (cap !== config.runner.maxActiveJobs) {
-      log.info('stored job cap overrides the environment', { stored: cap, environment: config.runner.maxActiveJobs })
+    const seeded = seedMaxActiveJobs(store, config.runner.maxActiveJobs)
+    if (seeded.previous !== undefined && seeded.previous !== seeded.seeded) {
+      log.info('job cap re-seeded from the environment', { previous: seeded.previous, seeded: seeded.seeded })
     }
   }
 

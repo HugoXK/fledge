@@ -39,12 +39,15 @@ export function storedMaxActiveJobs(store: SettingsStore, fallback: number): num
 
 /**
  * Writes the environment value into the row at startup. The row is the shared
- * number, and the environment is the documented knob, so a restart re-seeds it;
- * an operator's live edit to the row applies from the next tick until that
- * restart. Returns the value it wrote, so the caller can log a change once.
+ * number and the environment is the documented knob, so a restart re-seeds it
+ * even when another process left a different value there; an operator's edit to
+ * the row applies from the next tick until that restart. Returns the value it
+ * wrote and the value that stood before it (undefined when the row was absent),
+ * so the caller can name a replacement instead of guessing.
  */
-export function seedMaxActiveJobs(store: SettingsStore, fallback: number): number {
+export function seedMaxActiveJobs(store: SettingsStore, fallback: number): { previous: number | undefined; seeded: number } {
+  const previous = usable(store.getSetting(MAX_ACTIVE_JOBS_SETTING))
   const seeded = seedValue(fallback)
   store.setSetting(MAX_ACTIVE_JOBS_SETTING, String(seeded))
-  return seeded
+  return { previous, seeded }
 }

@@ -165,3 +165,81 @@ test('a single instance schedules without a lease row and can release it', async
     store.close()
   }
 })
+
+// #1390 review: the seeding log is part of the contract — a restart that
+// replaces an operator's stored value must say so, and a first start has nothing
+// to report. The sink is stdout as JSON lines, the same shape `src/lib/log.ts`
+// writes.
+function captureLog(): { lines: Array<Record<string, unknown>>; restore: () => void } {
+  const lines: Array<Record<string, unknown>> = []
+  const stdout = process.stdout.write
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+    for (const line of text.split('\n')) {
+      if (!line.startsWith('{"ts":"')) continue
+      try {
+        lines.push(JSON.parse(line) as Record<string, unknown>)
+      } catch {}
+    }
+    return (stdout as unknown as (this: unknown, value: string | Uint8Array, ...args: unknown[]) => boolean).call(process.stdout, chunk, ...rest)
+  }) as typeof process.stdout.write
+  return { lines, restore: () => { process.stdout.write = stdout } }
+}
+
+test('a restart names the cap it replaced and stays silent when nothing was stored', async () => {
+  const store = new Store(':memory:')
+  const sink = captureLog()
+  const capLines = (): Array<Record<string, unknown>> => sink.lines.filter((line) => String(line.msg ?? '').includes('job cap'))
+  try {
+    // First start: the row is absent, so the environment seeds it and no stored
+    // value was overwritten.
+    const first = new Jobs(store, testConfig({ runner: { ...testConfig().runner, maxActiveJobs: 2 } }), capture, new MemoryMailer())
+    assert.equal(first.maxActiveJobs(), 2)
+    assert.equal(store.getSetting('runner.max_active_jobs'), '2')
+    assert.equal(capLines().length, 0, 'nothing was replaced on a first start')
+
+    // An operator edits the row; a restart with a different environment re-seeds
+    // it and the line names both numbers instead of claiming the row won.
+    store.setSetting('runner.max_active_jobs', '5')
+    new Jobs(store, testConfig({ runner: { ...testConfig().runner, maxActiveJobs: 3 } }), capture, new MemoryMailer())
+    const lines = capLines()
+    assert.equal(lines.length, 1, 'one line per restart that replaced a stored value')
+    const line = lines[0]
+    assert.ok(line !== undefined)
+    assert.equal(line.previous, 5, 'the value the operator had stored')
+    assert.equal(line.seeded, 3, 'the environment value now in the row')
+    assert.equal(store.getSetting('runner.max_active_jobs'), '3')
+  } finally {
+    sink.restore()
+    store.close()
+  }
+})
+
+test('a clean stop releases the row while its deadline is still in the future', async () => {
+  const { path, cleanup } = tempDatabase()
+  const a = new Store(path)
+  const b = new Store(path)
+  try {
+    const config = testConfig()
+    dueRepo(a, 'stop-a', 'repo_stop_a')
+    const leader = new Jobs(a, config, capture, new MemoryMailer())
+    await leader.tick()
+    assert.equal(leaderLease(a)?.holder, leader.leaderId, 'the first process owns the row')
+    // An hour of deadline means the handover below cannot be an expiry: only the
+    // delete on `stop()` can free the row for the next process this soon.
+    assert.equal(renewLeaderLease(a, leader.leaderId, 3_600_000), true)
+    dueRepo(b, 'stop-b', 'repo_stop_b')
+
+    leader.stop()
+    assert.equal(leaderLease(a), undefined, 'a clean stop deletes its own row instead of leaving it to expire')
+
+    const follower = new Jobs(b, config, capture, new MemoryMailer())
+    await follower.tick()
+    assert.equal(leaderLease(a)?.holder, follower.leaderId, 'the next process takes the released row on its next tick')
+    assert.equal(b.listJobsForRepo('repo_stop_b', 5).length, 1, 'the new holder schedules without waiting out the deadline')
+  } finally {
+    a.close()
+    b.close()
+    cleanup()
+  }
+})
