@@ -176,7 +176,9 @@ test('the job page prints position, total and the trigger that created it, and t
     // fixture gives only to it: login, repository, id, priority 30, arrival
     // 10:00. The text check above catches a leaks inside the block; these catch
     // one anywhere else on the page.
-    assert.doesNotMatch(data.aliceJobPage, /bob/)
+    // The login is a word, not a substring: `combobox` is a legitimate ARIA
+    // role on the palette filter, not a leak of the other tenant.
+    assert.doesNotMatch(data.aliceJobPage, /\bbob\b/)
     assert.doesNotMatch(data.aliceJobPage, /acme\/beta/)
     assert.doesNotMatch(data.aliceJobPage, /job_queue_bob/)
     // The other tenant's priority is 30, which the console prints as level P0.
