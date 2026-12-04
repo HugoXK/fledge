@@ -88,6 +88,10 @@ export declare function repairPlan(input: {
   // wait (#1415) does not read it — that path has no red to bound a wait by, so a
   // live `Review gate` run at the SHA decides whenever it was created.
   verdictAt?: string
+  // #1425: `false` means this tier needs no verdict at all (T0/T1), so an
+  // above-cap red has no standing decision to be ordered against. Absent means
+  // required, which keeps the fail-closed answer every earlier caller got.
+  verdictRequired?: boolean
 }): RepairPlan
 
 // #1489: the bounded wait before the second snapshot read. Read from
