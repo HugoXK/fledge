@@ -79,6 +79,9 @@ export function planRelease(input) {
     fragments,
     openReleasePr,
     existingTags,
+    publishedTags,
+    abandonedTags,
+    supersededTags,
     crossCheck,
     lastTagCommittedAt,
     releaseAt,
@@ -89,6 +92,17 @@ export function planRelease(input) {
   // night is refused as `no-fragments` instead of printing `NaN` in the body.
   const fragmentCount = Number.isInteger(fragments) && fragments > 0 ? fragments : 0
   const tags = Array.isArray(existingTags) ? existingTags : []
+  // `publishedTags` is the tags that carry a GitHub Release. A caller that does
+  // not supply it keeps the old behaviour (no tag has to be published), so the
+  // pure planner stays usable in a fixture that has no release feed. The
+  // workflow always supplies it.
+  const published = Array.isArray(publishedTags) ? new Set(publishedTags.map(String)) : null
+  const abandoned = new Set(Array.isArray(abandonedTags) ? abandonedTags.map(String) : [])
+  // An abandoned tag whose changes already shipped in a later published
+  // release is history, not something the next release still carries past.
+  // The ledger records `supersededBy`; without it every future release would
+  // claim v0.5.1 and v0.6.0 forever.
+  const superseded = new Set(Array.isArray(supersededTags) ? supersededTags.map(String) : [])
   const windowed = windowOf(Array.isArray(prs) ? prs : [], lastTagCommittedAt)
 
   // One PR is one merge even if the API page set repeats it.
@@ -112,6 +126,14 @@ export function planRelease(input) {
   const tokens = []
   if (nextVersion === '') tokens.push('invalid-version')
   else if (lastTag !== `v${packageVersion}`) tokens.push('version-tag-mismatch')
+  // A tag whose publish failed still consumes its number, because the planner
+  // reads the tag list. Advancing past it silently is how v0.5.1 and v0.6.0
+  // vanished from the release feed. The tag is either published or recorded as
+  // abandoned in `docs/releases/abandoned.json`; anything else fails closed and
+  // names the tag, so the gap is a decision rather than an accident.
+  else if (typeof lastTag === 'string' && lastTag !== '' && published !== null && !published.has(lastTag) && !abandoned.has(lastTag)) {
+    tokens.push(`unreleased-tag: ${lastTag} has no GitHub Release; publish it or record it abandoned in docs/releases/abandoned.json`)
+  }
   else if (tags.includes(`v${nextVersion}`)) tokens.push('tag-exists')
   else if (openReleasePr === true) tokens.push('open-release-pr')
   else if (total < MIN_PRS) tokens.push('not-enough-prs')
@@ -121,13 +143,27 @@ export function planRelease(input) {
 
   tokens.push(...crossCheckLines(apiNumbers, crossCheck?.logPrNumbers))
 
+  // The release notes say which earlier versions this one carries past: a tag
+  // whose gate failed is never republished, so the next release is where its
+  // changes actually ship. Sorted oldest first so the sentence stays stable.
+  const supersedes = [...abandoned]
+    .filter((tag) => tag !== '' && !superseded.has(tag) && (published === null || !published.has(tag)))
+    .sort(compareVersions)
+
   return {
     total,
     features,
     fragments: fragmentCount,
     nextVersion,
     bump: next.bump,
+    supersedes,
     reason: tokens.join('; '),
     shouldRelease: tokens[0] === 'ok',
   }
+}
+
+function compareVersions(left, right) {
+  const a = left.replace(/^v/, '').split('.').map(Number)
+  const b = right.replace(/^v/, '').split('.').map(Number)
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
 }

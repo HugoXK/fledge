@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "abandoned": [
+    {
+      "tag": "v0.5.1",
+      "tagObject": "331d9bee0b1ba74051d8c6189df5fa18c24d10b1",
+      "commit": "9343a5d9d53be4cc98918fd87f8c81472083d3a1",
+      "mergePullRequest": 1328,
+      "mergedAt": "2026-11-28T04:00:26Z",
+      "reason": "the release gate failed on the tagged tree: the arch size ratchet reported src/db.ts 8818 > 8757, src/jobs/service.ts 5529 > 5518 and src/views/pages.ts 6266 > 6250. The same command passed in the pull-request event because the gate read the base ledger there; the publish run is a workflow_dispatch and read the head tree.",
+      "supersededBy": "v0.5.2",
+      "recordedAt": "2026-12-04"
+    },
+    {
+      "tag": "v0.6.0",
+      "tagObject": "3351d12f50632fb93ee64603f1c9c956b50ba813",
+      "commit": "ad82df84dfab95920ec6da817c96dfe74aa987fc",
+      "mergePullRequest": 1449,
+      "mergedAt": "2026-12-01T02:50:23Z",
+      "reason": "the release gate failed in test/coverageDiff.test.ts (665-668, 673): the fixture inherited GITHUB_EVENT_NAME=workflow_dispatch, so the CLI correctly refused to conclude without a pull request and the fixture expected pull-request output. Fixed by 279f682d (#1468).",
+      "supersededBy": "v0.6.1",
+      "recordedAt": "2026-12-04"
+    }
+  ]
+}

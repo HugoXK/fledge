@@ -1,6 +1,6 @@
 # 0008 — Weekly minor, daily patch
 
-Status: **accepted** (2026-11-10), slot amended by [0024](0024-release-slot-1000.md)
+Status: **accepted** (2026-11-10), slot amended by [0024](0024-release-slot-1000.md), cadence amended by [0030](0030-weekly-release-cadence.md)
 Date: 2026-11-10
 
 ## Context

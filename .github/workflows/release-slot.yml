@@ -1,20 +1,21 @@
 name: Release slot check
 
-# #1035: the 02:00Z slot is a promise the external trigger keeps, and this job is
-# the check that proves it. `scripts/trigger-release.mjs` dispatches
-# `daily-release.yml` at 02:00Z from a clock we control; GitHub's `schedule` stays
-# the fallback. Five minutes after the 02:05Z deadline, this job reads the run
-# list and fails when no `workflow_dispatch` run landed inside the slot, so a
-# scheduled run that filled it hours late is named `slot-late` rather than counted
-# as the promise kept. An unreadable run list exits 2: "we could not look" is not
-# evidence that nobody came, and the failure names which one happened.
+# #1035: the Friday 12:00Z slot is a promise the external trigger keeps, and
+# this job is the check that proves it. `scripts/trigger-release.mjs` dispatches
+# `daily-release.yml` at Friday 12:00Z from a clock we control; GitHub's
+# `schedule` stays the fallback. Five minutes after the 12:05Z deadline, this
+# job reads the run list and fails when no `workflow_dispatch` run landed inside
+# the slot, so a scheduled run that filled it hours late is named `slot-late`
+# rather than counted as the promise kept. An unreadable run list exits 2: "we
+# could not look" is not evidence that nobody came, and the failure names which
+# one happened.
 #
-# The promise wording lives at `daily-release.yml:43-46`, `docs/deploy.md:351-352`
-# and ADR 0024 and does not change with this check.
+# The promise wording lives at `daily-release.yml`, `docs/deploy.md` and ADR
+# 0030 and does not change with this check.
 
 on:
   schedule:
-    - cron: '10 2 * * *'
+    - cron: '10 12 * * 5'
   workflow_dispatch:
 
 permissions:
@@ -26,7 +27,7 @@ concurrency:
 
 jobs:
   check-slot:
-    name: no dispatch by 02:05Z fails
+    name: no dispatch by 12:05Z Friday fails
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -41,7 +42,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - name: Check that the 02:00Z slot was dispatched by 02:05Z
+      - name: Check that the Friday 12:00Z slot was dispatched by 12:05Z
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}

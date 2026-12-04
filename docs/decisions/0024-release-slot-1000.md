@@ -1,6 +1,6 @@
 # 0024 — Release slot moves to 10:00 Asia/Shanghai
 
-Status: **accepted** (2026-11-16)
+Status: **superseded by [0030](0030-weekly-release-cadence.md)** (2026-12-04)
 Date: 2026-11-16
 
 ## Context

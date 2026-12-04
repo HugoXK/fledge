@@ -4,6 +4,10 @@ Status: record — the mechanism half of `#1442`; recommends no code change.
 Date: 2026-12-03
 Card: `#1442` (P1, `area:ci`). Written-by: Fledge Platform Dev-1.
 
+> Historical: this record describes the `02:00Z` daily slot that was current on
+> 2026-12-03. ADR 0030 moved the slot to Friday `12:00Z` on 2026-12-04; the
+> analysis of the mechanism still holds.
+
 ## 1. The question
 
 On 2026-11-27 the `daily-release` workflow ran three times, succeeded three

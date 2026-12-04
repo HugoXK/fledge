@@ -4,7 +4,7 @@
 //   GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/release-slot-watchdog.mjs
 //   GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/release-slot-watchdog.mjs --dry-run
 //
-// Runs from the existing hourly CI watchdog workflow, after the 02:00Z slot's
+// Runs from the existing hourly CI watchdog workflow, after the Friday 12:00Z slot's
 // grace window. The clock reading is the API's own `Date` response header: the
 // host clock is never consulted and no wall-clock subtraction is made from it.
 // The only write is the one card; the detector dispatches no workflow, creates
@@ -74,7 +74,10 @@ function runsInWindow(runs, apiDate) {
   const window = slotFor(apiDate, GRACE_MINUTES)
   if (window === null) return []
   const from = Date.parse(window.slot)
-  const to = from + 24 * 60 * 60 * 1000
+  // The slot is weekly (ADR 0030): a catch-up run may land days after Friday
+  // noon, and its plan artifact is what tells a declined week from a missed one.
+  // A one-day window dropped every such run and read a declined week as a miss.
+  const to = from + 7 * 24 * 60 * 60 * 1000
   return runs.filter((run) => {
     const created = Date.parse(String(run?.created_at ?? ''))
     return !Number.isNaN(created) && created >= from && created < to

@@ -50,6 +50,9 @@ export interface ReleaseTagInput {
   openReleasePrs?: ReleaseTagOpenPr[] | null
   /** `gh run list --workflow release.yml` rows: a live publish run at the tag. */
   publishRuns?: ReleaseTagRun[] | null
+  /** Tags recorded as abandoned in `docs/releases/abandoned.json`: never
+   * republished, and the next release carries their changes. */
+  abandonedTags?: string[] | null
 }
 
 export interface ReleaseTagPlan {

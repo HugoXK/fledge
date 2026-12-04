@@ -177,6 +177,11 @@ function renderBody({ repo, version, plan, mainSha, branch }) {
   const features = Number(plan?.features ?? 0)
   const fragments = Number(plan?.fragments ?? 0)
   const lastTag = String(plan?.lastTag ?? '')
+  // #1502: the version number of an abandoned tag stays consumed, so the next
+  // release is where its changes actually ship. The pull request says which
+  // versions it carries past, so a reader of the release feed can see that a
+  // skipped number was a decision rather than a gap.
+  const supersedes = Array.isArray(plan?.supersedes) ? plan.supersedes.map(String).filter((tag) => tag !== '') : []
   return [
     'Written-by: HugoXK',
     'No-issue: mechanical daily minor release',
@@ -186,6 +191,7 @@ function renderBody({ repo, version, plan, mainSha, branch }) {
     `- merged pull requests${lastTag === '' ? '' : ` since \`${lastTag}\``}: **${total}** (need 10)`,
     `- features: **${features}** (need 5)`,
     `- changelog fragments: **${fragments}** (need 1)`,
+    ...(supersedes.length === 0 ? [] : [`- carries past the abandoned tags: ${supersedes.map((tag) => `\`${tag}\``).join(', ')}`]),
     `- compare: https://github.com/${repo}/compare/${mainSha}...${branch}`,
     '',
     'Ran:',

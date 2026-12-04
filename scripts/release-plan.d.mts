@@ -17,6 +17,17 @@ export interface ReleasePlanInput {
   fragments: number
   openReleasePr: boolean
   existingTags: string[]
+  /** Tags that carry a GitHub Release. When supplied, the highest tag must be in
+   * this list (or in `abandonedTags`); otherwise the plan fails closed with
+   * `unreleased-tag` instead of skipping the number silently. */
+  publishedTags?: string[]
+  /** Tags recorded in `docs/releases/abandoned.json`. An abandoned tag is never
+   * republished and is named as superseded by the next release. */
+  abandonedTags?: string[]
+  /** Abandoned tags whose changes already shipped in a published release
+   * (`supersededBy` in the ledger). They stay in the ledger as evidence but are
+   * not carried past again. */
+  supersededTags?: string[]
   crossCheck?: { logPrNumbers: number[] }
   /** Commit time of lastTag. When given, older merges are excluded; optional
    * because the issue's input shape leaves the windowing to the caller. */
@@ -32,6 +43,8 @@ export interface ReleasePlanResult {
   fragments: number
   nextVersion: string
   bump: 'minor' | 'patch' | ''
+  /** Abandoned tags this release carries past, oldest first. */
+  supersedes: string[]
   reason: string
   shouldRelease: boolean
 }

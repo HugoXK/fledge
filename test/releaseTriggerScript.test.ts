@@ -46,17 +46,17 @@ test('a non-2xx dispatch is an error, not a quiet success', async () => {
 })
 
 // #881: the host cron runs on a clock that is ~28 minutes ahead (#758), so at its
-// `0 2 * * *` the API still reads 01:32Z. Dispatching then creates a release
-// commit that belongs to the previous day's slot. The trigger now refuses to
-// dispatch before the 02:00Z boundary of its own UTC day; GitHub's `schedule`
-// stays the fallback for the slot.
-test('#881: the external trigger refuses to dispatch before the 02:00Z boundary', async () => {
+// `0 12 * * 5` the API still reads 11:32Z. Dispatching then creates a release
+// commit that belongs to the previous week's slot. The trigger now refuses to
+// dispatch before the Friday 12:00Z boundary; GitHub's `schedule` stays the
+// fallback for the slot.
+test('#881: the external trigger refuses to dispatch before the Friday 12:00Z boundary', async () => {
   const fake = fakeFetch(204)
   const result = await dispatchWithProof({
     repo: 'HugoXK/fledge',
     token: 'secret-token',
     fetchImpl: fake.fetchImpl,
-    clock: () => '2026-11-16T01:32:00Z',
+    clock: () => '2026-11-13T11:32:00Z',
   })
   if (result.ok !== false) assert.fail('an early dispatch must be refused, not dispatched')
   assert.match(result.reason, /before-boundary/)
@@ -70,7 +70,7 @@ test('#881: the same trigger dispatches once the boundary has passed', async () 
     repo: 'HugoXK/fledge',
     token: 'secret-token',
     fetchImpl: fake.fetchImpl,
-    clock: () => '2026-11-16T02:00:00Z',
+    clock: () => '2026-11-13T12:00:00Z',
   })
   assert.equal(result.ok, true)
   assert.equal(fake.calls.filter((call) => call.init.method === 'POST').length, 1)

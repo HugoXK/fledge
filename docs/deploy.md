@@ -379,13 +379,21 @@ NODE_ENV=production node dist/worker.js     # from the same tree and env as the 
   means the file was readable, exit `2` means it was not (`worker-state: <reason>`
   on stderr) — an unreadable lease table is never reported as "no leases".
 
-### Daily release pull request
+### Weekly release pull request
 
-The version follows the weekly cadence: the first release of an ISO week (the
-Monday 10:00 Asia/Shanghai run) bumps the minor (`0.3.4 -> 0.4.0`); every later
-release in the same week bumps the patch (`0.4.0 -> 0.4.1`). The planner reads
-the last tag's commit time and the workflow's run time; if either is unreadable
-it falls back to the minor, which is the first-release behaviour.
+The owner moved the cadence to one release a week, Friday 20:00 Asia/Shanghai
+(12:00 UTC); ADR 0030 records the decision. The version rule is unchanged: the
+first release of an ISO week bumps the minor (`0.3.4 -> 0.4.0`); a later release
+in the same week bumps the patch (`0.4.0 -> 0.4.1`). With one slot a week the
+normal case is the minor. The planner reads the last tag's commit time and the
+slot's boundary; if either is unreadable it falls back to the minor, which is the
+first-release behaviour.
+
+The planner also refuses to advance past a tag that has no GitHub Release. A
+failed publish keeps its tag and therefore its number, so skipping it silently is
+how `v0.5.1` and `v0.6.0` disappeared from the release feed. The tag is either
+published, or recorded in `docs/releases/abandoned.json`; the next release names
+it as superseded. See [releases/README.md](releases/README.md).
 
 #### The `ci-ok` read waits for the verdict (#864)
 
@@ -454,41 +462,41 @@ commit after the release PR merges. A separate operator action owns any restart.
 
 GitHub's `schedule` event is best-effort: on 2026-11-14 the then-`14:30Z` slot
 produced a run at `19:24Z`. `scripts/trigger-release.mjs` is the external
-trigger. A host cron or a Cloudflare Worker calls it at `02:00Z` (10:00
-Asia/Shanghai) with `GITHUB_REPOSITORY` and an Actions-write `GITHUB_TOKEN` in a
-`0600` env file; the script calls the `daily-release.yml` workflow_dispatch with
-`dry_run=false` and never prints the token. GitHub's `schedule` and the `03:00Z`
-catch-up stay as the fallback, and `release-trigger` makes a late run a no-op
-once the slot is filled. Install it only on a host whose clock is trustworthy
-(see #758) or on an NTP-backed scheduler; the example is
+trigger. A host cron or a Cloudflare Worker calls it at Friday `12:00Z` (Friday
+20:00 Asia/Shanghai) with `GITHUB_REPOSITORY` and an Actions-write `GITHUB_TOKEN`
+in a `0600` env file; the script calls the `daily-release.yml` workflow_dispatch
+with `dry_run=false` and never prints the token. GitHub's `schedule` and the
+`13:00Z` Friday catch-up stay as the fallback, and `release-trigger` makes a late
+run a no-op once the slot is filled. Install it only on a host whose clock is
+trustworthy (see #758) or on an NTP-backed scheduler; the example is
 `deploy/release-trigger.cron.example`. Raise one alert if no plan exists by
-`02:30Z`.
+`12:30Z` on Friday.
 
 The trigger refuses to dispatch before the boundary (#881). On a host whose
-clock runs ahead (#758) a `0 2 * * *` cron reaches the API before `02:00Z`, and a
-dispatch then creates a release commit that belongs to the previous day's slot.
-`scripts/trigger-release.mjs` compares its own clock with that day's `02:00Z`
-boundary and exits without making a request (`before-boundary`), so the slot
-falls to GitHub's `schedule` rather than shipping twice; move the cron forward by
-the host's offset so it lands inside `[02:00Z, 02:05Z]`, and fix the clock
-separately. The workflow applies the same rule to a `workflow_dispatch` that
-arrives early, and the slot's own tag rule counts a release committed earlier on
-the slot's UTC day as that slot shipped, so a commit made 28 minutes early no
-longer leaves the slot "unshipped" at the boundary. A tag committed on an earlier
-UTC day still leaves the slot open, and the planner's week comes from the slot
-boundary rather than the runner's instant.
+clock runs ahead (#758) a `0 12 * * 5` cron reaches the API before `12:00Z`, and
+a dispatch then creates a release commit that belongs to the previous week's
+slot. `scripts/trigger-release.mjs` compares its own clock with this week's
+`12:00Z` boundary and exits without making a request (`before-boundary`), so the
+slot falls to GitHub's `schedule` rather than shipping twice; move the cron
+forward by the host's offset so it lands inside `[12:00Z, 12:05Z]`, and fix the
+clock separately. The workflow applies the same rule to a `workflow_dispatch`
+that arrives early on Friday, and the slot's own tag rule counts a release
+committed inside the hour before the boundary as that slot shipped, so a commit
+made 28 minutes early no longer leaves the slot "unshipped" at the boundary. A
+tag committed before that hour still leaves the slot open, and the planner's week
+comes from the slot boundary rather than the runner's instant.
 
 #### The slot watchdog (#941)
 
-The hourly `ci-watchdog` workflow also judges the `02:00Z` slot. Once the
+The hourly `ci-watchdog` workflow also judges the Friday `12:00Z` slot. Once the
 slot's 60-minute grace window has passed, `scripts/release-slot-watchdog.mjs`
-reads that UTC day's releases, the `daily-release` runs, their `release-plan`
+reads that week's releases, the `daily-release` runs, their `release-plan`
 artifacts and the recent issues from the API and opens exactly one card when the
-day should have shipped a release and did not. The card
-names the day, the expected slot, the grace window, the observed run ids (with
+week should have shipped a release and did not. The card
+names the week, the expected slot, the grace window, the observed run ids (with
 the `event` that fired each one) and the API `Date` it used; the clock is the
-API's `Date` header, never the host's. A rerun of the same day opens nothing,
-because the card carries a marker built from the slot. A night the planner
+API's `Date` header, never the host's. A rerun of the same week opens nothing,
+because the card carries a marker built from the slot. A week the planner
 declined — a green run whose own `release-plan` says `shouldRelease: false` —
 opens no card, while a failed run, no run at all, and a plan that cannot be read
 still do, and the card names which alarm it is. A run that has not finished yet
@@ -496,7 +504,7 @@ is not a miss (#1439): while any run for the slot is still `queued` or
 `in_progress` the tick reports `defer` with that run's id and state and opens no
 card, because a run is only judged once it concludes — the decline check waits
 for the same reason, so one green run beside a live one is not read as a
-declined night. The detector writes nothing else:
+declined week. The detector writes nothing else:
 it dispatches no workflow and creates no tag, release or deploy.
 
 A run that publishes nothing also says why, in its own record (#1432): the
@@ -520,21 +528,21 @@ before this change — keeps the older `plan-unavailable` wording.
 The dispatch is proven, not assumed (#1035). `scripts/trigger-release.mjs` reads
 back the run it created and prints it, so a release can name whether the slot
 came from the trigger or from GitHub's late `schedule`. The
-`.github/workflows/release-slot.yml` job runs at `02:10Z` and fails when no
-`workflow_dispatch` run landed inside `[02:00Z, 02:05Z]`: a run that filled the
-slot hours late is reported as `slot-late`, no run at all as `slot-missed`, and
-a run list the job cannot read as `unreadable` (exit 2) rather than as a missed
-promise — "we could not look" is not evidence that nobody came. The check only
-reads the runs API; it dispatches nothing and changes no release record. Run it
-by hand with `node scripts/trigger-release.mjs --check-slot` and the same
+`.github/workflows/release-slot.yml` job runs at Friday `12:10Z` and fails when
+no `workflow_dispatch` run landed inside `[12:00Z, 12:05Z]`: a run that filled
+the slot hours late is reported as `slot-late`, no run at all as `slot-missed`,
+and a run list the job cannot read as `unreadable` (exit 2) rather than as a
+missed promise — "we could not look" is not evidence that nobody came. The check
+only reads the runs API; it dispatches nothing and changes no release record. Run
+it by hand with `node scripts/trigger-release.mjs --check-slot` and the same
 `GITHUB_REPOSITORY` / `GITHUB_TOKEN` variables.
 
 A failing verdict also prints the recovery that can act on it (#1374). The check
-reads one `[02:00Z, 02:05Z]` window, so re-running it re-reads the same closed
+reads one `[12:00Z, 12:05Z]` window, so re-running it re-reads the same closed
 window and cannot pass; the printed `release-slot-recovery:` line says so and
-names the path that does close the red — a catch-up dispatch for a missed day
-(the workflow's `03:00Z` cron is that catch-up, or dispatch it by hand), and the
-next `02:10Z` schedule, which judges the next slot, for either state. The
+names the path that does close the red — a catch-up dispatch for a missed week
+(the workflow's `13:00Z` Friday cron is that catch-up, or dispatch it by hand), and the
+next `12:10Z` Friday schedule, which judges the next slot, for either state. The
 verdict itself stays strict: `slot-late` is still a failure (the 2026-11-30
 ruling).
 

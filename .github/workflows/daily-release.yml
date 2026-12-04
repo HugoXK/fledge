@@ -1,10 +1,9 @@
-name: Daily minor release
+name: Weekly minor release
 
-# Owner decision 2026-11-06, cadence corrected by ADR 0008 (accepted 2026-11-10)
-# and the slot moved by ADR 0024 (2026-11-16): a daily release at 10:00
-# Asia/Shanghai (02:00 UTC) when the rule in issue #80 is satisfied. The version
-# bumps the minor on the first release of a UTC week and the patch on later
-# releases in the same week
+# Owner decision 2026-12-04, superseding the daily cadence of ADR 0008/0024:
+# one release a week, on Friday at 20:00 Asia/Shanghai (12:00 UTC). ADR 0030
+# records the change. The version bumps the minor on the first release of a UTC
+# week and the patch on later releases in the same week
 # (`docs/decisions/0008-release-cadence.md`), and the annotated tag for that
 # release is pushed once its mechanical pull request is merged.
 #
@@ -12,8 +11,8 @@ name: Daily minor release
 # records that label as non-authoritative, and the version decides the bump.
 #
 # Two jobs, two scheduled slots plus a filtered push, two credentials:
-#   release  plans the day on `schedule` (02:00Z, with a 03:00Z catch-up) and
-#            on `workflow_dispatch`, pushes `release/v<version>` with the
+#   release  plans the week on `schedule` (Friday 12:00Z, with a 13:00Z catch-up)
+#            and on `workflow_dispatch`, pushes `release/v<version>` with the
 #            automatic token and opens exactly one release pull request with the
 #            team token (`RELEASE_OPEN_TOKEN`). Without that secret the night is
 #            red, pushes nothing and names the missing secret; it never reports
@@ -26,7 +25,7 @@ name: Daily minor release
 #            (`fetch-depth: 0`, several API calls) just to report
 #            `slot-shipped` (#548). Whether an eligible run plans is still
 #            decided by `scripts/lib/release-trigger.mjs`, not by the event name:
-#            the `02:00Z` slot is filled at most once by any trigger, and a tag
+#            the Friday slot is filled at most once by any trigger, and a tag
 #            newer than the boundary is `slot-shipped`.
 #   tag      recognises the merge of that branch on `main` and writes the tag
 #            through the Git data API, then dispatches the publish run at it. It
@@ -41,12 +40,12 @@ name: Daily minor release
 
 on:
   schedule:
-    # 10:00 Asia/Shanghai is the release slot. The second delivery is a catch-up
-    # for a late or dropped run: `decideTrigger` still compares the newest tag
-    # with the 02:00Z boundary, so a 03:00Z run after a release is `slot-shipped`
-    # and a slot never releases twice.
-    - cron: '0 2 * * *'
-    - cron: '0 3 * * *'
+    # Friday 20:00 Asia/Shanghai is the release slot (ADR 0030). The second
+    # delivery is a catch-up for a late or dropped run: `decideTrigger` still
+    # compares the newest tag with the 12:00Z boundary, so a 13:00Z run after a
+    # release is `slot-shipped` and a slot never releases twice.
+    - cron: '0 12 * * 5'
+    - cron: '0 13 * * 5'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -56,7 +55,7 @@ on:
   push:
     branches: [main]
     # Steady-state cost: a plan job per merge made this workflow run once for
-    # every pull request, even when the 02:00Z slot had already shipped (#548).
+    # every pull request, even when the Friday 12:00Z slot had already shipped (#548).
     # Only a release-shaped change needs the workflow. The tag job must see the
     # mechanical release merge, and a release pull request always changes
     # `package.json` and `CHANGELOG.md`. `changelog.d/**` is deliberately absent:
@@ -67,6 +66,10 @@ on:
       - package-lock.json
       - CHANGELOG.md
       - docker-compose.yml
+      # A ledger entry is a decision about a tag that already exists. Adding one
+      # must re-run the tag job, or the abandoned tag stays unpublished and the
+      # step that reads it never runs again until the next release.
+      - docs/releases/abandoned.json
 
 concurrency:
   group: daily-release
@@ -78,7 +81,7 @@ jobs:
     # A push to `main` is eligible only when the paths filter above matched a
     # release-shaped change. Ordinary merges are kept quiet by that filter; among
     # the runs that do arrive, the trigger predicate below decides whether the
-    # `02:00Z` slot still needs filling, and the push, the pull request and the
+    # `12:00Z Friday` slot still needs filling, and the push, the pull request and the
     # comment each depend on its answer.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -167,6 +170,17 @@ jobs:
           # and the next step died on the missing file.
           FRAGMENTS="$(node scripts/fragment-count.mjs)"
           TAGS="$(jq -c . "$RUNNER_TEMP/tags.json")"
+          # The release feed is the authority for "published". A tag whose
+          # publish failed still exists; only a GitHub Release means the chain
+          # completed. The planner refuses to advance past an unpublished tag
+          # unless `docs/releases/abandoned.json` records the decision.
+          gh api --paginate "repos/${REPO}/releases?per_page=100" \
+            | jq -s 'flatten | map(select(.draft == false) | .tag_name)' > "$RUNNER_TEMP/published-tags.json"
+          jq -r '.abandoned[]?.tag' docs/releases/abandoned.json > "$RUNNER_TEMP/abandoned-tags.txt" 2>/dev/null || : > "$RUNNER_TEMP/abandoned-tags.txt"
+          # Tags whose changes already shipped in a published release stay in the
+          # ledger as evidence, but the next release must not claim to carry them
+          # past again.
+          jq -r '.abandoned[]? | select(.supersededBy != null and .supersededBy != "") | .tag' docs/releases/abandoned.json > "$RUNNER_TEMP/superseded-tags.txt" 2>/dev/null || : > "$RUNNER_TEMP/superseded-tags.txt"
           node scripts/release-state.mjs \
             --prs "$RUNNER_TEMP/prs.json" --open "$RUNNER_TEMP/open.json" --checks "$RUNNER_TEMP/checks.json" \
             --branches "$RUNNER_TEMP/branches.json" --open-checks "$RUNNER_TEMP/open-checks.json" \
@@ -194,11 +208,14 @@ jobs:
             import { latestBoundary } from "./scripts/lib/release-trigger.mjs"
             const TMP = process.env.RUNNER_TEMP ?? "/tmp"
             const state = JSON.parse(readFileSync(TMP + "/state.json", "utf8"))
-            // #881: the week that decides minor-vs-patch, and the day the tag is
-            // judged against, are both the scheduled 02:00Z slot — not the
+            // #881: the week that decides minor-vs-patch, and the Friday the tag
+            // is judged against, are both the scheduled 12:00Z slot — not the
             // runner instant, which a host 28 minutes ahead (#758) can read as
-            // the slot for the day before and release it twice.
-            const input = { ...plannerInput(state), releaseAt: latestBoundary(new Date().toISOString()) ?? "" }
+            // the slot for the previous week and release it twice.
+            const publishedTags = JSON.parse(readFileSync(TMP + "/published-tags.json", "utf8"))
+            const abandonedTags = readFileSync(TMP + "/abandoned-tags.txt", "utf8").split("\n").map((tag) => tag.trim()).filter((tag) => tag !== "")
+            const supersededTags = readFileSync(TMP + "/superseded-tags.txt", "utf8").split("\n").map((tag) => tag.trim()).filter((tag) => tag !== "")
+            const input = { ...plannerInput(state), publishedTags, abandonedTags, supersededTags, releaseAt: latestBoundary(new Date().toISOString()) ?? "" }
             const result = planRelease(input)
             const plan = {
               shouldRelease: result.shouldRelease,
@@ -207,16 +224,24 @@ jobs:
               total: result.total,
               features: result.features,
               fragments: result.fragments,
+              supersedes: result.supersedes,
               reason: result.reason,
             }
             writeFileSync(TMP + "/plan.json", `${JSON.stringify(plan)}\n`)
             appendFileSync(process.env.GITHUB_OUTPUT, `shouldRelease=${result.shouldRelease}\nnextVersion=${result.nextVersion}\nbump=${result.bump}\ntotal=${result.total}\nfeatures=${result.features}\nfragments=${result.fragments}\nreason=${result.reason}\n`)
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Daily minor release\n\n- merged PRs since ${input.lastTag || "(no tag)"}: **${result.total}** (need 10)\n- features: **${result.features}** (need 5)\n- fragments: **${result.fragments}** (need 1)\n- next version: **${result.nextVersion}** (${result.bump})\n- decision: **${result.shouldRelease ? "release" : "no release"}** — ${result.reason}\n\n`)
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Weekly minor release\n\n- merged PRs since ${input.lastTag || "(no tag)"}: **${result.total}** (need 10)\n- features: **${result.features}** (need 5)\n- fragments: **${result.fragments}** (need 1)\n- next version: **${result.nextVersion}** (${result.bump})\n- supersedes: **${result.supersedes.length === 0 ? "nothing" : result.supersedes.join(", ")}**\n- decision: **${result.shouldRelease ? "release" : "no release"}** — ${result.reason}\n\n`)
             const rejected = state.openPrRejected
             if (rejected !== null && rejected !== undefined) {
               appendFileSync(process.env.GITHUB_STEP_SUMMARY, `> Notice: ignored pull request #${String(rejected.number)} "${String(rejected.title)}" from ${String(rejected.repo || "an unknown repository")} — a release-shaped title outside this repository is not the release PR and does not block the night.\n\n`)
             }
             console.log(`total=${result.total} features=${result.features} fragments=${result.fragments} next=${result.nextVersion} shouldRelease=${result.shouldRelease} reason=${result.reason}`)
+            // A tag with no Release is a broken chain, not a quiet decline: the
+            // weekly slot must be red until it is published or the ledger records
+            // the decision, or the release feed silently stops at that number.
+            if (String(result.reason).startsWith('unreleased-tag')) {
+              console.error(`::error::${result.reason}`)
+              process.exit(1)
+            }
           '
 
       - name: Decide
@@ -339,7 +364,7 @@ jobs:
         # step is the one place that says whether the night still needs filling,
         # and it names the blocker when it does not: the rule's guards, an open
         # release pull request, an existing `release/v<next>` branch, a tag newer
-        # than the `02:00Z` boundary, or a catch-up fill of the previous slot.
+        # than the Friday `12:00Z` boundary, or a catch-up fill of the previous slot.
         # The condition is the collect step's own outcome, not `always()`: this
         # step reads `$RUNNER_TEMP/state.json`, and #548 showed what a dereference
         # of a state file the collect step never wrote looks like (ENOENT instead
@@ -417,17 +442,29 @@ jobs:
           echo "opener=ready version=${DECIDE_VERSION}" >> "$GITHUB_STEP_SUMMARY"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
-      - name: Check the UI mock snapshot
-        # #973: pull requests now run the same check as the required `mock-check`
-        # job, so staleness is caught at the tip that introduces it. This guard
-        # stays because the drive must still refuse to plan from a stale tree;
-        # the release routine regenerates it in a docs pull request.
+      - name: Run the release gate on the plan base
+        # The tag is immutable: a red tree that reaches a tag cannot be fixed,
+        # only abandoned. v0.5.1 and v0.6.0 both passed pull-request CI and then
+        # failed `npm run check` in the release event, because the two gates read
+        # different event context. Running the exact command the publish job runs
+        # here — on the base the release branch is cut from — means a red tree
+        # never gets a branch or a tag. The mock check stays: the drive must still
+        # refuse to plan from a stale tree (#973).
         if: ${{ inputs.dry_run != true && steps.opener.outputs.ready == 'true' }}
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
           if ! npm run mock:check; then
             echo "::error::mock/ is stale: run npm run mock:snapshot, commit mock/ in a docs pull request, and re-run the release"
+            exit 1
+          fi
+          # The release event is not a pull request, and neither is this plan.
+          # The gate runs with the same environment the publish job will have, so
+          # a fixture that only passes on `pull_request` fails here instead of on
+          # an immutable tag.
+          if ! npm run check; then
+            echo "::error::npm run check failed on the plan base ${GITHUB_SHA}: the tree is not releasable. Fix it on main; no tag was written."
             exit 1
           fi
 
@@ -688,6 +725,21 @@ jobs:
           ')"
           echo "sha=${TARGET}" >> "$GITHUB_OUTPUT"
           echo "read version ${VERSION} at ${TARGET} from the ${GITHUB_EVENT_NAME} event" >> "$GITHUB_STEP_SUMMARY"
+          # The same ledger the planner reads. The tip and the target are both
+          # consulted: a scheduled run judges an older release commit, but the
+          # decision to abandon a tag is necessarily written *after* that commit
+          # (the publish failed later), so the target alone would never see it.
+          # Either copy records the decision; the tag is skipped if both say no.
+          : > "$RUNNER_TEMP/abandoned-tags.txt"
+          for ledger_ref in "${GITHUB_SHA}" "${TARGET}"; do
+            ledger_url="repos/${REPO}/contents/docs/releases/abandoned.json"
+            if [ -n "$ledger_ref" ]; then ledger_url="${ledger_url}?ref=${ledger_ref}"; fi
+            if gh api "$ledger_url" --jq '.content' 2>/dev/null | base64 -d > "$RUNNER_TEMP/abandoned.json" && [ -s "$RUNNER_TEMP/abandoned.json" ]; then
+              jq -r '.abandoned[]?.tag' "$RUNNER_TEMP/abandoned.json" 2>/dev/null >> "$RUNNER_TEMP/abandoned-tags.txt" || true
+            fi
+          done
+          sed '/^$/d' "$RUNNER_TEMP/abandoned-tags.txt" | sort -u > "$RUNNER_TEMP/abandoned-tags.uniq"
+          mv "$RUNNER_TEMP/abandoned-tags.uniq" "$RUNNER_TEMP/abandoned-tags.txt"
           # The pull requests that produced this commit, and the tag list as the
           # API sees it — not the runner's copy, which is one commit deep.
           gh api "repos/${REPO}/commits/${TARGET}/pulls" > "$RUNNER_TEMP/pulls.json"
@@ -785,6 +837,7 @@ jobs:
               sha: process.env.SHA,
               openReleasePrs: JSON.parse(readFileSync(TMP + "/open-prs.json", "utf8")),
               publishRuns: JSON.parse(readFileSync(TMP + "/release-runs.json", "utf8")),
+              abandonedTags: readFileSync(TMP + "/abandoned-tags.txt", "utf8").split("\n").map((tag) => tag.trim()).filter((tag) => tag !== ""),
             })
             appendFileSync(process.env.GITHUB_OUTPUT, `action=${result.action}\ntag=${result.tag ?? ""}\nsha=${result.sha ?? ""}\nreason=${result.reason}\n`)
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- tag decision: **${result.action}** — ${result.reason}\n`)
