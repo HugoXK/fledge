@@ -10,8 +10,8 @@
 // The verifier reads the tree, never a secret: it recomputes every digest from
 // `dist/` and names each field that disagrees as `mismatch <field>`, so a
 // tampered artifact cannot ride along on an otherwise valid receipt.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { DistManifestError, buildManifest, listDistFiles, sha256File } from './dist-manifest.mjs'
@@ -37,18 +37,66 @@ function commitOf(root, tag) {
   return out
 }
 
+// #1544: the count used to default to `1`, so `{"meta":1}`, `{"rows":"abc"}`, a
+// scalar and `null` were all signed as "1 row". The receipt promises a count
+// "rather than a guess", so a shape it cannot count is refused by name.
 function evidenceHash(path) {
   if (!existsSync(path)) throw new ReceiptError(`no evidence file at ${path}`)
   const text = readFileSync(path, 'utf8')
-  let rows = 1
+  let parsed
   try {
-    const parsed = JSON.parse(text)
-    if (Array.isArray(parsed)) rows = parsed.length
-    else if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.rows)) rows = parsed.rows.length
+    parsed = JSON.parse(text)
   } catch {
     throw new ReceiptError(`evidence file ${path} is not JSON, so its rows cannot be counted`)
   }
-  return { rows, sha256: sha256Text(text) }
+  if (Array.isArray(parsed)) return { rows: parsed.length, sha256: sha256Text(text) }
+  if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.rows)) return { rows: parsed.rows.length, sha256: sha256Text(text) }
+  throw new ReceiptError(`cannot count rows of ${path}: expected an array or {"rows": [...]}`)
+}
+
+// #1544: a receipt binds the rules the promotion was decided with, so a rules
+// file the tree does not hold is evidence no third party can check. Two escapes
+// count as outside: a literal `..` segment, and a symlink whose target resolves
+// outside `--root`. Both are refusals, not warnings.
+function hasParentSegment(path) {
+  return String(path).split(/[\\/]+/).includes('..')
+}
+
+function resolvesInside(root, file) {
+  let realRoot = root
+  let realFile = file
+  try {
+    realRoot = realpathSync(root)
+    realFile = realpathSync(file)
+  } catch {
+    return false
+  }
+  const rel = relative(realRoot, realFile)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+function describe(value) {
+  if (value === undefined) return 'nothing'
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'an array'
+  return `a ${typeof value}`
+}
+
+function resolveRulesFile(root, rulesPath) {
+  if (hasParentSegment(rulesPath)) {
+    throw new ReceiptError(`rules.path '${rulesPath}' climbs out of ${root} with '..', so the tree cannot verify it (rules-outside-root)`)
+  }
+  const file = isAbsolute(rulesPath) ? rulesPath : join(root, rulesPath)
+  if (!existsSync(file)) throw new ReceiptError(`no rules file at ${file}, so the rules hash would be a guess`)
+  if (!resolvesInside(root, file)) {
+    throw new ReceiptError(`rules.path '${rulesPath}' resolves outside ${root}, so the receipt would bind evidence the tree does not hold (rules-outside-root)`)
+  }
+  // A directory passes `existsSync` and then makes `sha256File` throw EISDIR, so
+  // the kind of the file is checked before its digest is read.
+  if (!statSync(file).isFile()) {
+    throw new ReceiptError(`rules.path '${rulesPath}' is not a regular file, so its digest cannot be compared`)
+  }
+  return file
 }
 
 export function buildReceipt(input) {
@@ -65,8 +113,7 @@ export function buildReceipt(input) {
   }
 
   const rulesPath = input.rulesPath ?? DEFAULT_RULES_PATH
-  const rulesFile = isAbsolute(rulesPath) ? rulesPath : join(root, rulesPath)
-  if (!existsSync(rulesFile)) throw new ReceiptError(`no rules file at ${rulesFile}, so the rules hash would be a guess`)
+  const rulesFile = resolveRulesFile(root, rulesPath)
 
   return {
     format: RECEIPT_FORMAT,
@@ -106,6 +153,13 @@ export function verifyReceipt(input) {
 
   if (receipt.format !== RECEIPT_FORMAT || receipt.version !== RECEIPT_VERSION) mismatches.push('format')
 
+  // #1544: `[]`, `null`, `7` and `true` all read as "no artifacts", and a tree
+  // whose walk found nothing then agreed with them and printed `ok`.
+  const expected = receipt.artifacts
+  if (expected === null || typeof expected !== 'object' || Array.isArray(expected)) {
+    throw new ReceiptError(`artifacts in the receipt is not an object: got ${describe(expected)}, so the receipt cannot be verified`)
+  }
+
   const distRoot = join(root, 'dist')
   const actual = new Map()
   // #1536 B2: a missing tree is a refusal with the path in it, not an ENOENT
@@ -119,8 +173,10 @@ export function verifyReceipt(input) {
     }
     throw error
   }
+  // A walk that found nothing cannot bind anything: `buildReceipt` refuses the
+  // same tree, so a verifier answering `ok` on it contradicts the writer.
+  if (files.length === 0) throw new ReceiptError(`no artifacts under ${distRoot}, so the tree cannot be verified`)
   for (const rel of files) actual.set(rel, sha256File(join(distRoot, rel)))
-  const expected = receipt.artifacts ?? {}
   for (const rel of [...new Set([...Object.keys(expected), ...actual.keys()])].sort()) {
     if (expected[rel] !== actual.get(rel)) mismatches.push(`dist/${rel}`)
   }
@@ -131,9 +187,15 @@ export function verifyReceipt(input) {
   const rules = receipt.rules
   const rulesPath = typeof rules?.path === 'string' ? rules.path : null
   const rulesSha = typeof rules?.sha256 === 'string' ? rules.sha256 : null
-  const file = rulesPath ? (isAbsolute(rulesPath) ? rulesPath : join(root, rulesPath)) : null
-  if (file === null || !/^[0-9a-f]{64}$/.test(rulesSha ?? '') || !existsSync(file) || sha256File(file) !== rulesSha) {
+  if (rulesPath === null || !/^[0-9a-f]{64}$/.test(rulesSha ?? '')) {
+    // A `null` rules field is a hand-edited payload (the writer always writes
+    // it), so it is a mismatch on the field rather than a crash (#1536 B3).
     mismatches.push('rules')
+  } else {
+    // A path the writer could have produced still gets the deeper refusals:
+    // missing, not a regular file, outside the tree — each exits 2 by name.
+    const file = resolveRulesFile(root, rulesPath)
+    if (sha256File(file) !== rulesSha) mismatches.push('rules')
   }
 
   return { ok: mismatches.length === 0, mismatches }
