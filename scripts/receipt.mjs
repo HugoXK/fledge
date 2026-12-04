@@ -63,11 +63,11 @@ function hasParentSegment(path) {
 }
 
 function resolvesInside(root, file) {
-  let realRoot = root
-  let realFile = file
+  let realFile
+  let realRoot
   try {
-    realRoot = realpathSync(root)
     realFile = realpathSync(file)
+    realRoot = realpathSync(root)
   } catch {
     return false
   }
