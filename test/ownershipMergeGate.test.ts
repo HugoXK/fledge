@@ -27,7 +27,7 @@ const GUARD_OK = JSON.stringify({ ok: true, checkedFiles: 0, reportedFiles: 0, f
 
 interface Review { login: string; state: string }
 
-async function fakeGithub(reviews: Review[], mergeRejected = false, author = 'maintainer-bob'): Promise<{ url: string; merges: string[]; close: () => Promise<void> }> {
+async function fakeGithub(reviews: Review[], mergeRejected = false, author = 'maintainer-bob', head: { sha: string } = { sha: SHA_TIP }): Promise<{ url: string; merges: string[]; close: () => Promise<void> }> {
   const merges: string[] = []
   const server = await startFakeServer((request, response) => {
     const method = request.method ?? 'GET'
@@ -36,17 +36,17 @@ async function fakeGithub(reviews: Review[], mergeRejected = false, author = 'ma
     if (method === 'GET' && url === pull) {
       json(response, 200, {
         number: 9, html_url: PR_URL, title: 'fix', state: 'open',
-        head: { ref: 'fledge/fix', sha: SHA_TIP }, base: { ref: 'main' },
+        head: { ref: 'fledge/fix', sha: head.sha }, base: { ref: 'main' },
         mergeable: true, mergeable_state: 'clean', draft: false, merged: false,
         user: { login: author },
       })
       return
     }
-    if (method === 'GET' && url === `/repos/o/r/commits/${SHA_TIP}/check-runs?per_page=100`) {
+    if (method === 'GET' && url === `/repos/o/r/commits/${head.sha}/check-runs?per_page=100`) {
       json(response, 200, { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }] })
       return
     }
-    if (method === 'GET' && url === `/repos/o/r/commits/${SHA_TIP}/status`) {
+    if (method === 'GET' && url === `/repos/o/r/commits/${head.sha}/status`) {
       json(response, 200, { state: 'success', statuses: [] })
       return
     }
@@ -87,8 +87,8 @@ interface Fixture {
   close: () => Promise<void>
 }
 
-async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean; author?: string; routesReviews?: boolean }): Promise<Fixture> {
-  const github = await fakeGithub(options.reviews, options.mergeRejected === true, options.author)
+async function fixture(options: { slug: string; reviews: Review[]; routing: Routing | null; mergeRejected?: boolean; author?: string; routesReviews?: boolean; head?: { sha: string } }): Promise<Fixture> {
+  const github = await fakeGithub(options.reviews, options.mergeRejected === true, options.author, options.head)
   const store = new Store(':memory:')
   const base = testConfig()
   const config = testConfig({ github: { ...base.github, apiBase: github.url } })
@@ -104,7 +104,8 @@ async function fixture(options: { slug: string; reviews: Review[]; routing: Rout
     id: `job_${options.slug}`, repoId: repo.id, userId: owner.id, trigger: 'manual', goal: 'g',
     callbackHash: sha256Hex(`cb-${options.slug}`), platformTokenHash: '', kind: 'iterate', baseBranch: 'main', baseSha: SHA_OLD,
   })
-  store.updateJob(job.id, { status: 'succeeded', branch: 'fledge/fix', pr_url: PR_URL, verification_json: VERIFICATION, path_guard_json: GUARD_OK })
+  const verification = options.head === undefined ? VERIFICATION : VERIFICATION.replaceAll(SHA_TIP, options.head.sha)
+  store.updateJob(job.id, { status: 'succeeded', branch: 'fledge/fix', pr_url: PR_URL, verification_json: verification, path_guard_json: GUARD_OK })
   if (options.routing !== null) {
     insertReviewRouting(store, { repoId: repo.id, jobId: job.id, prUrl: PR_URL, loadAtDecision: null, decidedHeadSha: SHA_TIP, ...options.routing })
   }
@@ -791,5 +792,51 @@ test('#1521 AC3 — manualMerge declares the refusal code and the fallback token
     assert.match(result.fallback ?? '', /no-rule-maintainer-fallback/, 'the declared type carries the fallback token a merge stood on')
   } finally {
     await fallback.close()
+  }
+})
+
+// #1521 AC1: the guard keys on the tip and the code, so a new push or a
+// different refusal is recorded again — the dedupe never swallows a new event.
+test('#1521 AC1 — a changed tip and a changed code each write their own pair', async () => {
+  const SHA_NEXT = 'b2c3d4e5f60718293a4b5c6d7e8f901234567890'
+  const head = { sha: SHA_TIP }
+  const s = await fixture({
+    slug: 'refusal-per-tip',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+    head,
+  })
+  try {
+    const jobs = s.built.jobs as unknown as { reconcileAutoMerge: () => Promise<void> }
+    const pass = async (): Promise<void> => {
+      s.store.setSetting(`merge_reconcile:${s.job.id}`, '2000-01-01T00:00:00.000Z')
+      await jobs.reconcileAutoMerge()
+    }
+    const refusals = (): Array<{ action: string }> =>
+      s.store.all<{ action: string }>("SELECT action FROM audit_log WHERE action LIKE 'job.ownership%' ORDER BY id")
+    const events = (): number => s.store.listJobEvents(s.job.id).filter((event) => event.kind.startsWith('job.ownership')).length
+
+    await pass()
+    assert.equal(refusals().length, 1, 'the first pass records the refusal it saw')
+    assert.equal(events(), 1)
+
+    // A new tip: the same refusal is news again.
+    head.sha = SHA_NEXT
+    s.store.updateJob(s.job.id, { verification_json: VERIFICATION.replaceAll(SHA_TIP, SHA_NEXT) })
+    await pass()
+    assert.equal(refusals().length, 2, 'a new tip writes its own pair')
+    assert.equal(events(), 2)
+    assert.equal(refusals()[0]?.action, refusals()[1]?.action, 'the tip changed, not the refusal')
+
+    // The same tip, a different refusal code: a row whose owner list cannot be
+    // parsed is a different fact from a missing approval and gets its own pair.
+    s.store.run(`UPDATE review_routing SET required_owners = ? WHERE job_id = ?`, 'not-json', s.job.id)
+    await pass()
+    assert.equal(refusals().length, 3, 'a second code at the same tip writes its own pair')
+    assert.equal(events(), 3)
+    assert.notEqual(refusals()[1]?.action, refusals()[2]?.action, 'the two codes are recorded under different actions')
+    assert.equal(s.github.merges.length, 0, 'no pass merged past a refusal')
+  } finally {
+    await s.close()
   }
 })
