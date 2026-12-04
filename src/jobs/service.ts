@@ -161,6 +161,9 @@ function scheduleAnchor(row: ScheduleRow, repo: RepoRow): number {
  * the fallback token from every route that reads a merge, so they could only be
  * seen through a cast.
  */
+/** One entry a bulk merge refused: which job, why, and which bucket it reads in. */
+export type MergeSkip = { jobId: string; message: string; reason: 'job-state' | 'ownership' | 'gate'; code?: EnqueueRefusalCode }
+
 export type MergeOutcome = { ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string }
 
 export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefusalCode | 'DUPLICATE_FOLLOWUP' | 'REVISION_BUDGET' }
@@ -3123,11 +3126,11 @@ export class Jobs {
     await this.tryMerge(job, prUrl, false)
   }
 
-  async mergeCleanPrs(repoId: string, actorRole?: string | null): Promise<{ merged: string[]; skipped: Array<{ jobId: string; message: string; reason: 'job-state' | 'gate' }> }> {
+  async mergeCleanPrs(repoId: string, actorRole?: string | null): Promise<{ merged: string[]; skipped: MergeSkip[] }> {
     const repo = this.store.getRepo(repoId)
     if (repo === undefined) return { merged: [], skipped: [] }
     const merged: string[] = []
-    const skipped: Array<{ jobId: string; message: string; reason: 'job-state' | 'gate' }> = []
+    const skipped: MergeSkip[] = []
     for (const job of this.store.listNewestPrJobsForRepo(repoId, 10)) {
       if (job.pr_url === null) continue
       if (job.status !== 'succeeded') {
@@ -3136,7 +3139,14 @@ export class Jobs {
       }
       const result = await this.manualMerge(repo, job, actorRole === undefined || actorRole === null ? {} : { actorRole })
       if (result.ok) merged.push(job.id)
-      else skipped.push({ jobId: job.id, message: result.message ?? 'skipped', reason: 'gate' })
+      else skipped.push({
+        jobId: job.id,
+        message: result.message ?? 'skipped',
+        // #1521: the caller cannot split an owner-blocked skip from a failed
+        // check without the code, and the two read differently to an operator.
+        reason: result.code === undefined ? 'gate' : 'ownership',
+        ...(result.code === undefined ? {} : { code: result.code }),
+      })
     }
     return { merged, skipped }
   }

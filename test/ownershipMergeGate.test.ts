@@ -789,7 +789,8 @@ test('#1521 AC3 — manualMerge declares the refusal code and the fallback token
   try {
     const result = await fallback.built.jobs.manualMerge(fallback.repo, fallback.job)
     assert.equal(result.ok, true)
-    assert.match(result.fallback ?? '', /no-rule-maintainer-fallback/, 'the declared type carries the fallback token a merge stood on')
+    // AC3 asks for the composed `token:login`, not just the token.
+    assert.match(result.fallback ?? '', /^no-rule-maintainer-fallback:maintainer-bob$/, 'the declared type carries the fallback a merge stood on')
   } finally {
     await fallback.close()
   }
@@ -836,6 +837,27 @@ test('#1521 AC1 — a changed tip and a changed code each write their own pair',
     assert.equal(events(), 3)
     assert.notEqual(refusals()[1]?.action, refusals()[2]?.action, 'the two codes are recorded under different actions')
     assert.equal(s.github.merges.length, 0, 'no pass merged past a refusal')
+  } finally {
+    await s.close()
+  }
+})
+
+// #1521 AC4: the bulk summary can only name an owner-blocked skip apart from a
+// generic gate failure if the skip entry carries why it was refused.
+test('#1521 AC4 — a bulk merge carries the refusal code and its own bucket', async () => {
+  const s = await fixture({
+    slug: 'bulk-ownership',
+    reviews: [],
+    routing: { requiredOwners: ['alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'alice', fallbackReason: null },
+  })
+  try {
+    const result = await s.built.jobs.mergeCleanPrs(s.repo.id)
+    assert.equal(result.merged.length, 0, 'nothing merges past an ownership refusal')
+    assert.equal(result.skipped.length, 1)
+    const entry = result.skipped[0]!
+    assert.equal(entry.code, 'OWNERSHIP_APPROVAL_MISSING', 'the skip carries the code the gate returned')
+    assert.equal(entry.reason, 'ownership', 'an ownership refusal is its own bucket, not the generic gate')
+    assert.match(entry.message, /alice/)
   } finally {
     await s.close()
   }
