@@ -22,7 +22,7 @@ The required reviewer/PASS identity is `HugoXK-bot`, the GitHub account for
 `hugo2001xk@gmail.com`. The owner `HugoXK` keeps repository merge authority and
 remains a valid PR author; the bot gets write access so it can post the required
 PASS and merge when delegated. A T2/T3 PASS must be written and posted by the
-bot. Both the review gate and `pr-lint` read the policy from the base branch, so
+bot, and a T3 also needs the second login `t3Seats` names. Both the review gate and `pr-lint` read the policy from the base branch, so
 a PR cannot relax the requirement that applies to its own merge.
 
 ## The loop
@@ -144,6 +144,13 @@ decision=<request|no-op|refused> reason=<code>`) and performs no write.
 - T0/T1: `ci-ok` green, mergeable, design-conformant.
 - T2/T3: a PASS at the same tip from another identity (the tip author never
   PASSes it) with a real `Ran:` command.
+- T3 additionally: `t3Seats` PASS reviews at that tip from that many distinct
+  logins named in the policy's `seatLogins` (`requiredPass` plus `reviewers`
+  when the key is absent). One login posting twice is one seat, a `Seat:` or
+  `Reviewer:` line inside a body adds none, and the pull request's own author is
+  never a seat. A policy with no usable `t3Seats`, or with fewer admitted logins
+  than that count, fails the tip with an `error` instead of defaulting to one
+  seat.
 - Enqueue with `gh pr merge --auto --squash --match-head-commit <sha>`. A green
   T0/T1 pull request that nobody enqueued is merged by the `merge-clean` drain
   below, a direct squash pinned to the head SHA it read.
@@ -392,6 +399,10 @@ risk-tier: T2; basis: src/jobs/service.ts
 | T1 | `test/`, `public/` assets, issue templates, small UI-only changes | `ci-ok` green |
 | T2 | the rest of `src/` (app routing, views, email, users, lib), a `public/**/*.js|mjs` client-side script | PASS at tip + `ci-ok` |
 | T3 | auth, gateway, jobs, repos, config, db, bridge, `scripts/`, `deploy/`, `.github/`, manifests, licence, policy docs | PASS at tip + `ci-ok` |
+
+The T3 row is decided from the diff, so a `risk:T2` label on a diff that
+touches one of those paths still has to satisfy the two-login rule above: the
+label is a mirror and the tier is computed (`scripts/lib/risk.mjs`).
 
 Unknown path → T2. A `risk:T*` label is advisory and never a reason to skip a
 review.

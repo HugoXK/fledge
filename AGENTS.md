@@ -125,8 +125,12 @@ issue → claim → worktree/branch → red test → fix → gates → PR
 7. **Review.** `ci-ok` covers the build; `review-gate` and `pr-lint` are also
    required. T0/T1 merge on green `ci-ok`. T2/T3 need a PASS at the same tip
    from a reviewer in `.github/agent/review-policy.json`; the author of the tip
-   may never PASS it, so a reviewer always signs another identity's work. The
-   review format is fixed; see below.
+   may never PASS it, so a reviewer always signs another identity's work. A
+   computed T3 needs `t3Seats` PASS reviews from that many distinct logins in
+   the policy's `seatLogins`; the count is read from `review.user.login`, never
+   from a `Seat:` or `Reviewer:` line, and a policy that admits fewer logins
+   than `t3Seats` is refused rather than defaulted to one. The review format is
+   fixed; see below.
 8. **Merge.** Enqueue with `gh pr merge --auto --squash --match-head-commit
    <sha>` after the guard script agrees. A green T0/T1 pull request that sits in
    `CLEAN` is merged by the scheduled `merge-clean` drain instead

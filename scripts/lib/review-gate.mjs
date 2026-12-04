@@ -187,6 +187,56 @@ export function reviewerAuthoredCommit(commits, policy) {
   return null
 }
 
+
+// #1514: a T3 seat is a reviewer login, never a line of body text. `Seat:`,
+// `Reviewer:` and `Author:` are declarations the gate does not read, so one
+// account can name two seats in two bodies; the count below is taken from
+// `review.user.login` on PASS review objects at the head, and the admitted logins
+// come from the policy, so a pull request cannot widen its own seat set.
+export function t3SeatCount(policy) {
+  const raw = policy?.t3Seats
+  const count = Number(raw)
+  if (raw === undefined || raw === null || !Number.isInteger(count) || count < 2) {
+    const seen = raw === undefined ? 'missing' : JSON.stringify(raw)
+    return { count: 0, error: `the review policy carries no usable t3Seats count (${seen}), so a T3 tip has no two-login rule to apply` }
+  }
+  return { count, error: '' }
+}
+
+export function admittedSeatLogins(policy) {
+  // `seatLogins` is the declared seat set. Falling back to `requiredPass` plus
+  // `reviewers` keeps a policy that predates the key readable but never widens:
+  // a policy that names one reviewer login admits one seat, and the T3 branch
+  // above refuses rather than counting that login twice.
+  const declared = Array.isArray(policy?.seatLogins) ? policy.seatLogins : null
+  const names = declared !== null
+    ? declared
+    : [policy?.requiredPass, ...(Array.isArray(policy?.reviewers) ? policy.reviewers : [])]
+  return [...new Set(names.map((name) => String(name ?? '').trim().toLowerCase()).filter((name) => name !== ''))]
+}
+
+export function passSeatLogins(reviews, headSha, admitted, prAuthor = '') {
+  const seats = new Set()
+  const hinted = new Set()
+  for (const review of Array.isArray(reviews) ? reviews : []) {
+    const parsed = parseConclusion(review?.body)
+    if (parsed === null || parsed.verdict !== 'PASS') continue
+    if (!String(headSha).startsWith(parsed.sha)) continue
+    const login = String(review?.user?.login ?? '').trim().toLowerCase()
+    if (login === '') continue
+    // The tip author's own PASS is not a seat: a second seat must be a second
+    // reviewer, not the author agreeing with itself.
+    if (login === String(prAuthor ?? '').trim().toLowerCase()) continue
+    if (admitted !== null && !admitted.includes(login)) continue
+    seats.add(login)
+  }
+  for (const review of Array.isArray(reviews) ? reviews : []) {
+    const login = String(review?.user?.login ?? '').trim().toLowerCase()
+    if (login !== '') hinted.add(login)
+  }
+  return { seats: [...seats], seen: [...hinted] }
+}
+
 // The mechanical release follows the same cadence as the planner: the first
 // release of an ISO week bumps the minor, later releases in that week bump the
 // patch. The week comes from the last tag's commit time and the head commit's
@@ -416,6 +466,27 @@ export async function evaluateGate({ api, threads, repo, policy, prNumber, tier:
   if (newest.verdict !== 'PASS') return failed(`newest conclusion is ${newest.verdict} at ${newest.sha}`)
   if (!hasRan(newest.body)) return failed('the PASS has no real Ran: command; it is not a conclusion')
   if (!hasNotRun(newest.body)) return failed('the PASS has no Not run: line; it is not a conclusion')
+
+  // #1514: for a computed T3, one login is not a quorum. The tier above is read
+  // from the diff, so a `risk:T2` label cannot lower this; a missing `t3Seats`
+  // or a policy that names one reviewer login is refused rather than defaulted,
+  // because a default of one seat is exactly the hole this closes.
+  if (tier === 'T3' && newest.source === 'review') {
+    const required = t3SeatCount(policy)
+    if (required.error !== '') return failed(required.error, 'error')
+    const admitted = admittedSeatLogins(policy)
+    const { seats, seen } = passSeatLogins(reviewObjects, headSha, admitted, author)
+    if (admitted.length < required.count) {
+      return failed(`T3 needs ${required.count} distinct reviewer logins, but the review policy names ${admitted.length} (${admitted.join(', ') || 'none'}); add the second reviewer login before this tip can be decided`, 'error')
+    }
+    if (seats.length < required.count) {
+      const who = seats.length === 0 ? 'none' : seats.join(', ')
+      const others = seen.filter((login) => !seats.includes(login))
+      const extra = others.length === 0 ? '' : `; reviews at this head came from ${others.join(', ')}, which the policy does not admit as seats`
+      return failed(`T3 needs ${required.count} distinct reviewer logins with a PASS review at ${headSha.slice(0, 12)}, found ${seats.length}: ${who}${extra}`)
+    }
+  }
+
   // #144: the verdict's identity is checked above; this is the other half — who
   // authored the commits under it. Read every page: the helper requests 100 per
   // page, so a reviewer commit can sit past page 1. A failed read fails closed,
