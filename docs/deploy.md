@@ -2320,6 +2320,12 @@ resolves to, one SHA-256 per file under `dist/`, the digest of
 its row count. Without `--evidence` the field is `null` rather than a guess:
 binding the rows to the decision is a later slice, not this one.
 
+The canonicaliser signs what it can show, so a value JSON cannot carry is
+refused instead of rewritten: `undefined`, `NaN`, `±Infinity`, a `BigInt`, a
+`Date`, a `Map`, a `Set`, a class instance, an accessor or a non-enumerable
+field raises an error naming the field path (`$.artifacts[0].sha256`). A
+rewritten field would let two different payloads sign the same bytes.
+
 Anyone can check a receipt without a secret:
 
 ```sh
