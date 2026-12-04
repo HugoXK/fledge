@@ -664,12 +664,12 @@ test('the author exemption compares GitHub logins case-insensitively in both dir
   // the mixed case. A one-sided compare (lowercasing only the recorded login, or
   // only the author) still deadlocks the merge, so every pair is exercised.
   const spellings = ['hugo-owner', 'Hugo-Owner']
-  const shapes: Array<[string, 'none' | 'owner-unavailable' | 'no-rule-maintainer-fallback', (login: string) => Routing, (login: string) => string]> = [
-    ['owner', 'none', (login) => ({ requiredOwners: [login], rulePath: 'docs/CODEOWNERS', ruleLine: 4, reviewer: login, fallbackReason: null }), () => 'none'],
-    ['substitute', 'owner-unavailable', (login) => ({ requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: login, fallbackReason: 'owner-unavailable' }), () => 'owner-unavailable'],
-    ['no-rule', 'no-rule-maintainer-fallback', (login) => ({ requiredOwners: [], rulePath: null, ruleLine: null, reviewer: login, fallbackReason: 'no-rule-maintainer-fallback' }), () => 'no-rule-maintainer-fallback'],
+  const shapes: Array<[string, string, (login: string) => Routing]> = [
+    ['owner', 'none', (login) => ({ requiredOwners: [login], rulePath: 'docs/CODEOWNERS', ruleLine: 4, reviewer: login, fallbackReason: null })],
+    ['substitute', 'owner-unavailable', (login) => ({ requiredOwners: [], rulePath: 'CODEOWNERS', ruleLine: 2, reviewer: login, fallbackReason: 'owner-unavailable' })],
+    ['no-rule', 'no-rule-maintainer-fallback', (login) => ({ requiredOwners: [], rulePath: null, ruleLine: null, reviewer: login, fallbackReason: 'no-rule-maintainer-fallback' })],
   ]
-  for (const [shape, token, routingFor, recordedLogin] of shapes) {
+  for (const [shape, token, routingFor] of shapes) {
     for (const recorded of spellings) {
       for (const author of spellings) {
         const slug = `author-case-${shape}-${recorded.toLowerCase()}-${author === recorded ? 'same' : 'diff'}`
@@ -686,7 +686,7 @@ test('the author exemption compares GitHub logins case-insensitively in both dir
           // mislabelled token or a dropped login from passing as an exemption.
           assert.equal(
             exempt[0]?.detail,
-            `job_${slug}: ${recordedLogin(recorded)}:@${shape === 'owner' ? author : recorded} (repo_${slug})`,
+            `job_${slug}: ${token}:@${shape === 'owner' ? author : recorded} (repo_${slug})`,
             `the record names the excluded login, the row token and the repository (${label})`,
           )
           assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 0, `no owner-approval refusal (${label})`)
