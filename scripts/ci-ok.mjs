@@ -67,6 +67,10 @@ export const REQUIRED_JOBS = [
   // workflow filters those paths itself. On `schedule` the job itself exits 0
   // with its reason.
   'codeql-required',
+  // #1524: provenance for the dependency lockfile. It runs on every event, so a
+  // `skipped` there is a broken workflow rather than a category the diff did not
+  // reach — the same shape as `postgres-migrations`.
+  'lockfile-registry',
 ]
 
 // A required job that cannot run on every event, with the events on which
