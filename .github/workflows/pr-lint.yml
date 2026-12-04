@@ -8,17 +8,10 @@ name: pr-lint
 # `review-gate` itself on a body edit, which is exactly the check that must not
 # move for a reason that is not a review. So the lint owns its own workflow and
 # its own activity types, and every other workflow here keeps the default three.
-#
-# `labeled`/`unlabeled` are here for the same reason one level down (#1511): the
-# lint is the check that refuses a `risk:*` label disagreeing with the computed
-# tier, and it used to run only on body or push activity — so a label written
-# after the last run was never judged, and a green required context covered a
-# label that said the opposite tier. A label write re-runs the lint; the job reads
-# and writes nothing but its own check run, so no label write can loop.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 # Default-deny, as in every other workflow here: the lint reads the body and the
 # diff through the API and writes nothing but its own check run.

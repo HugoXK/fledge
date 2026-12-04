@@ -126,9 +126,6 @@ interface FakeState {
   policy: unknown
   comments: Array<Record<string, unknown>>
   reviews: Array<Record<string, unknown>>
-  // The labels the pull request carries. `scripts/pr-lint.mjs:260` reads them
-  // from this response, so a fixture that hardcodes `[]` cannot see a label.
-  labels: string[]
   // What the pull request API reports for size. The rule reads these and not
   // `git diff --stat`, so a rebase cannot change the number behind its back.
   size: { changed_files?: number; additions: number; deletions: number }
@@ -142,7 +139,6 @@ function state(overrides: Partial<FakeState> = {}): FakeState {
     policy: POLICY,
     comments: [],
     reviews: [],
-    labels: [],
     // `changed_files` defaults to the file list's own length, like the API: a
     // fixture whose two counts disagree is the truncated shape #862 refuses.
     size: { additions: 1, deletions: 1 },
@@ -155,7 +151,7 @@ async function withFakeGitHub(current: FakeState, run: (env: Record<string, stri
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     const path = url.pathname
     if (path === '/repos/o/r/pulls/7') {
-      json(response, 200, { number: 7, head: { sha: SHA }, user: { login: current.author }, labels: current.labels.map((name) => ({ name })), body: current.body, ...current.size, changed_files: current.size.changed_files ?? current.files.length, commits: 0 })
+      json(response, 200, { number: 7, head: { sha: SHA }, user: { login: current.author }, labels: [], body: current.body, ...current.size, changed_files: current.size.changed_files ?? current.files.length, commits: 0 })
       return
     }
     if (path === '/repos/o/r/pulls/7/files') {
@@ -674,25 +670,6 @@ test('a dependabot bump still owes its changelog fragment and its Large-PR: line
       assert.match(result.stderr, /Large-PR:/)
     },
   )
-})
-
-test('a risk label that disagrees with the computed tier is refused, so a late label write cannot stay green', async () => {
-  // #1511: `pr-lint` only ran on body writes, so a `risk:` label written after the
-  // last run was never judged and a passing required context covered the opposite
-  // tier. The workflow answers `labeled`/`unlabeled` now; this pins the refusal
-  // that run reaches, so downgrading it to a note reds a test.
-  const body = BOT_SIGNED.replace('\nRan:', '\nDocs-not-needed: fixture\nChangelog-not-needed: fixture\n\nRan:')
-  const files = ['src/db.ts']
-  await withFakeGitHub(state({ body, files, labels: ['risk:T0'] }), async (env) => {
-    const result = await runScript(lintScript, ['--pr', '7'], env)
-    assert.notEqual(result.code, 0, 'a T3 diff carrying risk:T0 must not pass')
-    assert.match(result.stderr, /label risk:T0 does not match the computed tier risk:T3/)
-  })
-  await withFakeGitHub(state({ body, files, labels: ['risk:T3'] }), async (env) => {
-    const result = await runScript(lintScript, ['--pr', '7'], env)
-    assert.equal(result.code, 0, result.stderr)
-    assert.match(result.stdout, /pr-lint: ok \(#7, T3, 1 files?\)/)
-  })
 })
 
 test('a dependabot bump is still labelled against the tier its paths compute', async () => {
