@@ -214,8 +214,10 @@ on replay instead of re-parsing the file, so a later `CODEOWNERS` edit cannot
 rewrite a decision an opened pull request was reviewed under. Only individual
 logins of the matched rule may be assigned; a `@org/team` entry is opaque (a
 team-only rule stores `team-entry-unexpanded`), an address has no GitHub identity
-(`owner-unavailable`), and an unmatched path or missing file names the
-maintainer with `no-rule-maintainer-fallback`. Load is `count(*)` over routing
+(`owner-unavailable`), a repository with no `CODEOWNERS` file
+names the maintainer with `no-codeowners-file`, and a file that claimed none of
+the changed paths names the maintainer with `no-rule-matched-paths` (#1523; a row
+written before the split still reads its merged `no-rule-maintainer-fallback`). Load is `count(*)` over routing
 rows whose review job is still queued or running; a reviewer at two open reviews
 is skipped only with `owner-overloaded` and the figure that triggered it. The
 dispatch identity is unchanged: #1396 makes the recorded owner's approval
@@ -233,9 +235,9 @@ current head, or `head unknown (row predates binding)`. A recorded fallback row 
 in exactly two shapes: a matched rule that names no resolvable login
 (`owner-unavailable`) or a decision that spent its slots before any match was
 recorded (`routing-budget`) — in both the login the row records must itself carry
-the `APPROVED` review — and an unmatched path or missing file
-(`no-rule-maintainer-fallback`), where the login the row records must approve, or
-any `APPROVED` on a legacy row that named nobody. A row that names owners stays an
+the `APPROVED` review — and a no-rule decision (`no-codeowners-file`, `no-rule-matched-paths`, or a
+legacy `no-rule-maintainer-fallback`), where the login the row records must
+approve, or any `APPROVED` on a legacy row that named nobody. A row that names owners stays an
 owner requirement: `owner-overloaded` refuses until one of those owners approves,
 and the maintainer it records is not a substitute. `team-entry-unexpanded` never
 lifts, and a row whose diff identity is not the current head refuses rather than

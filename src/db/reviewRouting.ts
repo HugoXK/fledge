@@ -6,7 +6,18 @@
 import { nowIso } from '../lib/time.js'
 
 /** The machine tokens the row may carry. Exactly one, or none. */
-export const FALLBACK_REASONS = ['owner-unavailable', 'owner-overloaded', 'no-rule-maintainer-fallback', 'team-entry-unexpanded', 'routing-budget', 'routing-unavailable'] as const
+export const FALLBACK_REASONS = [
+  'owner-unavailable',
+  'owner-overloaded',
+  // #1523: the two causes the old token merged. A row written before the split
+  // still carries `no-rule-maintainer-fallback`, so it stays accepted.
+  'no-codeowners-file',
+  'no-rule-matched-paths',
+  'no-rule-maintainer-fallback',
+  'team-entry-unexpanded',
+  'routing-budget',
+  'routing-unavailable',
+] as const
 export type FallbackReason = (typeof FALLBACK_REASONS)[number]
 
 /** The SQLite DDL, embedded into `SCHEMA` by `src/db.ts`. */

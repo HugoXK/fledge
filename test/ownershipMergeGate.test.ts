@@ -187,6 +187,40 @@ test('a no-rule fallback lifts the requirement and reports its token', async () 
   }
 })
 
+test('#1523 a split no-rule token keeps the no-rule arm and names itself', async () => {
+  for (const token of ['no-codeowners-file', 'no-rule-matched-paths'] as const) {
+    const s = await fixture({
+      slug: `split-no-rule-${token}`,
+      author: 'fledge-author',
+      reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+      routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: token },
+    })
+    try {
+      const result = await merge(s)
+      assert.equal(result.ok, true, `${token}: the recorded maintainer approval must merge: ${result.message ?? ''}`)
+      assert.equal(result.fallback, `${token}:maintainer-bob`)
+      assert.equal(s.github.merges.length, 1)
+    } finally {
+      await s.close()
+    }
+    const refused = await fixture({
+      slug: `split-no-rule-refused-${token}`,
+      author: 'fledge-author',
+      reviews: [{ login: 'maintainer-dana', state: 'APPROVED' }],
+      routing: { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: 'maintainer-bob', fallbackReason: token },
+    })
+    try {
+      const result = await merge(refused)
+      assert.equal(result.ok, false, `${token}: another maintainer cannot stand in`)
+      assert.equal(result.code, 'OWNERSHIP_APPROVAL_MISSING', `${token} never reaches the generic arm`)
+      assert.equal(result.detail, `${token}:@maintainer-bob (no rule matched)`)
+      assert.equal(refused.github.merges.length, 0)
+    } finally {
+      await refused.close()
+    }
+  }
+})
+
 test('a fallback row is written only when the merge itself succeeded', async () => {
   const s = await fixture({
     slug: 'fallback-merge-rejected',

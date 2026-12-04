@@ -610,8 +610,11 @@ not a substitute, and the refusal is `OWNERSHIP_APPROVAL_MISSING` with
 
 A recorded fallback lifts the requirement only when the login the row records
 carries the `APPROVED` review: `owner-unavailable`, `routing-budget`, and
-`no-rule-maintainer-fallback` — the last one accepting any `APPROVED` when the row
-named nobody (`reviewer` `NULL`). On a lift the token is quoted in
+`no-rule-maintainer-fallback`, `no-codeowners-file` and `no-rule-matched-paths` —
+the last three accepting any `APPROVED` when a legacy row named nobody (`reviewer`
+`NULL`); a row with `no-codeowners-file` or `no-rule-matched-paths` records the
+maintainer, and a refusal names the token it carries as
+`<token>:@<login> (no rule matched)`. On a lift the token is quoted in
 `job.merge_ownership_fallback` (`<token>:<login>`) once the merge answers, and a
 renamed or deleted login refuses with `OWNERSHIP_FALLBACK_NOT_APPROVED` instead.
 `team-entry-unexpanded` never lifts. A row written when the routing read or the

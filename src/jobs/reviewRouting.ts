@@ -95,7 +95,17 @@ export function buildReviewPacket(input: ReviewPacketInput): ReviewPacket {
     }
   }
   if (rulePath === null) {
-    return { requiredOwners: [], rulePath: null, ruleLine: null, reviewer: maintainer, fallbackReason: 'no-rule-maintainer-fallback', loadAtDecision: null }
+    // #1523: `parsed === null` is "the repository has no CODEOWNERS file"; a
+    // parsed file that matched no path is the other cause. The reader can act on
+    // them differently, so the row carries the bit instead of merging them.
+    return {
+      requiredOwners: [],
+      rulePath: null,
+      ruleLine: null,
+      reviewer: maintainer,
+      fallbackReason: parsed === null ? 'no-codeowners-file' : 'no-rule-matched-paths',
+      loadAtDecision: null,
+    }
   }
   if (owners.length === 0) {
     return {

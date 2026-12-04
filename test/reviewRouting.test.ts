@@ -41,17 +41,20 @@ test('an auth path names the matched owner, the rule file and its line', () => {
   assert.equal(decision.fallbackReason, null)
 })
 
-test('an unmatched path records the maintainer fallback by name', () => {
+test('an unmatched path records the maintainer fallback under its own token', () => {
+  // #1523: a file that exists and claimed none of these paths is not the same
+  // fact as a repository with no file, so the row carries the cause the reader
+  // acts on. The assignment itself does not move.
   const decision = packet({ changedPaths: ['README.md'] })
   assert.deepEqual(decision.requiredOwners, [])
   assert.equal(decision.reviewer, 'maintainer')
-  assert.equal(decision.fallbackReason, 'no-rule-maintainer-fallback')
+  assert.equal(decision.fallbackReason, 'no-rule-matched-paths')
   assert.equal(decision.rulePath, null)
 })
 
-test('a missing CODEOWNERS is the same maintainer fallback, not an error', () => {
+test('a missing CODEOWNERS is its own fallback token, not the matched-nothing one', () => {
   const decision = packet({ files: {} })
-  assert.equal(decision.fallbackReason, 'no-rule-maintainer-fallback')
+  assert.equal(decision.fallbackReason, 'no-codeowners-file')
   assert.equal(decision.reviewer, 'maintainer')
 })
 

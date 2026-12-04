@@ -113,13 +113,12 @@ test('the reviewer is escaped on the normal path and on the fallback paths', () 
   }
 })
 
-// AC4, recorded as the one place the card and the row disagree: `buildReviewPacket`
-// collapses a missing `CODEOWNERS` and a `CODEOWNERS` that matched nothing into
-// the same packet (`src/jobs/reviewRouting.ts:84`, `:97-99`), so the stored row
-// carries no bit this page could read to tell them apart. The section names both
-// possibilities in one line for that reason; this test pins the collapse so a
-// later row change that makes them distinguishable has to revisit the wording.
-test('the stored row cannot distinguish a missing CODEOWNERS from one that matched nothing', () => {
+// #1523 AC1/AC2/AC4/AC5: the row now carries the bit the card asked for, so a
+// missing `CODEOWNERS` and a `CODEOWNERS` that matched nothing are different
+// packets and different sentences, and a fallback row with no reviewer claims no
+// recipient. This replaces the #1397 pin that recorded the collapse; deleting the
+// pin without asserting the new distinction is what the card forbids.
+test('#1523 AC1 the two no-rule causes are different packets and different sentences', () => {
   const missing = buildReviewPacket({ changedPaths: ['src/a.ts'], files: {}, maintainer: 'maintainer', load: {} })
   const unmatched = buildReviewPacket({
     changedPaths: ['src/a.ts'],
@@ -127,11 +126,72 @@ test('the stored row cannot distinguish a missing CODEOWNERS from one that match
     maintainer: 'maintainer',
     load: {},
   })
-  assert.deepEqual(missing, unmatched)
-  assert.equal(missing.fallbackReason, 'no-rule-maintainer-fallback')
-  assert.equal(missing.rulePath, null)
+  assert.notDeepEqual(missing, unmatched)
+  assert.equal(missing.fallbackReason, 'no-codeowners-file')
+  assert.equal(missing.reviewer, 'maintainer', 'the reviewer assignment does not move with the token')
+  assert.equal(unmatched.fallbackReason, 'no-rule-matched-paths')
+  assert.equal(unmatched.reviewer, 'maintainer')
+
+  const missingRow = routing({ required_owners: [], rule_path: null, rule_line: null, reviewer: 'maintainer', fallback_reason: 'no-codeowners-file', load_at_decision: null })
+  const unmatchedRow = routing({ required_owners: [], rule_path: null, rule_line: null, reviewer: 'maintainer', fallback_reason: 'no-rule-matched-paths', load_at_decision: null })
+
+  const zhMissing = page('zh', missingRow)
+  const zhUnmatched = page('zh', unmatchedRow)
+  assert.match(zhMissing, /没有 CODEOWNERS 文件/)
+  assert.match(zhMissing, /添加/)
+  assert.match(zhUnmatched, /规则没有认领/)
+  assert.doesNotMatch(zhUnmatched, /没有 CODEOWNERS 文件/, 'the matched-nothing sentence must not name the missing file')
+  assert.notEqual(zhMissing, zhUnmatched)
+
+  const enMissing = page('en', missingRow)
+  const enUnmatched = page('en', unmatchedRow)
+  assert.match(enMissing, /has no CODEOWNERS file/)
+  assert.match(enMissing, /add a CODEOWNERS file/)
+  assert.match(enUnmatched, /none of its rules claimed these paths/)
+  assert.doesNotMatch(enUnmatched, /has no CODEOWNERS file/)
+  assert.notEqual(enMissing, enUnmatched)
+})
+
+test('#1523 AC2 the old token keeps the merged wording and names the maintainer it carries', () => {
   const html = page('en', routing({ required_owners: [], rule_path: null, rule_line: null, reviewer: 'maintainer', fallback_reason: 'no-rule-maintainer-fallback', load_at_decision: null }))
   assert.match(html, /no CODEOWNERS rule matched/)
   assert.match(html, /claimed none of these paths/)
   assert.match(html, /maintainer/)
+})
+
+test('#1523 AC4 a fallback row with no reviewer claims no recipient, in both locales', () => {
+  const shapes = [
+    routing({ required_owners: [], rule_path: null, rule_line: null, reviewer: null, fallback_reason: 'no-rule-maintainer-fallback', load_at_decision: null }),
+    routing({ required_owners: [], rule_path: null, rule_line: null, reviewer: null, fallback_reason: 'routing-unavailable', load_at_decision: null }),
+  ]
+  for (const locale of ['zh', 'en'] as const) {
+    for (const shape of shapes) {
+      const html = page(locale, shape)
+      assert.doesNotMatch(html, /审核交给了|review assigned to/, `${locale} ${String(shape.fallback_reason)}: no recipient clause`)
+      assert.doesNotMatch(html, /review went to the maintainer|审核交给了维护者/, `${locale} ${String(shape.fallback_reason)}: no maintainer claim`)
+      assert.doesNotMatch(html, /<code>\s*<\/code>/, 'no empty recipient element')
+    }
+  }
+  const oldNull = page('en', shapes[0] ?? null)
+  assert.match(oldNull, /no CODEOWNERS rule matched/)
+  assert.match(oldNull, /the recorded row names no reviewer/)
+  const unavailable = page('en', shapes[1] ?? null)
+  assert.match(unavailable, /the routing read failed, so no decision was recorded/)
+})
+
+test('#1523 AC5 every fallback token names its own cause, so no row reaches the empty generic arm', () => {
+  const causes = [
+    ['no-codeowners-file', /no CODEOWNERS file/],
+    ['no-rule-matched-paths', /none of its rules claimed these paths/],
+    ['routing-unavailable', /routing read failed/],
+    ['owner-unavailable', /no owner was available/],
+    ['owner-overloaded', /open reviews had reached the limit/],
+    ['team-entry-unexpanded', /could not be expanded/],
+    ['routing-budget', /budget/],
+  ] as const
+  for (const [token, expected] of causes) {
+    const html = page('en', routing({ required_owners: [], rule_path: null, rule_line: null, reviewer: token === 'routing-unavailable' ? null : 'maintainer', fallback_reason: token, load_at_decision: null }))
+    assert.match(html, expected, `${token} must name its cause`)
+    assert.match(html, new RegExp(token), `${token} stays readable as the machine token`)
+  }
 })

@@ -43,11 +43,16 @@ or `deploy/` lands with whichever maintainer happens to pick it up.
    never recomputed from the live file, so a later `CODEOWNERS` edit cannot
    rewrite the answer an opened pull request was reviewed under.
 5. **The fallback vocabulary is fixed here.** `owner-unavailable`,
-   `owner-overloaded`, `no-rule-maintainer-fallback`, `team-entry-unexpanded`,
-   `routing-budget`. Exactly one may be set; it is set with the fallback reviewer
-   (the maintainer), or with `reviewer = null` for
-   `no-rule-maintainer-fallback`. An unmatched path or a missing file both name
-   the maintainer with `no-rule-maintainer-fallback`. `routing-budget` is the
+   `owner-overloaded`, `no-codeowners-file`, `no-rule-matched-paths`,
+   `no-rule-maintainer-fallback`, `team-entry-unexpanded`, `routing-budget`.
+   Exactly one may be set; it is set with the fallback reviewer (the maintainer),
+   or with `reviewer = null` for `no-rule-maintainer-fallback` and
+   `routing-unavailable`. Since #1523 a missing file and a file that claimed none
+   of the changed paths are different facts, so they carry different tokens:
+   `no-codeowners-file` (add a file) and `no-rule-matched-paths` (fix its rules).
+   `no-rule-maintainer-fallback` stays in the vocabulary because rows written
+   before the split still carry it, and it keeps the merged wording that names
+   both possibilities. `routing-budget` is the
    refusal to run an over-costly decision at all: the caps bound the parse, not
    the match, so the estimated DP slots (`Σ_rules (tokens+1) × (path+1)`) are
    checked first and an over-budget decision falls back to the maintainer and
@@ -111,9 +116,12 @@ The gate reads the row, never the live file, and applies these rules:
   `routing-budget` record a maintainer login on the row, and the gate lifts only
   when that login itself carries an `APPROVED` review; the merge then quotes
   `<token>:<login>`, and a renamed or deleted login refuses with
-  `OWNERSHIP_FALLBACK_NOT_APPROVED`. `no-rule-maintainer-fallback` lifts on the
-  recorded login's `APPROVED` review; a legacy row that named nobody
-  (`reviewer: null`) accepts any `APPROVED`, because the row named nobody.
+  `OWNERSHIP_FALLBACK_NOT_APPROVED`. `no-rule-maintainer-fallback` and its two
+  split tokens (`no-codeowners-file`, `no-rule-matched-paths`) take that same
+  no-rule arm: they lift on the recorded login's `APPROVED` review, and their
+  refusal detail is `<token>:@<login> (no rule matched)`; a legacy
+  `no-rule-maintainer-fallback` row that named nobody (`reviewer: null`) accepts
+  any `APPROVED`, because the row named nobody.
 - **`routing-budget` is an accepted residual, not a bug.** The budget stopped the
   matching before any owner was known, so the merge can go on the recorded
   login's approval while an owner of a touched path exists. Narrowing it further

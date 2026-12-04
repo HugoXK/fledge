@@ -91,8 +91,10 @@ function ownersDetail(owners: readonly string[], row: ReviewRoutingRow): string 
  *   `OWNERSHIP_APPROVAL_MISSING`, the code for "nothing here can approve this",
  *   and their detail says which half failed.
  * - A fallback token is a stand-in reviewer, never a pass (#1396 seat consensus).
- *   `no-rule-maintainer-fallback`, `owner-unavailable` and `routing-budget` lift
- *   only when the login the row records carries the `APPROVED` review;
+ *   `no-rule-maintainer-fallback`, its two split tokens (#1523
+ *   `no-codeowners-file` and `no-rule-matched-paths`), `owner-unavailable` and
+ *   `routing-budget` lift only when the login the row records carries the
+ *   `APPROVED` review;
  *   `owner-overloaded` names owners, so one of them must approve. A refusal names
  *   the requirement that failed, not who approved: `OWNERSHIP_FALLBACK_NOT_APPROVED`
  *   for the recorded login, `OWNERSHIP_APPROVAL_MISSING` for owners and teams.
@@ -176,7 +178,9 @@ export function ownershipBlock(input: OwnershipInput): OwnershipBlock {
   if (reviewer !== null && !notAuthor(reviewer)) {
     return { detail: null, code: null, fallback: null, exemption: `${token ?? 'none'}:@${reviewer}` }
   }
-  if (token === 'no-rule-maintainer-fallback') {
+  // #1523: the split tokens are the same no-rule decision, so they take this
+  // arm (and this detail shape) rather than the generic fallback arm below.
+  if (token === 'no-rule-maintainer-fallback' || token === 'no-codeowners-file' || token === 'no-rule-matched-paths') {
     // A row that named nobody — the column is nullable, and the writer can store
     // an empty login — stands on any approval at the tip.
     if (reviewer === null) {
