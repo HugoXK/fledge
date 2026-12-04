@@ -176,7 +176,10 @@ export function ownershipBlock(input: OwnershipInput): OwnershipBlock {
   if (reviewer !== null && !notAuthor(reviewer)) {
     return { detail: null, code: null, fallback: null, exemption: `${token ?? 'none'}:@${reviewer}` }
   }
-  if (token === 'no-rule-maintainer-fallback') {
+  // #1523: the packet now says which absence it saw, but the gate decision is the
+  // same one: a maintainer stands in, and anyone else's approval leaves the
+  // requirement unmet with the cause in the detail.
+  if (token === 'no-rule-maintainer-fallback' || token === 'no-codeowners-file' || token === 'no-rule-matched-paths') {
     // A row that named nobody — the column is nullable, and the writer can store
     // an empty login — stands on any approval at the tip.
     if (reviewer === null) {

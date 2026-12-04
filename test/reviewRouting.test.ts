@@ -41,17 +41,19 @@ test('an auth path names the matched owner, the rule file and its line', () => {
   assert.equal(decision.fallbackReason, null)
 })
 
-test('an unmatched path records the maintainer fallback by name', () => {
+// #1523: the two absences used to share one token; they now name the cause, so
+// this pair asserts the split rather than collapsing it.
+test('an unmatched path records the maintainer fallback by name, with its own cause', () => {
   const decision = packet({ changedPaths: ['README.md'] })
   assert.deepEqual(decision.requiredOwners, [])
   assert.equal(decision.reviewer, 'maintainer')
-  assert.equal(decision.fallbackReason, 'no-rule-maintainer-fallback')
+  assert.equal(decision.fallbackReason, 'no-rule-matched-paths')
   assert.equal(decision.rulePath, null)
 })
 
-test('a missing CODEOWNERS is the same maintainer fallback, not an error', () => {
+test('a missing CODEOWNERS is the maintainer fallback with its own cause, not an error', () => {
   const decision = packet({ files: {} })
-  assert.equal(decision.fallbackReason, 'no-rule-maintainer-fallback')
+  assert.equal(decision.fallbackReason, 'no-codeowners-file')
   assert.equal(decision.reviewer, 'maintainer')
 })
 

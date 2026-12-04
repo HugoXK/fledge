@@ -214,8 +214,11 @@ on replay instead of re-parsing the file, so a later `CODEOWNERS` edit cannot
 rewrite a decision an opened pull request was reviewed under. Only individual
 logins of the matched rule may be assigned; a `@org/team` entry is opaque (a
 team-only rule stores `team-entry-unexpanded`), an address has no GitHub identity
-(`owner-unavailable`), and an unmatched path or missing file names the
-maintainer with `no-rule-maintainer-fallback`. Load is `count(*)` over routing
+(`owner-unavailable`), and a missing `CODEOWNERS` file (`no-codeowners-file`) or
+one whose rules claimed none of the changed paths (`no-rule-matched-paths`) names
+the maintainer with the token that says which of the two happened. Rows written
+before #1523 keep `no-rule-maintainer-fallback`, whose sentence names both
+possibilities. Load is `count(*)` over routing
 rows whose review job is still queued or running; a reviewer at two open reviews
 is skipped only with `owner-overloaded` and the figure that triggered it. The
 dispatch identity is unchanged: #1396 makes the recorded owner's approval
