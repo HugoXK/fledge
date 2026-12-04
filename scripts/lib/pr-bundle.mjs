@@ -9,6 +9,21 @@
 
 /** A ref is `#` and digits with no leading zero, so one card has one spelling. */
 const REF = /^#([1-9]\d*)$/
+const FENCED = /^[ \t]*```[^\n]*\n[\s\S]*?^[ \t]*```[^\n]*(?=\n|$)/gm
+const INLINE = /`[^`\n]*`/g
+
+/**
+ * The body without its code spans: a fenced block keeps its newlines (so a line
+ * number in a refusal still means something) but loses its text, and an inline
+ * span disappears. Both shapes are prose about the grammar, never the grammar —
+ * the doc block this change adds is copy-pasteable, and a body that quotes it is
+ * documenting the rule, not claiming a bundle.
+ */
+export function withoutCode(body) {
+  return body
+    .replace(FENCED, (block) => block.replace(/[^\n]/g, ''))
+    .replace(INLINE, '')
+}
 const CLOSING_LINE = /(^|\n)[ \t]*Fixes\b([^\n]*)/g
 const BUNDLE_LINE = /(^|\n)[ \t]*Bundle:[ \t]*([^\n]*)/g
 const CARD_IN_TEXT = /#(\d+)\b/g
@@ -20,7 +35,7 @@ export function parseClosingRefs(body) {
   const refs = []
   const errors = []
   const seen = new Set()
-  for (const match of body.matchAll(CLOSING_LINE)) {
+  for (const match of withoutCode(body).matchAll(CLOSING_LINE)) {
     const value = match[2] ?? ''
     let found = 0
     for (const card of value.matchAll(CARD_IN_TEXT)) {
@@ -38,7 +53,10 @@ export function parseClosingRefs(body) {
       refs.push(number)
       found += 1
     }
-    if (found === 0 && value.trim() !== '') {
+    if (found === 0 && value.includes('#')) {
+      // A line that opens with the word and carries no `#` is a sentence —
+      // "Fixes the flaky test by …" — and refusing it would fail a body that
+      // closes nothing at all. Only a claimed ref that does not parse is an error.
       errors.push(`a "Fixes" line names no card: "Fixes${value}"`)
     }
   }
@@ -47,7 +65,7 @@ export function parseClosingRefs(body) {
 
 /** The one `Bundle:` header, or the errors that make the body's set unreadable. */
 export function parseBundle(body) {
-  const lines = [...body.matchAll(BUNDLE_LINE)]
+  const lines = [...withoutCode(body).matchAll(BUNDLE_LINE)]
   if (lines.length === 0) return { present: false, refs: [], errors: [] }
   const errors = []
   if (lines.length > 1) return { present: true, refs: [], errors: ['exactly one "Bundle:" line is allowed'] }

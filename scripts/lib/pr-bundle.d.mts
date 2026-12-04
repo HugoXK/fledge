@@ -21,6 +21,8 @@ export interface Bundle {
 
 export const BUNDLE_MAX: number
 
+export function withoutCode(body: string): string
+
 export function parseClosingRefs(body: string): ClosingRefs
 
 export function parseBundle(body: string): Bundle

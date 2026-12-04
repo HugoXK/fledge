@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { json, startFakeServer } from './helpers.js'
 import { bodyHashes } from '../scripts/lib/issue-body-hash.mjs'
-import { parseBundle } from '../scripts/lib/pr-bundle.mjs'
+import { parseBundle, parseClosingRefs } from '../scripts/lib/pr-bundle.mjs'
 
 const execFileAsync = promisify(execFile)
 const lintScript = fileURLToPath(new URL('../scripts/pr-lint.mjs', import.meta.url))
@@ -264,4 +264,34 @@ test('two "Bundle:" lines are refused as one unreadable set', () => {
   const parsed = parseBundle('Bundle: #1, #2\nBundle: #3, #4')
   assert.equal(parsed.present, true)
   assert.match(parsed.errors.join(' '), /exactly one "Bundle:" line/)
+})
+
+// --- the parser reads the claim, not the prose ------------------------------
+//
+// The reviewer's counterexample: a body whose paragraph opens with the word
+// closes nothing, and the first version refused it because it treated every
+// `Fixes` line as a malformed claim.
+test('a sentence that opens with "Fixes" is prose, not a claim', async () => {
+  assert.deepEqual(parseClosingRefs('Fixes the flaky test by relaxing the timeout.'), { refs: [], errors: [], present: false })
+  const body = signed('Fixes the flaky test by relaxing the timeout.\n\nNo-issue: prose only')
+  const { code, output } = await lintWith(fixture(body, new Map()))
+  assert.equal(code, 0, output)
+})
+
+test('a claimed ref that does not parse is still an error', () => {
+  const parsed = parseClosingRefs('Fixes #')
+  assert.equal(parsed.present, false)
+  assert.match(parsed.errors.join(' '), /names no card/)
+})
+
+test('a code span quoting the grammar is documentation, not a claim', async () => {
+  const fenced = 'Bundle: #1, #2\n'
+  assert.deepEqual(parseBundle('Example:\n\n```\n' + fenced + '```\n'), { present: false, refs: [], errors: [] })
+  assert.deepEqual(parseBundle('Quote `Bundle: #1, #2` inline.'), { present: false, refs: [], errors: [] })
+  // A fenced block does not hide a real claim outside it.
+  assert.deepEqual(parseClosingRefs('Docs:\n\n```\nFixes #9\n```\n\nFixes #1, #2').refs, [1, 2])
+
+  const body = signed('No-issue: documents the gate\n\n```\nBundle: #1421, #1433\nFixes #1421, #1433\n```')
+  const { code, output } = await lintWith(fixture(body, new Map()))
+  assert.equal(code, 0, output)
 })
