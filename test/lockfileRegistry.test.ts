@@ -26,9 +26,9 @@ test('an entry resolved from a host that is not the registry is a finding, and t
   assert.equal(findings[0].entry, 'node_modules/pg')
   assert.equal(findings[0].host, 'registry.example.com')
   const line = describeFinding(findings[0])
-  assert.match(line, /node_modules\/pg/)
-  assert.match(line, /registry\.example\.com/)
-  assert.match(line, new RegExp(ALLOWED_HOSTS[0].replace(/\./g, '\\.')), 'the allowlist is named, so the fix is obvious')
+  assert.ok(line.includes('node_modules/pg'), 'the entry is named')
+  assert.ok(line.includes('registry.example.com'), 'the offending host is named')
+  assert.ok(line.includes(ALLOWED_HOSTS[0]), 'the allowlist is named, so the fix is obvious')
 })
 
 test('an entry that names a tarball but carries no integrity is a finding', () => {
