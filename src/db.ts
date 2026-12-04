@@ -7935,7 +7935,7 @@ export class Store {
     this.run('UPDATE webhook_deliveries SET status = ?, processed_at = ?, error = ? WHERE delivery_id = ?', status, nowIso(), error === null ? null : error.slice(0, 1000), deliveryId)
   }
 
-  cleanupOrphans(): { retries: number; followups: number; refusals: number; jobEvents: number; instances: number } {
+  cleanupOrphans(): { retries: number; followups: number; jobEvents: number; instances: number } {
     const jobs = new Set(this.all<{ id: string }>('SELECT id FROM jobs').map((row) => row.id))
     const repos = new Set(this.all<{ id: string }>('SELECT id FROM repos').map((row) => row.id))
     let retries = 0
@@ -7945,19 +7945,10 @@ export class Store {
       retries += 1
     }
     let followups = 0
-    for (const row of this.listSettings('merge_reconcile:')) {
-      if (jobs.has(row.key.slice('merge_reconcile:'.length))) continue
+    for (const prefix of ['merge_reconcile:', 'merge_refusal:']) for (const row of this.listSettings(prefix)) {
+      if (jobs.has(row.key.slice(prefix.length))) continue
       this.deleteSetting(row.key)
       followups += 1
-    }
-    // #1521: a refusal record belongs to the job that produced it; deleting the
-    // job reclaims it, and no retention window does.
-    let refusals = 0
-    for (const row of this.listSettings('merge_refusal:')) {
-      const jobId = row.key.split(':')[1] ?? ''
-      if (jobs.has(jobId)) continue
-      this.deleteSetting(row.key)
-      refusals += 1
     }
     for (const row of this.listSettings('pending_followup:')) {
       const repoId = row.key.split(':')[1] ?? ''
@@ -7968,7 +7959,7 @@ export class Store {
     const jobEvents = this.runChanges('DELETE FROM job_events WHERE job_id NOT IN (SELECT id FROM jobs)')
     const instances = this.runChanges('DELETE FROM repo_instances WHERE repo_id NOT IN (SELECT id FROM repos)')
     this.deleteExpiredJobTokens()
-    return { retries, followups, refusals, jobEvents, instances }
+    return { retries, followups, jobEvents, instances }
   }
 
   /**

@@ -757,7 +757,7 @@ test('#1521 AC1 — deleting the job reclaims the refusal key', async () => {
     s.store.run('DELETE FROM jobs WHERE id = ?', s.job.id)
     const swept = s.store.cleanupOrphans()
     assert.equal(s.store.getSetting(key), undefined, 'the orphan walk reclaims a refusal key whose job is gone')
-    assert.equal(swept.refusals, 1)
+    assert.ok(swept.followups >= 1, 'the walk reclaimed the refusal key alongside the reconcile key')
   } finally {
     await s.close()
   }
