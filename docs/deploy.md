@@ -2315,10 +2315,11 @@ node scripts/receipt.mjs --tag v0.6.1 --out /tmp/receipt.json --evidence /tmp/pr
 trailing newline — so a signature over the file is stable and a second run over
 the same tree is byte-identical. The payload carries the tag, the commit the tag
 resolves to, one SHA-256 per file under `dist/`, the digest of
-`.github/agent/risk-rules.json` (`--rules <path>` overrides it) and, when
-`--evidence` names a JSON export of the promotion rows, that file's digest and
-its row count. Without `--evidence` the field is `null` rather than a guess:
-binding the rows to the decision is a later slice, not this one.
+`.github/agent/risk-rules.json` (`--rules <path>` overrides it, and the file has
+to resolve inside the tree) and, when `--evidence` names a JSON export of the
+promotion rows, that file's digest and its row count. Without `--evidence` the
+field is `null` rather than a guess: binding the rows to the decision is a later
+slice, not this one.
 
 The canonicaliser signs what it can show, so a value JSON cannot carry is
 refused instead of rewritten: `undefined`, `NaN`, `±Infinity`, a `BigInt`, a
@@ -2335,6 +2336,25 @@ ok
 
 A changed tree is named, not summarized: `mismatch dist/<file>` for a modified,
 added or missing artifact and `mismatch rules` for a changed rules file, with
-exit 1. Exit 2 is a refusal — a tag that is not a commit, a missing or empty
-`dist/`, a missing rules or evidence file. `--root <dir>` checks a tree other
-than the working directory, and `--verify` never reads a key.
+exit 1. Exit 2 is a refusal — an incomplete build invocation, and for every
+receipt shape below the prose names what was refused:
+
+- a tag that is not a commit, a `--verify` path that does not exist, or a
+  receipt that is not JSON or not an object;
+- a missing `dist/`, or a tree whose walk binds no artifact at all — an empty
+  `dist/` and a receipt carrying `artifacts: {}` agree with each other and prove
+  nothing, which is why the writer refuses the same tree;
+- `artifacts` that is not an object: an array, `null`, a number or a boolean is
+  a malformed payload, never "no artifacts";
+- no rules file, a `rules.path` that is not a regular file (a directory passes
+  a bare existence check and then throws `EISDIR`), or a `rules.path` that
+  resolves outside `--root` — the prose names it `rules-outside-root`, and
+  both escapes count: a literal `..` segment, and a symlink whose target leaves
+  the tree after `realpath`. A receipt binds only evidence the tree holds;
+- a row count that cannot be taken: a `--evidence` path that does not exist or
+  is not JSON, or JSON that is neither an array nor an object with a `rows`
+  array. The build refuses with `cannot count rows of <path>` instead of signing
+  a guessed `1`.
+
+`--root <dir>` checks a tree other than the working directory, and `--verify`
+never reads a key.
