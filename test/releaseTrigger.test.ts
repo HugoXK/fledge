@@ -140,10 +140,16 @@ test('a manual dispatch is evaluated like a schedule, so the summary can say wha
   assert.equal(decideTrigger(base({ event: 'workflow_dispatch' })).plan, true)
 })
 
-test('a manual dispatch on a day that is not Friday is a deliberate midweek cut and still plans', () => {
+test('a midweek dispatch in a week that has not shipped is the catch-up and plans', () => {
   const decision = decideTrigger(base({ event: 'workflow_dispatch', now: '2026-11-11T03:00:00Z', lastTagCommittedAt: '2026-11-05T03:00:00Z' }))
   assert.equal(decision.plan, true)
   assert.match(decision.reason, /^slot-open/)
+})
+
+test('a midweek dispatch in a week that already shipped is refused: one release a week', () => {
+  const decision = decideTrigger(base({ event: 'workflow_dispatch', now: '2026-11-11T03:00:00Z', lastTagCommittedAt: '2026-11-07T13:00:00Z' }))
+  assert.equal(decision.plan, false)
+  assert.match(decision.reason, /^slot-shipped/)
 })
 
 test('an unreadable tag time fails closed: a slot that cannot be judged does not ship', () => {

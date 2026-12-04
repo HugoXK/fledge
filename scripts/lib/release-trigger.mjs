@@ -142,7 +142,9 @@ export function decideTrigger(input = {}) {
   // dispatch before its own Friday's boundary can only create a release commit
   // for the previous week's slot, so it is refused here as well as in the
   // trigger script; the scheduled run remains the fallback for the slot. A
-  // dispatch on any other weekday is a deliberate manual cut and is allowed.
+  // dispatch on any other weekday is still judged against that week's boundary:
+  // before the week shipped it is the catch-up, and after it shipped the
+  // `slot-shipped` check below refuses a second release.
   const at = new Date(String(now))
   const todayBoundary = slotOfUtcWeek(at)
   const today = new Date(todayBoundary).toISOString()

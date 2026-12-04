@@ -275,6 +275,28 @@ test('the driver posts nothing on a day that shipped, and nothing on a dry run',
   }
 })
 
+test('the driver reads a midweek catch-up plan: a declined week is declined, not called a miss', async () => {
+  const recorded: Recorded = { posts: [] }
+  const zip = zipOf({ 'release-plan.json': `${JSON.stringify(PUBLISHED_DECLINED)}\n` })
+  // Tuesday after the Friday slot: the catch-up run is inside the week, not
+  // inside the first 24 hours. A one-day read window dropped it, so the plan
+  // came back null and the week was reported as a miss.
+  const server = await serve(recorded, {
+    date: 'Tue, 24 Nov 2026 03:42:41 GMT',
+    runs: [run(45311131982, 'push', '2026-11-24T02:16:15Z')],
+    planZip: zip,
+  })
+  try {
+    const result = await drive(server.url)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /declined/)
+    assert.match(result.stdout, /not-enough-features/)
+    assert.equal(recorded.posts.length, 0)
+  } finally {
+    await server.close()
+  }
+})
+
 test('the driver refuses to run without an API Date and never falls back to the host clock', async () => {
   const recorded: Recorded = { posts: [] }
   const server = await startFakeServer((request: IncomingMessage, response: ServerResponse) => {

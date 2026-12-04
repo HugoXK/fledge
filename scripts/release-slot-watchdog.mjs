@@ -74,7 +74,10 @@ function runsInWindow(runs, apiDate) {
   const window = slotFor(apiDate, GRACE_MINUTES)
   if (window === null) return []
   const from = Date.parse(window.slot)
-  const to = from + 24 * 60 * 60 * 1000
+  // The slot is weekly (ADR 0030): a catch-up run may land days after Friday
+  // noon, and its plan artifact is what tells a declined week from a missed one.
+  // A one-day window dropped every such run and read a declined week as a miss.
+  const to = from + 7 * 24 * 60 * 60 * 1000
   return runs.filter((run) => {
     const created = Date.parse(String(run?.created_at ?? ''))
     return !Number.isNaN(created) && created >= from && created < to
