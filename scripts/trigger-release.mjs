@@ -18,11 +18,18 @@
 // never as a missed slot: "we could not look" is a different fact from "nobody
 // came".
 
+import { slotFor } from './lib/release-slot-watchdog.mjs'
+
 const WORKFLOW = 'daily-release.yml'
 const SLOT_WEEKDAY_UTC = 5
 const SLOT_HOUR_UTC = 12
 const DEADLINE_MINUTES = 5
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+/** One page of the runs API is 50 here, and a full page is refused rather than
+ * read as the whole window: a silently truncated read would answer a slot from
+ * half its runs. */
+const PER_PAGE = 50
+const MINUTE_MS = 60_000
 
 function fail(message) {
   process.stderr.write(`trigger-release: ${message}\n`)
@@ -54,9 +61,20 @@ export async function dispatchRelease({ repo, token, fetchImpl = globalThis.fetc
 
 /** The most recent runs of the release workflow, newest first. A failed read
  * throws: the caller must be able to tell "unreadable" from "nobody came". */
-export async function readReleaseRuns({ repo, token, fetchImpl = globalThis.fetch, workflow = WORKFLOW, sinceIso }) {
+function runOf(entry) {
+  return typeof entry?.id === 'number' && typeof entry?.created_at === 'string'
+    ? [{ id: entry.id, event: typeof entry.event === 'string' ? entry.event : '', createdAt: entry.created_at, conclusion: typeof entry.conclusion === 'string' ? entry.conclusion : null }]
+    : []
+}
+
+/** The most recent runs of the release workflow inside `[sinceIso, untilIso)`,
+ * plus whether that page can be the whole window. `complete: false` means the
+ * window returned a full page, so the caller must refuse to answer rather than
+ * read a truncated list as all of it (#1325 AC2). A failed read throws: the
+ * caller must be able to tell "unreadable" from "nobody came". */
+export async function readReleaseWindow({ repo, token, fetchImpl = globalThis.fetch, workflow = WORKFLOW, sinceIso, untilIso }) {
   if (typeof token !== 'string' || token === '') throw new Error('GITHUB_TOKEN is required')
-  const query = `per_page=50${sinceIso === undefined ? '' : `&created=${encodeURIComponent(`>=${sinceIso}`)}`}`
+  const query = `per_page=${String(PER_PAGE)}${sinceIso === undefined ? '' : `&created=${encodeURIComponent(`>=${sinceIso}`)}`}`
   const response = await fetchImpl(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?${query}`, {
     method: 'GET',
     headers: headers(token),
@@ -66,10 +84,20 @@ export async function readReleaseRuns({ repo, token, fetchImpl = globalThis.fetc
     throw new Error(`run list answered ${String(response.status)}${text === '' ? '' : `: ${text.slice(0, 200)}`}`)
   }
   const body = JSON.parse(await response.text())
-  const runs = Array.isArray(body?.workflow_runs) ? body.workflow_runs : []
-  return runs.flatMap((entry) => (typeof entry?.id === 'number' && typeof entry?.created_at === 'string'
-    ? [{ id: entry.id, event: typeof entry.event === 'string' ? entry.event : '', createdAt: entry.created_at, conclusion: typeof entry.conclusion === 'string' ? entry.conclusion : null }]
-    : []))
+  const entries = Array.isArray(body?.workflow_runs) ? body.workflow_runs : []
+  const from = sinceIso === undefined ? Number.NEGATIVE_INFINITY : Date.parse(String(sinceIso))
+  const until = untilIso === undefined ? Number.POSITIVE_INFINITY : Date.parse(String(untilIso))
+  const runs = entries.flatMap(runOf).filter((entry) => {
+    const at = Date.parse(entry.createdAt)
+    return at >= from && at < until
+  })
+  return { runs, complete: entries.length < PER_PAGE }
+}
+
+/** The most recent runs of the release workflow, newest first. */
+export async function readReleaseRuns({ repo, token, fetchImpl = globalThis.fetch, workflow = WORKFLOW, sinceIso }) {
+  const { runs } = await readReleaseWindow({ repo, token, fetchImpl, workflow, sinceIso })
+  return runs
 }
 
 /** Whether a dispatch at `now` is allowed: this week's Friday 12:00Z boundary
@@ -135,33 +163,98 @@ export function slotWindow(now) {
   return { boundary: iso(boundary), deadline: iso(boundary + DEADLINE_MINUTES * 60_000) }
 }
 
+/** One slot's boundary, deadline and read window. The read window runs from five
+ * minutes before this slot's boundary to five minutes before the next slot's, so
+ * adjacent windows abut: every run belongs to exactly one slot, and a dispatch a
+ * few seconds early is named once, by the slot it precedes (#1325 AC2). */
+export function slotBounds(slot) {
+  const slotMs = Date.parse(String(slot))
+  const lead = DEADLINE_MINUTES * MINUTE_MS
+  return {
+    slotMs,
+    boundary: iso(slotMs),
+    deadline: iso(slotMs + lead),
+    readFrom: iso(slotMs - lead),
+    readUntil: iso(slotMs + WEEK_MS - lead),
+  }
+}
+
+/** A slot the caller named, or null when the name is not a slot boundary. The
+ * rule stays `slotFor`'s: a name is checked against it, never re-derived here. */
+function namedSlot(value) {
+  const at = Date.parse(String(value ?? ''))
+  if (!Number.isFinite(at)) return null
+  const placed = slotFor(iso(at))
+  return placed !== null && Date.parse(placed.slot) === at ? placed : null
+}
+
+/** The exit contract (#1325 AC8): 0 = the slot passed, 1 = it failed, 2 = no
+ * judgement — an unreadable read, a truncated window, an unplaceable name, or a
+ * named slot that has not opened yet. The stdout state string tells them apart. */
+export const SLOT_EXIT_CODES = {
+  'slot-dispatched': 0,
+  'slot-pending': 0,
+  'slot-future': 2,
+  'slot-late': 1,
+  'slot-missed': 1,
+}
+
 /**
- * What the slot looks like, from the runs and the clock:
- * - `slot-dispatched` — a workflow_dispatch run landed inside [12:00Z, 12:05Z];
- * - `slot-pending` — the deadline has not passed yet, so nothing has failed;
- * - `slot-late` — no dispatch, but a run filled the slot later: the fallback,
- *   named as such rather than counted as the promise kept;
- * - `slot-missed` — no dispatch and no run at all: nobody came.
+ * What one slot looks like, from the runs and the clock (#1325). The rows are
+ * read in this order and the first match decides:
+ * - `slot-dispatched` — a workflow_dispatch run landed inside [S − 5min, S + 5min];
+ * - `slot-future` — no dispatch, and the slot has not opened: no judgement, and
+ *   not a pass either, so an unborn slot can never read as a miss;
+ * - `slot-pending` — no dispatch, the slot has opened, its deadline has not passed;
+ * - `slot-late` — no dispatch, the deadline has passed, and a run filled the read
+ *   window later: the fallback, named by its **earliest** run rather than counted
+ *   as the promise kept;
+ * - `slot-missed` — no dispatch and no run anywhere in the window: nobody came.
+ *
+ * The window comes from the slot — `slotFor(now).slot` when the caller names
+ * none — so a host clock offset (#758) may only change whether the slot is still
+ * `slot-future`, never whether a real dispatch landed. `deadlineMinutes` is the
+ * five-minute promise, not a tolerance: it moves the deadline and row 3, and
+ * leaves the read window alone.
  */
-export function releaseSlotVerdict({ runs, now, deadlineMinutes = DEADLINE_MINUTES }) {
+export function releaseSlotVerdict({ runs, now, slot, deadlineMinutes = DEADLINE_MINUTES }) {
   const nowMs = Date.parse(String(now))
-  const { boundary } = slotWindow(now)
-  const boundaryMs = Date.parse(boundary)
-  const deadlineMs = boundaryMs + deadlineMinutes * 60_000
+  const placed = slot === undefined || slot === null ? slotFor(String(now)) : namedSlot(slot)
+  if (placed === null || !Number.isFinite(nowMs)) {
+    throw new Error(`cannot place ${slot === undefined || slot === null ? String(now) : String(slot)} against a Friday 12:00Z slot`)
+  }
+  const bounds = slotBounds(placed.slot)
+  const deadlineMs = bounds.slotMs + deadlineMinutes * MINUTE_MS
+  const lead = DEADLINE_MINUTES * MINUTE_MS
   const list = Array.isArray(runs) ? runs : []
-  const created = (run) => Date.parse(String(run?.createdAt))
-  const dispatch = list.find((run) => run.event === 'workflow_dispatch' && Number.isFinite(created(run)) && created(run) >= boundaryMs && created(run) <= deadlineMs)
+  const created = (entry) => Date.parse(String(entry?.createdAt))
+  // The read window is half-open at both ends; the dispatch predicate is closed
+  // at the deadline, which is the five-minute promise read literally.
+  const inReadWindow = (entry) => {
+    const at = created(entry)
+    return Number.isFinite(at) && at >= bounds.slotMs - lead && at < bounds.slotMs + WEEK_MS - lead
+  }
+  const inDispatchWindow = (entry) => {
+    const at = created(entry)
+    return Number.isFinite(at) && at >= bounds.slotMs - lead && at <= deadlineMs
+  }
+  const dispatch = list.find((entry) => entry.event === 'workflow_dispatch' && inDispatchWindow(entry))
   if (dispatch !== undefined) {
-    return { state: 'slot-dispatched', event: 'workflow_dispatch', boundary: iso(boundaryMs), deadline: iso(deadlineMs), run: dispatch }
+    return { state: 'slot-dispatched', event: 'workflow_dispatch', boundary: bounds.boundary, deadline: iso(deadlineMs), run: dispatch }
+  }
+  if (nowMs < bounds.slotMs) {
+    return { state: 'slot-future', event: null, boundary: bounds.boundary, deadline: iso(deadlineMs), run: null }
   }
   if (nowMs < deadlineMs) {
-    return { state: 'slot-pending', event: null, boundary: iso(boundaryMs), deadline: iso(deadlineMs), run: null }
+    return { state: 'slot-pending', event: null, boundary: bounds.boundary, deadline: iso(deadlineMs), run: null }
   }
-  const fallback = list.find((run) => Number.isFinite(created(run)) && created(run) >= boundaryMs)
-  if (fallback !== undefined) {
-    return { state: 'slot-late', event: fallback.event, boundary: iso(boundaryMs), deadline: iso(deadlineMs), run: fallback }
+  const filled = list
+    .filter(inReadWindow)
+    .reduce((earliest, entry) => (earliest === null || created(entry) < created(earliest) ? entry : earliest), null)
+  if (filled !== null) {
+    return { state: 'slot-late', event: filled.event, boundary: bounds.boundary, deadline: iso(deadlineMs), run: filled }
   }
-  return { state: 'slot-missed', event: null, boundary: iso(boundaryMs), deadline: iso(deadlineMs), run: null }
+  return { state: 'slot-missed', event: null, boundary: bounds.boundary, deadline: iso(deadlineMs), run: null }
 }
 
 /**
@@ -186,30 +279,67 @@ export function slotRecovery(verdict) {
   return `release-slot-recovery: ${closed}. Recover the release with a catch-up dispatch for this week — the 13:00Z Friday schedule is the workflow's catch-up cron, or dispatch it by hand with \`workflow_dispatch\`; the red clears at the next 12:10Z Friday schedule, which judges the next slot.`
 }
 
+/** The `--check-slot` read for one slot: the slot the caller named, or the one
+ * that governs `now`. `payload` is the stdout line; `message` is set instead
+ * when the slot could not be judged at all, because a verdict and "we could not
+ * look" are different facts and both keep exit 2 apart from a red slot. */
+export async function checkSlot({ repo, token, fetchImpl = globalThis.fetch, now = new Date().toISOString(), slot }) {
+  const placed = slot === undefined || slot === null ? slotFor(String(now)) : namedSlot(slot)
+  if (placed === null) {
+    return { exitCode: 2, payload: null, verdict: null, recovery: null, message: `${slot === undefined || slot === null ? String(now) : String(slot)} is not a Friday 12:00Z slot boundary` }
+  }
+  const bounds = slotBounds(placed.slot)
+  let read
+  try {
+    read = await readReleaseWindow({ repo, token, fetchImpl, sinceIso: bounds.readFrom, untilIso: bounds.readUntil })
+  } catch (error) {
+    return { exitCode: 2, payload: null, verdict: null, recovery: null, message: error instanceof Error ? error.message : String(error) }
+  }
+  if (!read.complete) {
+    return {
+      exitCode: 2,
+      payload: null,
+      verdict: null,
+      recovery: null,
+      message: `the [${bounds.readFrom}, ${bounds.readUntil}) window returned a full page of ${String(PER_PAGE)} runs, so the read may be truncated`,
+    }
+  }
+  const verdict = releaseSlotVerdict({ runs: read.runs, now, slot: placed.slot })
+  return {
+    exitCode: SLOT_EXIT_CODES[verdict.state],
+    payload: { state: verdict.state, boundary: verdict.boundary, deadline: verdict.deadline, event: verdict.event, run: verdict.run === null ? null : verdict.run.id },
+    verdict,
+    recovery: slotRecovery(verdict),
+    message: null,
+  }
+}
+
+/** The `--slot <ISO>` value, or undefined when the flag is absent. A flag with
+ * no value is named rather than defaulting to `now`'s slot. */
+function namedSlotArgument() {
+  const index = process.argv.indexOf('--slot')
+  if (index === -1) return undefined
+  const value = process.argv[index + 1]
+  return value === undefined || value.startsWith('--') ? null : value
+}
+
 async function main() {
   const repo = String(process.env.GITHUB_REPOSITORY ?? '')
   const token = String(process.env.GITHUB_TOKEN ?? '')
   if (repo === '') fail('GITHUB_REPOSITORY is not set')
   if (token === '') fail('GITHUB_TOKEN is not set')
   if (process.argv.includes('--check-slot')) {
-    const now = new Date().toISOString()
-    // The slot is weekly, so a reading on any day of the week must still see the
-    // Friday dispatch that opened it. 24 hours was enough for a daily slot and
-    // would make a midweek check call a kept promise a miss.
-    const sinceIso = new Date(Date.parse(now) - 8 * 24 * 60 * 60 * 1000).toISOString()
-    let runs
-    try {
-      runs = await readReleaseRuns({ repo, token, sinceIso })
-    } catch (error) {
-      process.stdout.write(`release-slot: unreadable ${error instanceof Error ? error.message : String(error)}\n`)
+    const slot = namedSlotArgument()
+    if (slot === null) {
+      process.stdout.write('release-slot: unreadable --slot needs an ISO instant\n')
       process.exit(2)
     }
-    const verdict = releaseSlotVerdict({ runs, now })
-    const line = { state: verdict.state, boundary: verdict.boundary, deadline: verdict.deadline, event: verdict.event, run: verdict.run === null ? null : verdict.run.id }
-    process.stdout.write(`release-slot: ${JSON.stringify(line)}\n`)
-    const recovery = slotRecovery(verdict)
-    if (recovery !== null) process.stdout.write(`${recovery}\n`)
-    process.exit(verdict.state === 'slot-dispatched' || verdict.state === 'slot-pending' ? 0 : 1)
+    const now = new Date().toISOString()
+    const result = await checkSlot({ repo, token, now, slot })
+    if (result.message !== null) process.stdout.write(`release-slot: unreadable ${result.message}\n`)
+    else process.stdout.write(`release-slot: ${JSON.stringify(result.payload)}\n`)
+    if (result.recovery !== null) process.stdout.write(`${result.recovery}\n`)
+    process.exit(result.exitCode)
   }
   try {
     const result = await dispatchWithProof({ repo, token })
