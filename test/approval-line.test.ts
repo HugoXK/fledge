@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -292,17 +294,64 @@ test('#1514: the CLI classifies with classify(), not the escalations-only half',
   assert.ok(!cli.includes('tierForChanges'), 'the escalations-only half never applies the T3 diff patterns')
 })
 
-test('the bootstrap branch refuses with bootstrap-no-matcher before the matcher runs', () => {
+// The bootstrap branch is a shell, not a YAML string: the guard only counts if
+// `bash` prints the notice and exits 0 when the base has no matcher, and only
+// counts as a guard if the matcher still runs when it does. Reading the workflow
+// text passed while the shell was broken (#1555), so this extracts the `run:`
+// block and executes it.
+function approvalLineRunBlock(): string {
   const workflow = readFileSync(join(import.meta.dirname, '..', '.github', 'workflows', 'approval-line.yml'), 'utf8')
-  assert.ok(
-    workflow.includes('approval-line: FAIL — bootstrap-no-matcher: the base ref does not carry the matcher yet'),
-    'the guard names its own code, so a green run on a T3 tip nobody judged is impossible',
-  )
-  const guard = workflow.indexOf('bootstrap-no-matcher')
-  const run = workflow.indexOf('node scripts/approval-line.mjs')
-  assert.ok(guard > 0 && run > 0, 'both the guard and the matcher call must exist')
-  assert.ok(guard < run, 'the guard must come before the matcher call')
-  const before = workflow.slice(0, run)
-  assert.ok(before.includes('scripts/approval-line.mjs') && before.includes('scripts/lib/approval-line.mjs'))
-  assert.ok(!/bootstrap:[^a-z-]/.test(workflow), 'the old bootstrap code is gone')
+  const lines = workflow.split('\n')
+  const start = lines.findIndex((line) => /^\s+run: \|\s*$/.test(line))
+  assert.notEqual(start, -1, 'the workflow must carry a literal run block')
+  const indent = /^(\s*)/.exec(lines[start]!)![1]!.length
+  const body: string[] = []
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() !== '' && /^(\s*)/.exec(line)![1]!.length <= indent) break
+    body.push(line.slice(Math.min(indent + 2, line.length)))
+  }
+  while (body.length > 0 && body[body.length - 1]!.trim() === '') body.pop()
+  return `${body.join('\n')}\n`
+}
+
+test('the bootstrap branch skips with exit 0 without a matcher, and reaches the matcher when the base has one', () => {
+  const script = approvalLineRunBlock()
+  const dir = mkdtempSync(join(tmpdir(), 'approval-line-bootstrap-'))
+  const summary = join(dir, 'summary.md')
+  const run = () =>
+    spawnSync('bash', ['-c', script], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_TOKEN: 'test-token', GITHUB_STEP_SUMMARY: summary },
+    })
+  try {
+    // (a) The base ref predates the matcher: notice on stdout, constant summary,
+    // exit 0. This is the once-only skip, and it must not print a refusal.
+    rmSync(summary, { force: true })
+    const boot = run()
+    assert.equal(boot.status, 0, boot.stdout + boot.stderr)
+    assert.match(boot.stdout, /^approval-line: SKIP — bootstrap-no-matcher: /m)
+    assert.ok(!boot.stdout.includes('approval-line: FAIL'), 'the bootstrap run is a skip, not a refusal')
+    assert.ok(!boot.stderr.includes('approval-line: FAIL'), 'the bootstrap run writes no refusal to stderr')
+    assert.equal(readFileSync(summary, 'utf8'), 'approval-line: SKIP (bootstrap)\n')
+
+    // (b) With both base files present the guard must not swallow the run: the
+    // stub's exit code is the one the job gets.
+    mkdirSync(join(dir, 'scripts', 'lib'), { recursive: true })
+    writeFileSync(join(dir, 'scripts', 'lib', 'approval-line.mjs'), 'export const stub = 1\n')
+    writeFileSync(join(dir, 'scripts', 'approval-line.mjs'), 'process.exit(7)\n')
+    const strict = run()
+    assert.equal(strict.status, 7, strict.stdout + strict.stderr)
+
+    // (c) The CLI imports the library at its first lines, so a base with only the
+    // CLI still cannot decide: half the matcher is no matcher.
+    rmSync(join(dir, 'scripts', 'lib', 'approval-line.mjs'))
+    rmSync(summary, { force: true })
+    const half = run()
+    assert.equal(half.status, 0, half.stdout + half.stderr)
+    assert.match(half.stdout, /^approval-line: SKIP — bootstrap-no-matcher: /m)
+    assert.equal(readFileSync(summary, 'utf8'), 'approval-line: SKIP (bootstrap)\n')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

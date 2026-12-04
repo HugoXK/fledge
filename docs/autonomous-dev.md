@@ -664,11 +664,20 @@ change. A changed file the API returned without a patch — a binary, or a diff 
 large to inline — refuses with `no-patch` and the path instead of falling
 through to T1/T2.
 
-The pull request that introduces the check cannot pass it: the workflow reads
+The pull request that introduces the check cannot decide it: the workflow reads
 the base commit, and that base predates `scripts/approval-line.mjs`. That one run
-fails closed with `bootstrap-no-matcher` before the matcher is called — it never
-exits 0, because a green run on a T3 tip nobody judged would be a false green on
-the check that gates T3. From the next pull request on, the matcher comes from
+prints the bootstrap notice and exits 0, once:
+
+| base carries `scripts/approval-line.mjs` | this pull request's run must |
+|---|---|
+| **no** (the pull request installing the check, and only that one) | print the bootstrap notice, `exit 0` |
+| **yes** (every run after the check merges) | decide, and `exit 1` on a bad approval line |
+
+A required context that can never be green on the pull request installing it is a
+trap, so the installing run is the single deliberate skip instead of a red. As
+landed, this check is green at a T3 tip with no approval line, once, on this pull
+request; `approval-line` must not join `main`'s required contexts until the
+approver-model card lands. From the next pull request on, the matcher comes from
 `main`, where no author can edit it.
 
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
@@ -693,10 +702,10 @@ The workflow adds one code of its own, before the matcher runs:
 
 | Code | Means |
 |---|---|
-| `bootstrap-no-matcher` | the base ref predates the matcher, so the run cannot judge anything |
+| `bootstrap-no-matcher` | the base ref predates the matcher, so the run cannot judge anything; this is the one skip, and only the installing pull request sees it |
 
-Every one of these is a refusal, never a pass: a check that cannot see the
-evidence does not clear the tip. Publishing the check is **not** the same as
+Every one of the matcher's codes is a refusal, never a pass: a check that cannot
+see the evidence does not clear the tip. Publishing the check is **not** the same as
 making GitHub enforce it — `approval-line` joins `main`'s required contexts only
 in a separate security/Owner step, and a failing run at the tip already makes
 `gh pr checks` nonzero, which `bin/check-verdict.sh` turns into a refusal.

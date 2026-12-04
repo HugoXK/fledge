@@ -53,13 +53,17 @@ jobs:
         run: |
           # The workflow checks the base commit out, and the pull request that
           # introduces this matcher has a base that predates it: that one run
-          # cannot decide anything, so it fails closed and says so. It must never
-          # exit 0 here — a green run on a T3 tip nobody judged is a false green
-          # on the check that gates T3, and would be one on a required context
-          # too. Every later pull request reads the matcher from main, where an
-          # author cannot edit it, which is the point of the base-ref checkout.
+          # cannot decide anything. It is the only run allowed to skip, and it
+          # says so — a required context that can never be green on the pull
+          # request installing it is a trap (#1555, Lead ruling 7423508498).
+          # Every later pull request reads the matcher from main, where an author
+          # cannot edit it, which is the point of the base-ref checkout; there the
+          # guard falls through and a bad approval line exits 1.
           if [ ! -f scripts/approval-line.mjs ] || [ ! -f scripts/lib/approval-line.mjs ]; then
-            echo "approval-line: FAIL — bootstrap-no-matcher: the base ref does not carry the matcher yet" >&2
-            exit 1
+            echo "approval-line: SKIP — bootstrap-no-matcher: the base ref does not carry the matcher yet"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf 'approval-line: SKIP (bootstrap)\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
           fi
           node scripts/approval-line.mjs
