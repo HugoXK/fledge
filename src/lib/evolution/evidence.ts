@@ -1,0 +1,196 @@
+// #426: the evidence card. One pure function turns paired observations into the
+// number a promotion decision rests on, and no decision here promotes anything:
+// `promote` means "the evidence clears every bar", not "flip the pointer".
+//
+// Two invariants the tests pin and the ADR records:
+// - the statistic of record is the paired bootstrap 95% *lower* bound on the mean
+//   difference, so a thin sample widens the interval instead of reading as zero;
+// - the hash covers the dataset, the artifact, the metric and the rules digest,
+//   never the sample, so the same evidence re-hashes to the same value and a
+//   changed rule or dataset cannot wear an old hash.
+import { createHash } from 'node:crypto'
+import { canonicalJson } from '../../gates/plan.js'
+
+/** ADR 0003's alternative to 30 jobs per arm: 20 paired comparisons. */
+export const MIN_PAIRS = 20
+
+/** Cost per merged PR may rise by at most 10% against the baseline. */
+export const MAX_COST_DELTA = 0.1
+
+export interface PairedObservation {
+  fixtureId: string
+  baseline: number
+  candidate: number
+}
+
+export interface EvidenceBars {
+  merge: number
+  revert: number
+  review: number
+  ciFirstPass: number
+}
+
+export interface EvidenceInput {
+  metric: string
+  pairs: readonly PairedObservation[]
+  rulesDigest: string
+  datasetId: string
+  artifactId: string
+  artifactHash: string
+  contamination?: 'clean' | 'contaminated'
+  mismatch?: boolean
+  bars: { baseline: EvidenceBars; candidate: EvidenceBars }
+  costPerMergedPr: { baseline: number; candidate: number }
+  seed?: number
+  resamples?: number
+}
+
+export type EvidenceDecision = 'promote' | 'defer' | 'reject'
+
+export interface EvidenceCard {
+  metric: string
+  pairs: number
+  effect: number
+  lower: number
+  upper: number
+  contamination: 'clean' | 'contaminated'
+  mismatch: boolean
+  /** True when that bar is worse than the baseline arm. */
+  regressions: Record<keyof EvidenceBars, boolean>
+  costDelta: number
+  decision: EvidenceDecision
+  reasons: string[]
+  evidenceHash: string
+}
+
+// mulberry32: a tiny seeded generator, so a verdict can be reproduced from its
+// inputs alone. A real RNG would make the interval unreproducible.
+function generator(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function meanOf(values: readonly number[]): number {
+  if (values.length === 0) return 0
+  return values.reduce((sum, value) => sum + value, 0) / values.length
+}
+
+function percentile(sorted: readonly number[], fraction: number): number {
+  if (sorted.length === 0) return 0
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.round(fraction * (sorted.length - 1))))
+  return sorted[index] as number
+}
+
+/** The paired bootstrap: resample the pairs, keep the distribution of the mean difference. */
+function pairedInterval(differences: readonly number[], seed: number, resamples: number): { effect: number; lower: number; upper: number } {
+  const effect = meanOf(differences)
+  if (differences.length === 0) return { effect: 0, lower: 0, upper: 0 }
+  const random = generator(seed)
+  const means: number[] = []
+  for (let round = 0; round < resamples; round += 1) {
+    let sum = 0
+    for (let pick = 0; pick < differences.length; pick += 1) {
+      sum += differences[Math.floor(random() * differences.length)] as number
+    }
+    means.push(sum / differences.length)
+  }
+  means.sort((a, b) => a - b)
+  return { effect, lower: percentile(means, 0.025), upper: percentile(means, 0.975) }
+}
+
+const HIGHER_IS_BETTER: ReadonlyArray<keyof EvidenceBars> = ['merge', 'review', 'ciFirstPass']
+
+function regressionsOf(input: EvidenceInput): Record<keyof EvidenceBars, boolean> {
+  const bars = ['merge', 'revert', 'review', 'ciFirstPass'] as const
+  const out = {} as Record<keyof EvidenceBars, boolean>
+  for (const bar of bars) {
+    const before = input.bars.baseline[bar]
+    const after = input.bars.candidate[bar]
+    out[bar] = HIGHER_IS_BETTER.includes(bar) ? after < before : after > before
+  }
+  return out
+}
+
+function costDeltaOf(input: EvidenceInput): number {
+  const before = input.costPerMergedPr.baseline
+  const after = input.costPerMergedPr.candidate
+  if (before === 0) return after === 0 ? 0 : Number.POSITIVE_INFINITY
+  return (after - before) / before
+}
+
+function evidenceHashOf(input: EvidenceInput): string {
+  // The projection is the contract: adding a field here changes every hash, so
+  // the set is named once and the ADR lists it.
+  const projection = {
+    datasetId: input.datasetId,
+    artifactId: input.artifactId,
+    artifactHash: input.artifactHash,
+    metric: input.metric,
+    rulesDigest: input.rulesDigest,
+  }
+  return createHash('sha256').update(canonicalJson(projection), 'utf8').digest('hex')
+}
+
+export function evidenceCard(input: EvidenceInput): EvidenceCard {
+  const pairs = input.pairs.length
+  const differences = input.pairs.map((pair) => pair.candidate - pair.baseline)
+  const { effect, lower, upper } = pairedInterval(differences, input.seed ?? 1, input.resamples ?? 2000)
+  const contamination = input.contamination ?? 'clean'
+  const mismatch = input.mismatch === true
+  const regressions = regressionsOf(input)
+  const costDelta = costDeltaOf(input)
+  const reasons: string[] = []
+
+  let decision: EvidenceDecision = 'promote'
+  if (mismatch) {
+    decision = 'reject'
+    reasons.push('reject: the artifact and the dataset are a mismatched pair')
+  }
+  if (contamination === 'contaminated') {
+    decision = 'reject'
+    reasons.push('reject: the dataset is contaminated')
+  }
+  if (decision !== 'reject') {
+    if (pairs < MIN_PAIRS) {
+      decision = 'defer'
+      reasons.push(`defer: ${pairs} paired comparisons, ${MIN_PAIRS} required`)
+    }
+    if (lower <= 0) {
+      decision = 'defer'
+      reasons.push(`defer: the 95% lower bound ${lower.toFixed(4)} is not above zero`)
+    }
+    const worse = (Object.keys(regressions) as Array<keyof EvidenceBars>).filter((bar) => regressions[bar])
+    for (const bar of worse) {
+      decision = 'defer'
+      reasons.push(`defer: ${bar} is worse than the baseline (${input.bars.candidate[bar]} vs ${input.bars.baseline[bar]})`)
+    }
+    if (costDelta > MAX_COST_DELTA) {
+      decision = 'defer'
+      reasons.push(`defer: cost per merged PR is ${(costDelta * 100).toFixed(1)}% above the baseline, at most ${MAX_COST_DELTA * 100}% allowed`)
+    }
+    if (decision === 'promote') {
+      reasons.push(`promote: effect ${effect.toFixed(4)} [${lower.toFixed(4)}, ${upper.toFixed(4)}] on ${pairs} pairs, no bar worse than the baseline`)
+    }
+  }
+
+  return {
+    metric: input.metric,
+    pairs,
+    effect,
+    lower,
+    upper,
+    contamination,
+    mismatch,
+    regressions,
+    costDelta,
+    decision,
+    reasons,
+    evidenceHash: evidenceHashOf(input),
+  }
+}
