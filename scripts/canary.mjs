@@ -11,10 +11,12 @@ const USAGE =
 
 const EXIT = { promote: 0, rollback: 1, hold: 2 }
 
+// Returns the exit code as well as setting it, so a call site reads `return
+// fail(...)` and no `?? 2` sits beside a value that is already the code.
 function fail(message) {
   process.stderr.write(`canary: ${message}\n`)
   process.exitCode = 2
-  return null
+  return 2
 }
 
 function value(args, name) {
@@ -37,10 +39,10 @@ export function main(args, env = process.env, now = new Date().toISOString()) {
   }
   const artifact = value(args, 'artifact')
   const candidate = value(args, 'candidate')
-  if (!artifact) return fail(`--artifact is required\n${USAGE}`) ?? 2
-  if (!candidate) return fail(`--candidate is required\n${USAGE}`) ?? 2
+  if (!artifact) return fail(`--artifact is required\n${USAGE}`)
+  if (!candidate) return fail(`--candidate is required\n${USAGE}`)
   const dbPath = value(args, 'db') ?? env.DB_PATH ?? 'data/fledge.db'
-  if (!existsSync(dbPath)) return fail(`no database at ${dbPath}`) ?? 2
+  if (!existsSync(dbPath)) return fail(`no database at ${dbPath}`)
   const defaults = canaryDefaults()
   let config
   try {
@@ -50,14 +52,14 @@ export function main(args, env = process.env, now = new Date().toISOString()) {
       tolerance: number(args, 'tolerance', defaults.tolerance),
     }
   } catch (error) {
-    return fail(error.message) ?? 2
+    return fail(error.message)
   }
   const at = value(args, 'now') ?? now
   let result
   try {
     result = runCanary({ dbPath, artifact, candidateVersion: candidate, now: at, config })
   } catch (error) {
-    return fail(error.message) ?? 2
+    return fail(error.message)
   }
   if (args.includes('--json')) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
