@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Store } from '../src/db.js'
+import { acquireLeaderLease, leaderLease, releaseLeaderLease, renewLeaderLease } from '../src/db/leaderLease.js'
 import type { RepoRow } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner } from '../src/jobs/runner.js'
@@ -30,16 +31,22 @@ function dueRepo(store: Store, login: string, id: string): RepoRow {
   })
 }
 
-test('the cap is seeded once and an operator value survives a restart', () => {
+test('the cap is seeded from the environment at startup, and every reader uses the row', async () => {
   const { path, cleanup } = tempDatabase()
-  const store = new Store(path)
+  const a = new Store(path)
+  const b = new Store(path)
   try {
-    new Jobs(store, testConfig({ runner: { ...testConfig().runner, maxActiveJobs: 7 } }), capture, new MemoryMailer())
-    assert.equal(store.getSetting('runner.max_active_jobs'), '7', 'the environment value is the seed')
-    new Jobs(store, testConfig({ runner: { ...testConfig().runner, maxActiveJobs: 3 } }), capture, new MemoryMailer())
-    assert.equal(store.getSetting('runner.max_active_jobs'), '7', 'a second process must not overwrite the stored value')
+    const jobs = new Jobs(a, testConfig({ runner: { ...testConfig().runner, maxActiveJobs: 7 } }), capture, new MemoryMailer())
+    assert.equal(a.getSetting('runner.max_active_jobs'), '7', 'the environment value is the seed')
+    assert.equal(jobs.maxActiveJobs(), 7)
+    // The row is the shared number: a live edit changes a process that never
+    // started again, and startup is what puts the environment back in it.
+    a.setSetting('runner.max_active_jobs', '4')
+    assert.equal(jobs.maxActiveJobs(), 4, 'the readers follow the row, not the constant')
+    assert.equal(new Jobs(b, testConfig({ runner: { ...testConfig().runner, maxActiveJobs: 3 } }), capture, new MemoryMailer()).maxActiveJobs(), 3, 'a start re-seeds the row from its own environment')
   } finally {
-    store.close()
+    a.close()
+    b.close()
     cleanup()
   }
 })
@@ -88,14 +95,24 @@ test('a follower does not schedule while another process holds the lease', async
   try {
     const config = testConfig()
     dueRepo(a, 'follower-a', 'repo_follower_a')
-    dueRepo(b, 'follower-b', 'repo_follower_b')
-    assert.equal(a.acquireLeaderLease('process-a', 60_000), true)
+    // The holder names itself at its first tick, so the test cannot pick the
+    // holder string: a row written under a name no process owns would only prove
+    // that an unknown holder blocks — the point is that this process owns it.
+    const leader = new Jobs(a, config, capture, new MemoryMailer())
+    await leader.tick()
+    assert.equal(leaderLease(a)?.holder, leader.leaderId, 'the first process owns the row')
+    assert.equal(a.listJobsForRepo('repo_follower_a', 5).length, 1, 'the holder schedules')
 
+    // Created after the leader's pass, so only a second pass could schedule it.
+    // Both stores read the same file, and a pass schedules every due repository.
+    dueRepo(b, 'follower-b', 'repo_follower_b')
     await new Jobs(b, config, capture, new MemoryMailer()).tick()
     assert.equal(b.listJobsForRepo('repo_follower_b', 5).length, 0, 'a follower must not schedule')
+    assert.equal(leaderLease(a)?.holder, leader.leaderId, 'a follower does not take the row')
 
-    await new Jobs(a, config, capture, new MemoryMailer()).tick()
-    assert.equal(a.listJobsForRepo('repo_follower_a', 5).length, 1, 'the holder still schedules')
+    await leader.tick()
+    assert.equal(leaderLease(a)?.holder, leader.leaderId, 'the holder renews its own row')
+    assert.equal(a.listJobsForRepo('repo_follower_b', 5).length, 1, 'the holder picks up the new repository')
   } finally {
     a.close()
     b.close()
@@ -110,18 +127,24 @@ test('an expired deadline hands leadership over with no sleep and the old holder
   try {
     const config = testConfig()
     dueRepo(a, 'takeover-a', 'repo_takeover_a')
-    dueRepo(b, 'takeover-b', 'repo_takeover_b')
-    // A deadline already in the past is how the store clock expires a lease
-    // without the test waiting for one.
-    assert.equal(a.acquireLeaderLease('process-a', -1), true)
-    assert.equal(a.leaderLease()?.holder, 'process-a')
+    const leader = new Jobs(a, config, capture, new MemoryMailer())
+    await leader.tick()
+    assert.equal(leaderLease(a)?.holder, leader.leaderId)
+    assert.equal(a.listJobsForRepo('repo_takeover_a', 5).length, 1)
 
-    assert.equal(b.acquireLeaderLease('process-b', 60_000), true, 'an expired lease is free for the next process')
-    assert.equal(a.leaderLease()?.holder, 'process-b', 'both processes read the same row')
-    assert.equal(a.renewLeaderLease('process-a', 60_000), false, 'the deposed holder cannot renew')
+    // A zero-length renew leaves the deadline at the store's own `now`, which is
+    // already expired for the next read — the handover happens with no sleep and
+    // no clock in the test.
+    assert.equal(renewLeaderLease(a, leader.leaderId, -1), true)
+    assert.equal(acquireLeaderLease(b, 'process-b', 60_000), true, 'an expired lease is free for the next process')
+    assert.equal(leaderLease(a)?.holder, 'process-b', 'both processes read the same row')
+    assert.equal(renewLeaderLease(a, leader.leaderId, 60_000), false, 'the deposed holder cannot renew')
 
-    await new Jobs(a, config, capture, new MemoryMailer()).tick()
-    assert.equal(a.listJobsForRepo('repo_takeover_a', 5).length, 0, 'the deposed leader must not schedule at its next tick')
+    // Due only after the handover: a deposed leader that kept scheduling would
+    // start this one on its next tick.
+    dueRepo(a, 'takeover-a2', 'repo_takeover_a2')
+    await leader.tick()
+    assert.equal(a.listJobsForRepo('repo_takeover_a2', 5).length, 0, 'the deposed leader must not schedule at its next tick')
   } finally {
     a.close()
     b.close()
@@ -136,8 +159,8 @@ test('a single instance schedules without a lease row and can release it', async
     dueRepo(store, 'single-user', 'repo_single')
     await jobs.tick()
     assert.equal(store.listJobsForRepo('repo_single', 5).length, 1, 'self-hosting keeps scheduling')
-    assert.equal(store.releaseLeaderLease(store.leaderLease()?.holder ?? ''), true)
-    assert.equal(store.leaderLease(), undefined, 'a released lease is free')
+    assert.equal(releaseLeaderLease(store, leaderLease(store)?.holder ?? ''), true)
+    assert.equal(leaderLease(store), undefined, 'a released lease is free')
   } finally {
     store.close()
   }

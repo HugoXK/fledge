@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import type { Config } from '../config.js'
 import { claimNextQueued, JOB_LEASE_MS } from './dispatch.js'
 import { JobSpans } from './jobSpans.js'
+import { acquireLeaderLease, ensureLeaderLease, leaderLease, releaseLeaderLease, renewLeaderLease } from '../db/leaderLease.js'
+import { LEADER_LEASE_MS, seedMaxActiveJobs, storedMaxActiveJobs } from './leaderLease.js'
 import { duplicatePreflight, type DuplicatePreflight } from './enqueue.js'
 import { handleCallback, type CallbackAnswer, type CallbackContext } from './callback.js'
 import type { AlertView, JobRow, RepoRow, ScheduleOccurrenceRow, SecurityFindingWrite, Store, UserRow } from '../db.js'
@@ -344,6 +347,12 @@ export class Jobs {
   private readonly leaseHeartbeats = new LeaseHeartbeats()
   private readonly jobSpans: JobSpans
   private readonly quotaNotifier: QuotaNotifier
+  // #1390: this process's name in the one leadership row. Two processes over one
+  // database hold one row, so the identifier has to be unique per instance, not
+  // per host. Public and read-only because the logs, the admin card and a takeover
+  // test all need to name the same holder the row stores.
+  readonly leaderId = `dev-${process.pid}-${randomUUID()}`
+  private leading = false
   // Tests inject a fake; production binds the platform model inside
   // `adversarialPass`. Null means "use the configured platform model, or skip
   // the pass when there is none".
@@ -362,6 +371,24 @@ export class Jobs {
   ) {
     this.quotaNotifier = new QuotaNotifier(store, mailer, config)
     this.jobSpans = new JobSpans(store)
+    // #1390: the environment constant seeds the stored limit once. A restart with
+    // a different `PLATFORM_MAX_ACTIVE_JOBS` must not overwrite what an operator
+    // saved on the host, so the write happens only while the row is absent.
+    ensureLeaderLease(store)
+    const cap = seedMaxActiveJobs(store, config.runner.maxActiveJobs)
+    if (cap !== config.runner.maxActiveJobs) {
+      log.info('stored job cap overrides the environment', { stored: cap, environment: config.runner.maxActiveJobs })
+    }
+  }
+
+  /** #1390: the effective cap, read per use so a stored change needs no restart. */
+  maxActiveJobs(): number {
+    return storedMaxActiveJobs(this.store, this.config.runner.maxActiveJobs)
+  }
+
+  /** #1390: the leadership row as stored, for the admin page; undefined means none. */
+  leaderLease(): { holder: string; deadline: string } | undefined {
+    return leaderLease(this.store)
   }
 
   get notifier(): QuotaNotifier {
@@ -1329,8 +1356,9 @@ export class Jobs {
     if (this.store.activeJobForRepo(repo.id) !== undefined) {
       return { ok: false, error: '这个仓库已有任务在运行', code: 'JOB_ACTIVE' }
     }
-    if (!this.config.runner.queueDispatch && this.store.countActiveJobs() >= this.config.runner.maxActiveJobs) {
-      return { ok: false, error: `平台当前已有 ${this.config.runner.maxActiveJobs} 个任务在运行，请稍后再试。`, code: 'JOB_LIMIT', detail: String(this.config.runner.maxActiveJobs) }
+    const cap = this.maxActiveJobs()
+    if (!this.config.runner.queueDispatch && this.store.countActiveJobs() >= cap) {
+      return { ok: false, error: `平台当前已有 ${cap} 个任务在运行，请稍后再试。`, code: 'JOB_LIMIT', detail: String(cap) }
     }
 
     let rules: RepoRules | undefined
@@ -4346,10 +4374,32 @@ export class Jobs {
     if (this.stopped || this.ticking) return
     this.ticking = true
     try {
+      if (!this.holdsLeadership()) return
       await this.tickOnce()
     } finally {
       this.ticking = false
     }
+  }
+
+  // #1390: renew first, then try to take an expired row. A refused renew means
+  // another process owns leadership (or this one's deadline passed), and a
+  // failed acquire then makes this process a follower for this tick: it schedules
+  // nothing and claims nothing. Only the transition is logged, not every tick.
+  // The bound is best effort — a deposed leader may still finish one pass — but
+  // the per-repository unique index is what keeps two jobs from running.
+  private holdsLeadership(): boolean {
+    if (renewLeaderLease(this.store, this.leaderId, LEADER_LEASE_MS)) {
+      this.leading = true
+      return true
+    }
+    if (acquireLeaderLease(this.store, this.leaderId, LEADER_LEASE_MS)) {
+      if (!this.leading) log.info('leader lease acquired', { holder: this.leaderId, ttlMs: LEADER_LEASE_MS })
+      this.leading = true
+      return true
+    }
+    if (this.leading) log.info('leader lease lost', { holder: this.leaderId })
+    this.leading = false
+    return false
   }
 
   // Durable dispatcher: claim queued jobs up to the running cap. The inline
@@ -4357,10 +4407,11 @@ export class Jobs {
   private async dispatchQueued(): Promise<void> {
     const worker = `worker:${process.pid}`
     const leaseMs = JOB_LEASE_MS
+    const maxActive = this.maxActiveJobs()
     for (;;) {
       // #1387: the claim decision lives in `src/jobs/dispatch.ts`, typed against
       // `QueueStore`, so it can be driven by a fake store with no SQLite in it.
-      const job = claimNextQueued(this.store, { worker, leaseMs, maxActive: this.config.runner.maxActiveJobs })
+      const job = claimNextQueued(this.store, { worker, leaseMs, maxActive })
       if (job === undefined) return
       await this.dispatchClaimed(job, worker)
     }
@@ -4552,7 +4603,7 @@ export class Jobs {
 
   private atCapacity(): boolean {
     const active = this.config.runner.queueDispatch ? this.store.countRunningJobs() : this.store.countActiveJobs()
-    return active >= this.config.runner.maxActiveJobs
+    return active >= this.maxActiveJobs()
   }
 
   // #260: a job that goes silent has two very different causes. A session that
@@ -5150,6 +5201,11 @@ export class Jobs {
 
   stop(): void {
     this.stopped = true
+    // #1390: a clean stop hands leadership over now instead of leaving the row
+    // to expire. The holder guard means a process that has already been deposed
+    // deletes nothing.
+    if (this.leading) releaseLeaderLease(this.store, this.leaderId)
+    this.leading = false
     if (this.timer !== null) clearInterval(this.timer)
     this.timer = null
     if (this.trialTimer !== null) clearInterval(this.trialTimer)
