@@ -90,3 +90,18 @@ test('redaction is deterministic and leaves ordinary text alone', () => {
   const plain = 'AssertionError: expected 1 to equal 2 at test/foo.test.ts:10:3'
   assert.equal(redact(plain), plain)
 })
+
+const SK_KEY = ['sk', '-', 'ABCDEFGHIJKLMNOPQRST'].join('')
+const FLEDGE_KEY = ['flg', '_', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123'].join('')
+
+test('an sk- API key is redacted through the public surface', () => {
+  const output = redact(`key ${SK_KEY} done`)
+  assert.equal(output.includes(SK_KEY), false)
+  assert.match(output, /\[redacted-api-key\]/)
+})
+
+test('a flg_ Fledge token is redacted through the public surface', () => {
+  const output = redact(`key ${FLEDGE_KEY} done`)
+  assert.equal(output.includes(FLEDGE_KEY), false)
+  assert.match(output, /\[redacted-fledge-token\]/)
+})

@@ -47,6 +47,7 @@ async function fakeDsh(
 async function withBridge(
   body: (context: { port: number; calls: DshCall[]; stdout: () => string }) => Promise<void>,
   reply?: (call: DshCall) => DshReply,
+  env?: Record<string, string>,
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'fledge-bridge-contract-'))
   const logPath = join(dir, 'dsh-web.log')
@@ -54,7 +55,7 @@ async function withBridge(
   const dsh = await fakeDsh(reply)
   let child: ChildProcess | undefined
   try {
-    const bridge = await startBridge({ web: dsh.url, log: logPath })
+    const bridge = await startBridge({ web: dsh.url, log: logPath, ...(env === undefined ? {} : { env }) })
     child = bridge.child
     await body({ port: bridge.port, calls: dsh.calls, stdout: bridge.stdout })
   } finally {
@@ -67,12 +68,18 @@ function bridgeUrl(port: number, path: string): string {
   return `http://127.0.0.1:${port}${path}`
 }
 
-function postJson(port: number, path: string, body: unknown, authorized = true): Promise<Response> {
+function postJson(
+  port: number,
+  path: string,
+  body: unknown,
+  authorized = true,
+  token = BRIDGE_TOKEN,
+): Promise<Response> {
   return fetch(bridgeUrl(port, path), {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      ...(authorized ? { authorization: `Bearer ${BRIDGE_TOKEN}` } : {}),
+      ...(authorized ? { authorization: `Bearer ${token}` } : {}),
     },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   })
@@ -273,5 +280,53 @@ test('every shape reaches the shared recogniser on the /dsh failure path', async
       const sample = samples[next++ % samples.length]!
       return { status: 500, body: { error: { message: `refused: ${sample[0]}` } } }
     },
+  )
+})
+
+// #1525 AC2: the three values registered by value have no shape any pattern can
+// recognise, so the proof has to run on the bridge path — the 502 body, the
+// job-failed detail and the log line — not only in the module that implements
+// the rule. The BRIDGE_TOKEN below is 43 base64url characters including `-` and
+// `_`, which is exactly what a single regex rule cannot assume.
+test('the bridge redacts the three registered secrets on both failure paths', async () => {
+  const literal = ['A'.repeat(30), '-', '_', 'B'.repeat(11)].join('')
+  const gatewayToken = ['gate', 'way-token', '0123456789'].join('-')
+  const proxyKey = ['model', 'proxy-key', '9876543210'].join('-')
+  let calls = 0
+  await withBridge(
+    async ({ port, stdout }) => {
+      const dsh = await postJson(port, '/dsh', { endpoint: 'state', payload: {} }, true, literal)
+      assert.equal(dsh.status, 502)
+      const dshBody = (await dsh.json()) as { error: string }
+      assert.equal(dshBody.error.includes(literal), false, 'the 502 body never relays the bridge token')
+      assert.ok(dshBody.error.includes('[redacted-secret]'), 'the 502 body names the literal rule')
+
+      const run = await postJson(port, '/run', runJob(), true, literal)
+      assert.equal(run.status, 502)
+      const runBody = (await run.json()) as { error: string; detail: string }
+      assert.equal(runBody.detail.includes(literal), false, 'the detail never relays the bridge token')
+      assert.ok(runBody.detail.includes('[redacted-secret]'), 'the detail names the literal rule')
+
+      const until = Date.now() + 2_000
+      let lines: string[] = []
+      for (;;) {
+        lines = stdout()
+          .split('\n')
+          .filter((line) => line.includes('"dsh-failed"') || line.includes('"job-failed"'))
+        if (lines.length >= 2 || Date.now() >= until) break
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      assert.equal(lines.length, 2, 'each refused call left one log line')
+      const text = lines.join('\n')
+      for (const secret of [literal, gatewayToken, proxyKey]) {
+        assert.equal(text.includes(secret), false, 'no registered secret reaches the log line')
+      }
+      assert.ok(text.includes('[redacted-secret]'), 'the log line names the literal rule')
+    },
+    () => {
+      calls += 1
+      return { status: 500, body: { error: { message: `refused ${literal} ${gatewayToken} ${proxyKey} (call ${calls})` } } }
+    },
+    { BRIDGE_TOKEN: literal, FLEDGE_GATEWAY_TOKEN: gatewayToken, MODEL_PROXY_KEY: proxyKey },
   )
 })
