@@ -118,7 +118,7 @@ function runLine(run) {
  */
 export const ALARMS = ['workflow-failed', 'no-run', 'plan-unavailable', 'release-not-shipped', 'blocked-missing-ci-ok']
 
-function alarmText(alarm, observed) {
+function alarmText(alarm, observed, planReason = '') {
   if (alarm === 'no-run') {
     return 'the `daily-release` workflow did not run for this slot: the window holds no run at all, so nothing could have shipped.'
   }
@@ -135,7 +135,25 @@ function alarmText(alarm, observed) {
   if (alarm === 'plan-unavailable') {
     return 'the `daily-release` workflow ran successfully, but its `release-plan` artifact could not be read — so a declined night cannot be told from a miss, and the miss is reported.'
   }
+  if (planReason !== '' && !isQuietPlanReason(planReason)) {
+    return `the \`daily-release\` workflow ran successfully and the planner refused this slot: ${planReason}. The refusal is not a quiet week: no release can ship until it is cleared, so the slot is a miss.`
+  }
   return 'the `daily-release` workflow ran successfully and the planner said release, yet no release was published inside the window.'
+}
+
+/**
+ * The only plan reasons that mean "this week had nothing worth a release"
+ * (`scripts/release-plan.mjs:139-141`). Every other `shouldRelease: false`
+ * reason is a refusal the planner recorded — an unpublished tag, an open release
+ * pull request, a version/tag mismatch — and must not be read as a quiet week:
+ * #1534 was a tag that stayed unpublished while every slot reported `declined`.
+ */
+export const QUIET_PLAN_REASONS = ['not-enough-prs', 'not-enough-features', 'no-fragments']
+
+/** The first token of a plan reason; `release-plan` joins them with `; `. */
+function isQuietPlanReason(reason) {
+  const first = String(reason ?? '').split(';')[0]?.trim() ?? ''
+  return QUIET_PLAN_REASONS.includes(first)
 }
 
 /** The plan the daily-release run publishes, or null when it cannot be read. */
@@ -232,7 +250,7 @@ function zipEntry(buffer, wanted) {
   return null
 }
 
-function cardBody({ window, checkedAt, observed, alarm }) {
+function cardBody({ window, checkedAt, observed, alarm, planReason = '' }) {
   const lines = [
     `release-watchdog: the ${window.day} 12:00Z slot shipped no release`,
     '',
@@ -247,7 +265,9 @@ function cardBody({ window, checkedAt, observed, alarm }) {
     '`daily-release` runs observed in the window:',
     ...(observed.length === 0 ? ['- none: the workflow did not run for this slot'] : observed.map(runLine)),
     '',
-    `Alarm: ${alarmText(alarm, observed)}`,
+    ...(planReason === '' ? [] : [`- Plan reason: ${planReason}`]),
+    '',
+    `Alarm: ${alarmText(alarm, observed, planReason)}`,
     '',
     'The detector is read-only: this card is its only write. A rerun of the same week/slot opens no second card because the marker below already exists.',
     '',
@@ -339,7 +359,7 @@ export function decideSlotWatchdog(input = {}) {
 
   // A night the planner declined says so: a successful run whose own plan says
   // `shouldRelease: false` is the gate working, not a release going missing.
-  if (observed.length > 0 && failed.length === 0 && readPlan !== null && readPlan.shouldRelease === false) {
+  if (observed.length > 0 && failed.length === 0 && readPlan !== null && readPlan.shouldRelease === false && isQuietPlanReason(readPlan.reason)) {
     return {
       ...base,
       action: 'declined',
@@ -362,6 +382,9 @@ export function decideSlotWatchdog(input = {}) {
   // been asked". A decision that cannot be read is not a cause, so it changes
   // nothing and the alarm stays what the observed runs say.
   const readDecision = decision === null || decision === undefined ? null : readReleaseDecision(decision)
+  // The planner refused: the reason is what the card has to carry, because it is
+  // the thing that must be cleared before a release can ship (#1534).
+  const refusal = readPlan !== null && readPlan.shouldRelease === false ? readPlan.reason : ''
   const alarm = baseAlarm === 'workflow-failed' && readDecision?.ok === true && readDecision.decision === 'blocked-missing-ci-ok'
     ? 'blocked-missing-ci-ok'
     : baseAlarm
@@ -371,10 +394,11 @@ export function decideSlotWatchdog(input = {}) {
     action: 'missed',
     reason: `no release was published for the ${window.day} UTC slot by ${window.graceEnds}`,
     alarm,
+    planReason: readPlan === null ? '' : readPlan.reason,
     observedRuns: observed,
     issue: {
       title: `release-watchdog: the ${window.day} 12:00Z slot shipped no release`,
-      body: cardBody({ window, checkedAt: base.checkedAt, observed, alarm }),
+      body: cardBody({ window, checkedAt: base.checkedAt, observed, alarm, planReason: refusal }),
     },
   }
 }
