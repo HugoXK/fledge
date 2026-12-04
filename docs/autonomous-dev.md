@@ -298,6 +298,30 @@ line (exit 7) means the card is approved but not claimable: `hold` replaces
 `ok` and nothing else, so a held card with `changes` still reports `changes`,
 and a held card with no verdict still reports `no-pass`.
 
+**Bundles.** One pull request may close a same-area bundle of 2–6 cards, and
+`pr-lint` decides it rather than trusting the body:
+
+```
+Bundle: #1421, #1433
+Fixes #1421, #1433
+```
+
+- Every card in `Bundle:` must pass `issue-gate` at its own live body, so a
+  bundle cannot carry a card whose PASS went stale — the per-card rule is
+  unchanged and is re-checked at push time.
+- All of them carry the same `area:` label; the second area named is the refusal.
+- The `Bundle:` set and the `Fixes` set must be identical; a ref in one and not
+  the other is named, because GitHub closes the `Fixes` set and the bundle is a
+  claim about that set.
+- At most six cards, and a card appears in at most one open bundle: `pr-lint`
+  reads one page of open pull requests — one request, only for a body that
+  carries the header — and fails closed if that page is full.
+- A single card needs no `Bundle:` line. `Fixes #1, #2` without one is refused,
+  not read as closing `#1`.
+- The decision is one function, `judgeIssue` in `scripts/lib/issue-gate.mjs`,
+  which both the CLI and `pr-lint` call; the CLI's nine machine lines and exit
+  codes are unchanged.
+
 A `stale-anchor` line (exit 8) is the other question the gate answers: a card
 can be approved at the live body and still cite a `path:line` that does not
 exist at the sha the body names. The gate reads the tree at that sha — the first

@@ -1,0 +1,267 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { json, startFakeServer } from './helpers.js'
+import { bodyHashes } from '../scripts/lib/issue-body-hash.mjs'
+import { parseBundle } from '../scripts/lib/pr-bundle.mjs'
+
+const execFileAsync = promisify(execFile)
+const lintScript = fileURLToPath(new URL('../scripts/pr-lint.mjs', import.meta.url))
+const SHA = '0123456789abcdef0123456789abcdef01234567'
+const POLICY = {
+  requiredPass: 'HugoXK-bot',
+  selfReview: ['HugoXK-bot'],
+  writers: ['HugoXK', 'HugoXK-bot'],
+  authors: ['HugoXK', 'HugoXK-bot'],
+}
+
+function signed(fixes: string, extra = ''): string {
+  return `Written-by: HugoXK\n\n${fixes}\n${extra}\nRan:\n- \`npm run check\` — pass\n\nNot run: nothing\n`
+}
+
+interface Verdict {
+  kind: 'PASS' | 'CHANGES'
+  login?: string
+  /** Overrides the hash the verdict names, so a stale one can be written. */
+  hash?: string
+}
+
+interface Card {
+  body: string
+  labels: string[]
+  /** Newest last; empty means the card has no verdict at all. */
+  verdicts: Verdict[]
+}
+
+function passed(body: string, labels: string[] = ['area:ci']): Card {
+  return { body, labels, verdicts: [{ kind: 'PASS' }] }
+}
+
+interface Fixture {
+  body: string
+  cards: Map<number, Card>
+  openPrs: Array<{ number: number; body: string }>
+  requests: string[]
+}
+
+async function withFakeGitHub(current: Fixture, run: (env: Record<string, string>) => Promise<void>): Promise<void> {
+  const server = await startFakeServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    const path = url.pathname
+    current.requests.push(`${path}${url.search}`)
+    if (path === '/repos/o/r/pulls/7') {
+      json(response, 200, { number: 7, head: { sha: SHA, ref: 'dev/x' }, user: { login: 'HugoXK' }, labels: [], body: current.body, additions: 1, deletions: 1, changed_files: 0, commits: 0 })
+      return
+    }
+    if (path === '/repos/o/r/pulls/7/files' || path === '/repos/o/r/pulls/7/reviews' || path === '/repos/o/r/pulls/7/commits') {
+      json(response, 200, [])
+      return
+    }
+    if (path === '/repos/o/r/pulls' && url.searchParams.get('state') === 'open') {
+      json(response, 200, current.openPrs)
+      return
+    }
+    const comments = /^\/repos\/o\/r\/issues\/(\d+)\/comments$/.exec(path)
+    if (comments !== null) {
+      const number = Number(comments[1])
+      const found = current.cards.get(number)
+      const hashes = bodyHashes(found?.body ?? '')
+      json(
+        response,
+        200,
+        (found?.verdicts ?? []).map((verdict) => ({
+          user: { login: verdict.login ?? 'HugoXK-bot' },
+          body: `Issue-review: ${verdict.kind} at issue #${String(number)} body ${verdict.hash ?? hashes.raw.slice(0, 12)}`,
+        })),
+      )
+      return
+    }
+    const issue = /^\/repos\/o\/r\/issues\/(\d+)$/.exec(path)
+    if (issue !== null) {
+      const found = current.cards.get(Number(issue[1]))
+      if (found === undefined) {
+        json(response, 404, { message: 'no such card' })
+        return
+      }
+      json(response, 200, { number: Number(issue[1]), body: found.body, labels: found.labels.map((name) => ({ name })) })
+      return
+    }
+    if (path === '/repos/o/r/contents/.github/agent/review-policy.json') {
+      json(response, 200, { encoding: 'base64', content: Buffer.from(JSON.stringify(POLICY), 'utf8').toString('base64') })
+      return
+    }
+    if (path === '/graphql') {
+      json(response, 200, { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] } } } } })
+      return
+    }
+    json(response, 404, { message: `unexpected ${request.method} ${path}` })
+  })
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-bundle-'))
+  const eventPath = join(dir, 'event.json')
+  writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 7, base: { ref: 'main' } } }))
+  try {
+    await run({ GITHUB_TOKEN: 'test-token', GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: server.url, GITHUB_EVENT_PATH: eventPath })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    await server.close()
+  }
+}
+
+/** Run the lint against the fixture and return its exit code and error lines. */
+async function lintWith(fixture: Fixture, build: (fixture: Fixture) => Fixture = (value) => value): Promise<{ code: number; output: string }> {
+  let result = { code: 0, output: '' }
+  await withFakeGitHub(fixture, async (env) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(process.execPath, [lintScript, '--pr', '7'], { env: { ...process.env, ...env } })
+      result = { code: 0, output: stdout + stderr }
+    } catch (error) {
+      const failed = error as { code?: number; stdout?: string; stderr?: string }
+      result = { code: failed.code ?? 1, output: String(failed.stdout ?? '') + String(failed.stderr ?? '') }
+    }
+    void build
+  })
+  return result
+}
+
+function fixture(body: string, cards: Map<number, Card>, openPrs: Fixture['openPrs'] = []): Fixture {
+  return { body, cards, openPrs, requests: [] }
+}
+
+// --- A1: the hole, recorded then refused -----------------------------------
+//
+// Before this change `Fixes #1, #2` passed: `CLOSING_REF.exec` took the first
+// match and `:142` only asked that some reference existed, so a body closing two
+// cards was judged as closing one and the second card was named nowhere.
+test('two closing refs with no "Bundle:" line fail and name both cards', async () => {
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2'), new Map()))
+  assert.equal(code, 1)
+  assert.match(output, /2-card bundle needs a "Bundle:" line: #1, #2/)
+})
+
+// --- A2: a bundle whose cards are not all approved --------------------------
+test('a bundle fails when one card has no PASS, naming that card', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('card one')],
+    [2, { body: 'card two', labels: ['area:ci'], verdicts: [] }],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /#2 in the bundle: issue-gate: no-pass #2/)
+})
+
+// --- A3: five cards, one area, five live PASSes -----------------------------
+test('a five-card bundle with five live PASSes in one area passes', async () => {
+  const cards = new Map<number, Card>()
+  for (const number of [1, 2, 3, 4, 5]) cards.set(number, passed(`card ${String(number)}`))
+  const body = signed('Fixes #1, #2, #3, #4, #5', 'Bundle: #1, #2, #3, #4, #5')
+  const { code, output } = await lintWith(fixture(body, cards))
+  assert.equal(code, 0, output)
+})
+
+// --- A4: a stale PASS inside a bundle --------------------------------------
+test('a bundle fails when one card pass names another body, naming that card', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('card one')],
+    [2, { body: 'card two, after an edit', labels: ['area:ci'], verdicts: [{ kind: 'PASS', hash: bodyHashes('card two').raw.slice(0, 12) }] }],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /#2 in the bundle: issue-gate: stale-pass #2/)
+})
+
+// --- A5: two areas in one bundle --------------------------------------------
+test('a bundle mixing two areas fails and names both', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one', ['area:ci'])],
+    [2, passed('two', ['area:ui'])],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /one area; this one mixes area:ci and area:ui/)
+})
+
+// --- A7: the sets disagree --------------------------------------------------
+test('a bundle whose "Bundle:" set and "Fixes" set differ names both sides', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one')],
+    [2, passed('two')],
+    [3, passed('three')],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #3', 'Bundle: #1, #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /only in "Bundle:": #2/)
+  assert.match(output, /only in "Fixes": #3/)
+})
+
+// --- A8: a card already in another open bundle ------------------------------
+test('a card bundled by another open PR is refused, naming that PR', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one')],
+    [2, passed('two')],
+  ])
+  const body = signed('Fixes #1, #2', 'Bundle: #1, #2')
+  const { code, output } = await lintWith(fixture(body, cards, [{ number: 9, body: 'Bundle: #2, #3\nFixes #2, #3' }]))
+  assert.equal(code, 1)
+  assert.match(output, /#9 already bundles #2/)
+})
+
+// --- A9: the inventory is exactly one request, and only for a bundle --------
+test('a bundle costs exactly one open-pull-request read; a 1:1 body costs none', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one')],
+    [2, passed('two')],
+  ])
+  const bundle = fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards)
+  const bundled = await lintWith(bundle)
+  assert.equal(bundled.code, 0, bundled.output)
+  assert.equal(bundle.requests.filter((path) => path.startsWith('/repos/o/r/pulls?state=open')).length, 1)
+
+  const single = fixture(signed('Fixes #1'), new Map([[1, passed('one')]]))
+  const alone = await lintWith(single)
+  assert.equal(alone.code, 0, alone.output)
+  assert.equal(single.requests.filter((path) => path.startsWith('/repos/o/r/pulls?state=open')).length, 0)
+})
+
+test('a first page of 100 open PRs is a truncated inventory and fails closed', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one')],
+    [2, passed('two')],
+  ])
+  const openPrs = Array.from({ length: 100 }, (_, index) => ({ number: 100 + index, body: 'Fixes #1' }))
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards, openPrs))
+  assert.equal(code, 1)
+  assert.match(output, /bundle-inventory-truncated: 100 open pull requests/)
+})
+
+// --- A6: the grammar table, without the network -----------------------------
+test('every malformed "Bundle:" line is refused with its own token', () => {
+  const cases: Array<[string, RegExp]> = [
+    ['Bundle:', /names no card/],
+    ['Bundle: #1 #2', /separates cards with commas/],
+    ['Bundle: #1,,#2', /empty entry/],
+    ['Bundle: #1,', /empty entry/],
+    ['Bundle: #1, #1', /names #1 more than once/],
+    ['Bundle: #1', /one-card bundle is a 1:1 PR/],
+    ['Bundle: #1,#2,#3,#4,#5,#6,#7', /at most 6 cards/],
+    ['Bundle: #01', /must look like #123/],
+  ]
+  for (const [body, expected] of cases) {
+    const parsed = parseBundle(body)
+    assert.equal(parsed.present, true, body)
+    assert.ok(parsed.errors.length > 0, body)
+    assert.match(parsed.errors.join(' '), expected, body)
+  }
+  assert.deepEqual(parseBundle('Bundle:#1,#2').refs, [1, 2])
+  assert.deepEqual(parseBundle('Bundle: #1, #2').errors, [])
+})
+
+test('two "Bundle:" lines are refused as one unreadable set', () => {
+  const parsed = parseBundle('Bundle: #1, #2\nBundle: #3, #4')
+  assert.equal(parsed.present, true)
+  assert.match(parsed.errors.join(' '), /exactly one "Bundle:" line/)
+})
