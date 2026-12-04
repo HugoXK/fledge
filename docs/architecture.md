@@ -2088,8 +2088,14 @@ log line cannot drift onto two masks. If a review posted its comments
 and then lost the terminal callback, nothing stored tells that apart from a
 review that never posted; that residual case is manual. `github`, `quota`,
 `credential` and `review` failures stay manual.
-Permanent failures stay manual. Platform
-concurrency is `PLATFORM_MAX_ACTIVE_JOBS` (default 2), not a hard-coded literal.
+Permanent failures stay manual. Platform concurrency is one stored setting,
+`runner.max_active_jobs`, seeded from `PLATFORM_MAX_ACTIVE_JOBS` (default 2) at
+startup (#1390): admission, queue dispatch and the scheduling pass all read the
+stored value, so every process over one database measures one number. One
+process per database schedules — the holder of the `leader_lease` row renews it
+on each tick, a process that cannot renew dispatches nothing, and an expired row
+is taken over by the next tick (`src/jobs/leaderLease.ts`,
+`src/db/leaderLease.ts`, `docs/deploy.md`).
 
 ### Metrics, traces, shutdown and webhook replay
 

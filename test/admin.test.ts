@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
+import { acquireLeaderLease } from '../src/db/leaderLease.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { MemoryMailer, flashOf, formBody, makeTerminalJob, makeUser, sessionFor, testConfig } from './helpers.js'
 
@@ -631,6 +632,42 @@ test('admin search uses one toolbar and renders audit details as structure, not 
 
     const filtered = await built.app.inject({ method: 'GET', url: '/admin/search?view=audit&action=repo.refreshed&from=2026-11-01&to=2026-11-15', headers: { cookie } })
     assert.match(filtered.body, /\/admin\/export\/audit\.csv\?[^"]*action=repo\.refreshed/)
+  } finally {
+    await built.close()
+  }
+})
+
+test('the scheduler card names the holder, escapes it, and reads the stored cap', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const admin = makeUser(store, { login: 'scheduler-card-admin', admin: true, status: 'approved' })
+    const { cookie } = sessionFor(built, admin)
+    const get = async (): Promise<string> => {
+      const page = await built.app.inject({ method: 'GET', url: '/admin', headers: { cookie: `${cookie}; fledge_lang=en` } })
+      assert.equal(page.statusCode, 200)
+      const at = page.body.indexOf('id="scheduler"')
+      assert.notEqual(at, -1, 'the admin page carries the scheduler card')
+      return page.body.slice(at, page.body.indexOf('</section>', at))
+    }
+
+    // No process holds the row: the card says so and shows no invented deadline.
+    const empty = await get()
+    assert.match(empty, /no process holds the lease right now/)
+    assert.match(empty, /—/, 'an absent lease renders a dash, not a blank')
+    assert.match(empty, /from settings\.runner\.max_active_jobs/)
+
+    // The holder and deadline come from the stored row, and the holder is
+    // escaped: another process writes it, not this page.
+    assert.equal(acquireLeaderLease(store, '<img src=x onerror=alert(1)>', 60_000), true)
+    store.setSetting('runner.max_active_jobs', '4')
+    const held = await get()
+    assert.match(held, /&lt;img src=x onerror=alert\(1\)&gt;/, 'the holder is escaped')
+    assert.doesNotMatch(held, /<img src=x onerror/, 'no raw markup from the stored holder')
+    assert.doesNotMatch(held, /—/, 'a live lease renders its deadline instead of a dash')
+    assert.match(held, /UTC/, 'the deadline is the stored instant, formatted')
+    assert.match(held, /from settings\.runner\.max_active_jobs<\/small><\/div><div class="row"><strong>4<\/strong>/, 'the cap is read from the stored row')
   } finally {
     await built.close()
   }

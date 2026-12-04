@@ -5839,6 +5839,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
           ...RETENTION_IDLE_TABLES.map((table) => ({ id: table.id, days: null, configured: false, count: null, state: table.state })),
         ],
         platformStop: jobs.platformStop(),
+        // #1390: the scheduler card reads the live lease row and the stored cap,
+        // so a follower and a leader are distinguishable on the console.
+        leaderLease: jobs.leaderLease() ?? null,
+        maxActiveJobs: jobs.maxActiveJobs(),
         superadmin,
         preview: false,
         showAudit: true,

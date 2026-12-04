@@ -323,10 +323,11 @@ port at all.
 NODE_ENV=production node dist/worker.js     # from the same tree and env as the server
 ```
 
-- **How many.** One per deployment. `PLATFORM_MAX_ACTIVE_JOBS` (default 2) is the
-  cluster-wide cap that both processes measure with `countRunningJobs()`, so a
-  second worker does not raise capacity; SQLite is single-writer, so extra
-  workers add contention rather than throughput.
+- **How many.** One per deployment. `PLATFORM_MAX_ACTIVE_JOBS` (default 2) seeds
+  `settings.runner.max_active_jobs`, and every process measures the cap with the
+  stored value (see "One scheduler per database"), so a second worker does not
+  raise capacity; SQLite is single-writer, so extra workers add contention rather
+  than throughput.
 - **When it has work.** The queue is drained only with `QUEUE_DISPATCH=true`,
   and the worker refuses to start without it (exit `1`, reason on stderr).
   With the default (`false`) `Jobs.enqueue` commits the row as `queued` and then
@@ -378,6 +379,51 @@ NODE_ENV=production node dist/worker.js     # from the same tree and env as the 
   It opens the database read-only, so it is safe while the service runs; exit `0`
   means the file was readable, exit `2` means it was not (`worker-state: <reason>`
   on stderr) — an unreadable lease table is never reported as "no leases".
+
+### One scheduler per database (#1390)
+
+Only one process per database runs the scheduling pass. Leadership is one row in
+`leader_lease`:
+
+- `holder` names the process (`dev-<pid>-<uuid>`), and `deadline` is written by
+  SQLite (`datetime('now', '+180 seconds')`) and compared the same way, so every
+  process reads one clock instead of comparing its own.
+- The holder renews at the start of each one-minute tick. A tick that cannot
+  renew and cannot take an expired row does no scheduler work: it neither
+  schedules, drains the queue nor counts an admission, so a follower adds no load
+  to the queue. The election covers the tick only — with `QUEUE_DISPATCH=false` a
+  request still dispatches its job inline in the process that accepted it, and a
+  follower can still enqueue.
+- An expired row is taken by the next tick without waiting, and the deposed
+  leader stops at its own next tick — the handover is decided by the row, not by
+  a message between processes. The bound is best effort: a deposed leader may
+  finish one pass already in flight, which means a single pass (`tickOnce`) still
+  running after the 180 s deadline has passed. What keeps two jobs off one
+  repository is still the partial unique index on `jobs`.
+- `SIGTERM` releases the row, so a restart takes over immediately instead of
+  waiting out the deadline. A killed process cannot release anything, which is
+  what the deadline is for.
+- `/admin` shows the current holder, the deadline and the effective cap under
+  **维护 → 调度 / Maintenance → Scheduler**; the log lines are
+  `leader lease acquired` and `leader lease lost`.
+
+The concurrency cap is stored for the same reason: `runner.max_active_jobs` in
+`settings` is the value all three readers use (admission, queue dispatch, the
+scheduling pass), and `PLATFORM_MAX_ACTIVE_JOBS` seeds it at startup. The row is
+what makes two processes agree on one number. The environment stays the knob, so
+every start re-seeds the row from its own `PLATFORM_MAX_ACTIVE_JOBS`; an
+operator's edit to the row applies from the next tick and lasts until that
+restart. That means a process started with a different `PLATFORM_MAX_ACTIVE_JOBS`
+changes the cap for every other process over this database at once, and the
+`job cap re-seeded from the environment` log line names the value it replaced.
+To change the cap on a running host without restarting:
+
+```sh
+sqlite3 data/fledge.db "UPDATE settings SET value = '3' WHERE key = 'runner.max_active_jobs'"
+```
+
+The next tick reads the new value. An unreadable value in the row falls back to
+`PLATFORM_MAX_ACTIVE_JOBS`.
 
 ### Weekly release pull request
 
