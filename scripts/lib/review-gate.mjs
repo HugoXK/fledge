@@ -473,11 +473,11 @@ export async function evaluateGate({ api, threads, repo, policy, prNumber, tier:
   // because a default of one seat is exactly the hole this closes.
   if (tier === 'T3' && newest.source === 'review') {
     const required = t3SeatCount(policy)
-    if (required.error !== '') return failed(required.error, 'error')
+    if (required.error !== '') return failed(required.error)
     const admitted = admittedSeatLogins(policy)
     const { seats, seen } = passSeatLogins(reviewObjects, headSha, admitted, author)
     if (admitted.length < required.count) {
-      return failed(`T3 needs ${required.count} distinct reviewer logins, but the review policy names ${admitted.length} (${admitted.join(', ') || 'none'}); add the second reviewer login before this tip can be decided`, 'error')
+      return failed(`T3 needs ${required.count} distinct reviewer logins, but the review policy names ${admitted.length} (${admitted.join(', ') || 'none'}); add the second reviewer login before this tip can be decided`)
     }
     if (seats.length < required.count) {
       const who = seats.length === 0 ? 'none' : seats.join(', ')

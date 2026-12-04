@@ -216,6 +216,9 @@ const REVIEW_GATE_MODULE = '../scripts/lib/review-gate.mjs'
 interface GateOutcome {
   ok: boolean
   message: string
+  // A refusal is either a verdict about the tip or a gate that could not be
+  // read; `scripts/gate-repair.mjs:107` branches on this value.
+  kind?: string
 }
 const { evaluateGate, COMMENT_VERDICT_FALLBACK_UNTIL } = (await import(REVIEW_GATE_MODULE)) as {
   evaluateGate: (options: {
@@ -1929,6 +1932,24 @@ test('#1514: a policy that names fewer reviewer logins than t3Seats is refused',
   const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
   assert.equal(outcome.ok, false, 'one login satisfied a two-seat rule')
   assert.match(outcome.message, /the review policy names 1/)
+})
+
+test('#1514: a seat refusal is a verdict, not an unreadable gate, so the repair plan still sees it', async () => {
+  // `scripts/gate-repair.mjs:107` steps aside on kind 'error' or 'hold' and then
+  // reports "nothing to do" without re-reading the head. A policy that cannot
+  // seat a T3 is a decision about the tip, not a gate that could not be read, so
+  // it must carry the ordinary verdict kind — otherwise the freeze is invisible
+  // to the repair plan that exists to report it.
+  const missing = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'] }))
+  missing.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const missingOutcome = await runGateDirect(missing, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(missingOutcome.ok, false)
+  assert.equal(missingOutcome.kind, 'verdict', `a missing t3Seats must not read as an unreadable gate: ${missingOutcome.message}`)
+  const short = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'], seatLogins: ['HugoXK-bot'], t3Seats: 2 }))
+  short.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const shortOutcome = await runGateDirect(short, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(shortOutcome.ok, false)
+  assert.equal(shortOutcome.kind, 'verdict', `a short seat set must not read as an unreadable gate: ${shortOutcome.message}`)
 })
 
 test('#1514: a T2 tip still needs one PASS, so the rule is scoped to T3', async () => {
