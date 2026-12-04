@@ -2226,3 +2226,35 @@ window marked `default`.
 - [ ] Switch to `flybot`, run one real job, confirm the PR and callback.
 - [ ] `ALLOW_PRIVATE_MODEL_URLS=false`.
 - [ ] Firewall: only 443 public; 8787 private.
+
+## 11. Promotion receipts
+
+A promotion receipt is the payload the owner signs; Fledge never holds the key.
+Build one from the release tree:
+
+```sh
+npm run build
+node scripts/receipt.mjs --tag v0.6.1 --out /tmp/receipt.json --evidence /tmp/promotion-rows.json
+```
+
+`--out` writes canonical JSON — every object key sorted, two-space indent, one
+trailing newline — so a signature over the file is stable and a second run over
+the same tree is byte-identical. The payload carries the tag, the commit the tag
+resolves to, one SHA-256 per file under `dist/`, the digest of
+`.github/agent/risk-rules.json` (`--rules <path>` overrides it) and, when
+`--evidence` names a JSON export of the promotion rows, that file's digest and
+its row count. Without `--evidence` the field is `null` rather than a guess:
+binding the rows to the decision is a later slice, not this one.
+
+Anyone can check a receipt without a secret:
+
+```sh
+node scripts/receipt.mjs --verify /tmp/receipt.json
+ok
+```
+
+A changed tree is named, not summarized: `mismatch dist/<file>` for a modified,
+added or missing artifact and `mismatch rules` for a changed rules file, with
+exit 1. Exit 2 is a refusal — a tag that is not a commit, a missing or empty
+`dist/`, a missing rules or evidence file. `--root <dir>` checks a tree other
+than the working directory, and `--verify` never reads a key.
