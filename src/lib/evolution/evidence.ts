@@ -17,6 +17,18 @@ export const MIN_PAIRS = 20
 /** Cost per merged PR may rise by at most 10% against the baseline. */
 export const MAX_COST_DELTA = 0.1
 
+/**
+ * #1542: the resample count has a floor because the 2.5th percentile of fewer
+ * draws is not a percentile. One draw relabels the point estimate as an
+ * interval and promotes a sample the default defers; zero draws leaves `means`
+ * empty, so the card used to report a "measured" bound of zero for a run that
+ * never happened.
+ */
+export const MIN_RESAMPLES = 200
+
+/** The default resample count, used when the caller names none. */
+export const DEFAULT_RESAMPLES = 2000
+
 export interface PairedObservation {
   fixtureId: string
   baseline: number
@@ -57,7 +69,8 @@ export interface EvidenceCard {
   mismatch: boolean
   /** True when that bar is worse than the baseline arm. */
   regressions: Record<keyof EvidenceBars, boolean>
-  costDelta: number
+  /** Relative cost change; `null` means unbounded (a zero baseline with a non-zero candidate), never `Infinity`, which serializes to `null` anyway. */
+  costDelta: number | null
   decision: EvidenceDecision
   reasons: string[]
   evidenceHash: string
@@ -117,10 +130,12 @@ function regressionsOf(input: EvidenceInput): Record<keyof EvidenceBars, boolean
   return out
 }
 
-function costDeltaOf(input: EvidenceInput): number {
+function costDeltaOf(input: EvidenceInput): number | null {
   const before = input.costPerMergedPr.baseline
   const after = input.costPerMergedPr.candidate
-  if (before === 0) return after === 0 ? 0 : Number.POSITIVE_INFINITY
+  // #1542: `Infinity` is not a number that survives JSON — it serializes to
+  // `null` — so unbounded is `null` on purpose and decided as unbounded.
+  if (before === 0) return after === 0 ? 0 : null
   return (after - before) / before
 }
 
@@ -153,6 +168,10 @@ function inputRefusal(input: EvidenceInput): string | null {
     if (!Number.isFinite(pair.baseline) || !Number.isFinite(pair.candidate)) {
       return `reject: fixture ${pair.fixtureId} has a non-finite cell (baseline ${String(pair.baseline)}, candidate ${String(pair.candidate)}); no effect is computed`
     }
+  }
+  const resamples = input.resamples ?? DEFAULT_RESAMPLES
+  if (!Number.isInteger(resamples) || resamples < MIN_RESAMPLES) {
+    return `reject: ${String(resamples)} resamples is below the floor of ${MIN_RESAMPLES}; the 2.5th percentile of fewer draws is not a percentile`
   }
   const seen = new Set<string>()
   for (const pair of input.pairs) {
@@ -190,7 +209,7 @@ export function evidenceCard(input: EvidenceInput): EvidenceCard {
   }
 
   const differences = input.pairs.map((pair) => pair.candidate - pair.baseline)
-  const { effect, lower, upper } = pairedInterval(differences, input.seed ?? 1, input.resamples ?? 2000)
+  const { effect, lower, upper } = pairedInterval(differences, input.seed ?? 1, input.resamples ?? DEFAULT_RESAMPLES)
   const reasons: string[] = []
 
   let decision: EvidenceDecision = 'promote'
@@ -216,13 +235,14 @@ export function evidenceCard(input: EvidenceInput): EvidenceCard {
       decision = 'defer'
       reasons.push(`defer: ${bar} is worse than the baseline (${input.bars.candidate[bar]} vs ${input.bars.baseline[bar]})`)
     }
-    if (costDelta > MAX_COST_DELTA) {
+    if (costDelta === null || costDelta > MAX_COST_DELTA) {
       decision = 'defer'
-      // #1542: a zero baseline makes the relative delta infinite; "Infinity%"
-      // reads as a number, so say what it is instead.
-      reasons.push(Number.isFinite(costDelta)
-        ? `defer: cost per merged PR is ${(costDelta * 100).toFixed(1)}% above the baseline, at most ${MAX_COST_DELTA * 100}% allowed`
-        : `defer: cost per merged PR is unbounded against a zero baseline (${input.costPerMergedPr.candidate} vs ${input.costPerMergedPr.baseline})`)
+      // #1542: a zero baseline makes the relative delta unbounded; "Infinity%"
+      // reads as a number and `null` compares false, so the reason says which
+      // it is and the field is `null` rather than a serialized `Infinity`.
+      reasons.push(costDelta === null
+        ? `defer: cost per merged PR is unbounded against a zero baseline (${input.costPerMergedPr.candidate} vs ${input.costPerMergedPr.baseline})`
+        : `defer: cost per merged PR is ${(costDelta * 100).toFixed(1)}% above the baseline, at most ${MAX_COST_DELTA * 100}% allowed`)
     }
     if (decision === 'promote') {
       reasons.push(`promote: effect ${effect.toFixed(4)} [${lower.toFixed(4)}, ${upper.toFixed(4)}] on ${pairs} pairs, no bar worse than the baseline`)

@@ -110,7 +110,8 @@ test('#426 AC3 — a regression bar or a cost over 10% defers and names it', () 
 
   const costly = evidenceCard(input({ costPerMergedPr: { baseline: 0.4, candidate: 0.5 } }))
   assert.equal(costly.decision, 'defer')
-  assert.ok(costly.costDelta > 0.1)
+  assert.equal(typeof costly.costDelta, 'number', '0.4 → 0.5 is a finite delta, not unbounded')
+  assert.ok(Math.abs((costly.costDelta as number) - 0.25) < 1e-9, `expected +25%, got ${String(costly.costDelta)}`)
   assert.ok(costly.reasons.some((reason) => /cost/i.test(reason)))
 })
 
@@ -168,4 +169,40 @@ test('#1542 — twenty-five rows over two fixtures are not twenty-five pairs', (
   const card = evidenceCard(input({ pairs }))
   assert.notEqual(card.decision, 'promote', 'a repeated fixture is not another pair')
   assert.ok(card.reasons.some((reason) => reason.includes('fixture-0')), 'the refusal names the repeated fixture')
+})
+
+// #1542 review (B1): the resample count is caller-supplied and reached the loop
+// unfenced, so `resamples: 1` relabelled the point estimate as an interval and
+// promoted a sample the default defers, while `0` produced a "measured" bound of
+// zero for a run that never happened. Both are refused by name, like other
+// unusable input, before any statistic is computed.
+test('#1542 B1 — a resample count below the floor is refused by name', () => {
+  const card = evidenceCard(input({ resamples: 1 }))
+  assert.equal(card.decision, 'reject')
+  assert.ok(card.reasons.some((reason) => reason.includes('resamples')), `the refusal must name the count, got ${card.reasons.join(' | ')}`)
+  assert.equal(card.effect, 0, 'a refused card carries no statistic to read as an effect')
+})
+
+test('#1542 B1 — zero, negative and fractional resample counts are refused', () => {
+  for (const resamples of [0, -5, 1.5, Number.NaN]) {
+    const card = evidenceCard(input({ resamples }))
+    assert.equal(card.decision, 'reject', `resamples ${String(resamples)} must be refused`)
+    assert.equal(
+      card.reasons.some((reason) => reason.includes('the 95% lower bound')),
+      false,
+      `a refused run must not report a measured bound, got ${card.reasons.join(' | ')}`,
+    )
+  }
+})
+
+// #1542 review (B2): an unbounded cost delta was `Infinity`, which `JSON.stringify`
+// turns into `null`, and `null > MAX_COST_DELTA` is false — so the one state that
+// means "cost is unbounded" read as acceptable in every serialized form.
+test('#1542 B2 — an unbounded cost delta is null in memory and in JSON', () => {
+  const card = evidenceCard(input({ costPerMergedPr: { baseline: 0, candidate: 1 } }))
+  assert.equal(card.costDelta, null, 'unbounded is null, never Infinity')
+  assert.equal(card.decision, 'defer')
+  assert.ok(card.reasons.some((reason) => reason.includes('unbounded')))
+  const roundTripped = JSON.parse(JSON.stringify(card)) as { costDelta: number | null }
+  assert.equal(roundTripped.costDelta, null)
 })

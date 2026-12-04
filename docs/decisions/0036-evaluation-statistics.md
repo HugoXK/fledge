@@ -26,7 +26,10 @@ two-sided `differs`, so today a negative effect and a positive one both read as
    replacement and taking the 2.5th percentile of the resampled means. A
    candidate is promote-eligible only when that bound is above zero. The bound,
    not the point estimate, is what the gate reads: a wide interval over a
-   positive mean is not evidence.
+   positive mean is not evidence. The percentile is a **nearest-rank read**
+   (`Math.round` on the order statistic), not an interpolation: it returns a mean
+   that was actually resampled, which is what makes the number reproducible from
+   the seed, and at 2000 draws the two differ by at most one index.
 2. **Minimum sample.** At least 20 paired comparisons, which is ADR 0003's
    alternative to 30 jobs per arm. Below it the answer is `defer`, and the
    reason names the shortfall (`"3 paired comparisons, 20 required"`). A thin
@@ -39,7 +42,11 @@ two-sided `differs`, so today a negative effect and a positive one both read as
    number, a fixture counted twice, or a missing metric or rules digest is
    refused the same way, and the reason names the fixture — but there is no
    statistic to report, so that card carries zeros (not measured) rather than a
-   `NaN` that would read as a number.
+   `NaN` that would read as a number. A resample count below **200** is refused
+   for the same reason: one draw relabels the point estimate as an interval and
+   promotes what the default defers, and zero draws leaves no distribution to
+   read, so a "measured" bound of zero for a run that never happened was the
+   worst of the shapes — it looked like a result.
 4. **Evidence hash.** Over the dataset id, the artifact id, the artifact hash,
    the metric and the rules digest — never over the sample, the seed or the
    window. It is recorded on the **promotion** row (`promotions.evidence_hash`),
@@ -50,6 +57,12 @@ two-sided `differs`, so today a negative effect and a positive one both read as
    resample count, and the module does no I/O: no gate, no network, no model, no
    clock read. A verdict is reproducible from its inputs alone, and a test may
    compare two intervals byte for byte.
+6. **Cost is a number or unbounded, never `Infinity`.** A zero baseline with a
+   non-zero candidate has no finite relative delta, so `costDelta` is
+   `number | null` and `null` means unbounded — the decision defers on it. It is
+   not `Infinity` because `JSON.stringify` writes `Infinity` as `null` anyway,
+   and a consumer that reads the card back would then compare `null > 0.1`,
+   which is false, turning "cost is unbounded" into "cost is fine".
 
 ## Out of v1
 
