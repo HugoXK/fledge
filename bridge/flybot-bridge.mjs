@@ -31,6 +31,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { redactText } from '../scripts/lib/redact-shapes.mjs'
 
 const PORT = Number(process.env.BRIDGE_PORT ?? 8787)
 const HOST = process.env.BRIDGE_HOST ?? '127.0.0.1'
@@ -70,17 +71,23 @@ if (MODEL_PROXY_PORT > 0 && (GATEWAY_ORIGIN === '' || GATEWAY_TOKEN === '' || MO
   process.exit(1)
 }
 
+// #1525: the shapes live in `scripts/lib/redact-shapes.mjs`, the same module the
+// app's `redact()` runs. The three secrets below have no shape a pattern can
+// recognise, so they are registered by value; `redactText` applies the `>= 8`
+// floor itself, which is why the empty defaults above are harmless.
+const REDACTION_LITERALS = [TOKEN, GATEWAY_TOKEN, MODEL_PROXY_KEY]
+
 function redact(text) {
-  return String(text ?? '')
-    .replace(/api_key:\s*[A-Fa-f0-9]{16,}/g, 'api_key: [redacted]')
-    .replace(/sk-[A-Za-z0-9_-]{16,}/g, 'sk-[redacted]')
-    .replace(/github_pat_[A-Za-z0-9_]{20,}/g, '[redacted-github-token]')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]{12,}=*/gi, '$1[redacted]')
+  return redactText(text, REDACTION_LITERALS)
 }
 
 function logEvent(event, fields = {}) {
   const line = { ts: new Date().toISOString(), event, ...fields }
-  console.log(JSON.stringify(line))
+  // #1536 review B1: every field is untrusted — `endpoint` and `jobId` are
+  // request payload — so the writer redacts the serialised line instead of
+  // trusting each call site. The placeholders carry no quote or backslash, so
+  // the line stays valid JSON.
+  console.log(redact(JSON.stringify(line)))
 }
 
 // #1408: the job's trace context arrives as the W3C `traceparent` header. The

@@ -213,7 +213,7 @@ export async function startBridge(options: {
   web: string
   log: string
   env?: Record<string, string>
-}): Promise<{ child: ChildProcess; port: number }> {
+}): Promise<{ child: ChildProcess; port: number; stdout: () => string }> {
   const port = await freePort()
   const child = spawn(process.execPath, [join(process.cwd(), 'bridge/flybot-bridge.mjs')], {
     env: {
@@ -230,14 +230,20 @@ export async function startBridge(options: {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let stderr = ''
+  let stdout = ''
   child.stderr?.on('data', (chunk: Buffer) => {
     stderr += chunk.toString('utf8')
+  })
+  // #1525: the log line is the second half of the redaction contract — the 502
+  // body is what the caller sees, this is what lands in the FlyBot host's log.
+  child.stdout?.on('data', (chunk: Buffer) => {
+    stdout += chunk.toString('utf8')
   })
   const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/healthz`)
-      if (response.ok) return { child, port }
+      if (response.ok) return { child, port, stdout: () => stdout }
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
