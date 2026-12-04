@@ -291,6 +291,17 @@ test('supersedes lists abandoned versions oldest first, and drops one that is al
   assert.deepEqual(plan.supersedes, ['v0.5.1', 'v0.6.0'], 'oldest first, and a tag that did publish is not superseded')
 })
 
+test('an abandoned tag that a later release already shipped is not carried past again', () => {
+  const ten = [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)]
+  const plan = planRelease(input({
+    lastTag: 'v0.7.0', packageVersion: '0.7.0', existingTags: ['v0.5.1', 'v0.6.0', 'v0.7.0'],
+    publishedTags: ['v0.7.0'], abandonedTags: ['v0.5.1', 'v0.6.0'],
+    supersededTags: ['v0.5.1', 'v0.6.0'], prs: ten,
+  }))
+  assert.equal(plan.shouldRelease, true)
+  assert.deepEqual(plan.supersedes, [], 'the ledger keeps the evidence, but the next body must not claim them')
+})
+
 test('the plan is pure: the same input twice gives the same output and the input is not mutated', () => {
   const source = input({ prs: [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)] })
   const snapshot = JSON.stringify(source)

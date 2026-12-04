@@ -24,6 +24,10 @@ export interface ReleasePlanInput {
   /** Tags recorded in `docs/releases/abandoned.json`. An abandoned tag is never
    * republished and is named as superseded by the next release. */
   abandonedTags?: string[]
+  /** Abandoned tags whose changes already shipped in a published release
+   * (`supersededBy` in the ledger). They stay in the ledger as evidence but are
+   * not carried past again. */
+  supersededTags?: string[]
   crossCheck?: { logPrNumbers: number[] }
   /** Commit time of lastTag. When given, older merges are excluded; optional
    * because the issue's input shape leaves the windowing to the caller. */

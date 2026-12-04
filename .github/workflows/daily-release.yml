@@ -66,6 +66,10 @@ on:
       - package-lock.json
       - CHANGELOG.md
       - docker-compose.yml
+      # A ledger entry is a decision about a tag that already exists. Adding one
+      # must re-run the tag job, or the abandoned tag stays unpublished and the
+      # step that reads it never runs again until the next release.
+      - docs/releases/abandoned.json
 
 concurrency:
   group: daily-release
@@ -173,6 +177,10 @@ jobs:
           gh api --paginate "repos/${REPO}/releases?per_page=100" \
             | jq -s 'flatten | map(select(.draft == false) | .tag_name)' > "$RUNNER_TEMP/published-tags.json"
           jq -r '.abandoned[]?.tag' docs/releases/abandoned.json > "$RUNNER_TEMP/abandoned-tags.txt" 2>/dev/null || : > "$RUNNER_TEMP/abandoned-tags.txt"
+          # Tags whose changes already shipped in a published release stay in the
+          # ledger as evidence, but the next release must not claim to carry them
+          # past again.
+          jq -r '.abandoned[]? | select(.supersededBy != null and .supersededBy != "") | .tag' docs/releases/abandoned.json > "$RUNNER_TEMP/superseded-tags.txt" 2>/dev/null || : > "$RUNNER_TEMP/superseded-tags.txt"
           node scripts/release-state.mjs \
             --prs "$RUNNER_TEMP/prs.json" --open "$RUNNER_TEMP/open.json" --checks "$RUNNER_TEMP/checks.json" \
             --branches "$RUNNER_TEMP/branches.json" --open-checks "$RUNNER_TEMP/open-checks.json" \
@@ -206,7 +214,8 @@ jobs:
             // the slot for the previous week and release it twice.
             const publishedTags = JSON.parse(readFileSync(TMP + "/published-tags.json", "utf8"))
             const abandonedTags = readFileSync(TMP + "/abandoned-tags.txt", "utf8").split("\n").map((tag) => tag.trim()).filter((tag) => tag !== "")
-            const input = { ...plannerInput(state), publishedTags, abandonedTags, releaseAt: latestBoundary(new Date().toISOString()) ?? "" }
+            const supersededTags = readFileSync(TMP + "/superseded-tags.txt", "utf8").split("\n").map((tag) => tag.trim()).filter((tag) => tag !== "")
+            const input = { ...plannerInput(state), publishedTags, abandonedTags, supersededTags, releaseAt: latestBoundary(new Date().toISOString()) ?? "" }
             const result = planRelease(input)
             const plan = {
               shouldRelease: result.shouldRelease,
@@ -226,6 +235,13 @@ jobs:
               appendFileSync(process.env.GITHUB_STEP_SUMMARY, `> Notice: ignored pull request #${String(rejected.number)} "${String(rejected.title)}" from ${String(rejected.repo || "an unknown repository")} — a release-shaped title outside this repository is not the release PR and does not block the night.\n\n`)
             }
             console.log(`total=${result.total} features=${result.features} fragments=${result.fragments} next=${result.nextVersion} shouldRelease=${result.shouldRelease} reason=${result.reason}`)
+            // A tag with no Release is a broken chain, not a quiet decline: the
+            // weekly slot must be red until it is published or the ledger records
+            // the decision, or the release feed silently stops at that number.
+            if (String(result.reason).startsWith('unreleased-tag')) {
+              console.error(`::error::${result.reason}`)
+              process.exit(1)
+            }
           '
 
       - name: Decide
@@ -709,15 +725,21 @@ jobs:
           ')"
           echo "sha=${TARGET}" >> "$GITHUB_OUTPUT"
           echo "read version ${VERSION} at ${TARGET} from the ${GITHUB_EVENT_NAME} event" >> "$GITHUB_STEP_SUMMARY"
-          # The same ledger the planner reads. Read at the target, not from the
-          # runner's checkout: a scheduled run may judge an older release commit,
-          # and the entry that decides whether its tag is abandoned must be the
-          # one that was on that commit.
-          if gh api "repos/${REPO}/contents/docs/releases/abandoned.json?ref=${TARGET}" --jq '.content' 2>/dev/null | base64 -d > "$RUNNER_TEMP/abandoned.json" && [ -s "$RUNNER_TEMP/abandoned.json" ]; then
-            jq -r '.abandoned[]?.tag' "$RUNNER_TEMP/abandoned.json" | sed '/^$/d' > "$RUNNER_TEMP/abandoned-tags.txt"
-          else
-            : > "$RUNNER_TEMP/abandoned-tags.txt"
-          fi
+          # The same ledger the planner reads. The tip and the target are both
+          # consulted: a scheduled run judges an older release commit, but the
+          # decision to abandon a tag is necessarily written *after* that commit
+          # (the publish failed later), so the target alone would never see it.
+          # Either copy records the decision; the tag is skipped if both say no.
+          : > "$RUNNER_TEMP/abandoned-tags.txt"
+          for ledger_ref in "${GITHUB_SHA}" "${TARGET}"; do
+            ledger_url="repos/${REPO}/contents/docs/releases/abandoned.json"
+            if [ -n "$ledger_ref" ]; then ledger_url="${ledger_url}?ref=${ledger_ref}"; fi
+            if gh api "$ledger_url" --jq '.content' 2>/dev/null | base64 -d > "$RUNNER_TEMP/abandoned.json" && [ -s "$RUNNER_TEMP/abandoned.json" ]; then
+              jq -r '.abandoned[]?.tag' "$RUNNER_TEMP/abandoned.json" 2>/dev/null >> "$RUNNER_TEMP/abandoned-tags.txt" || true
+            fi
+          done
+          sed '/^$/d' "$RUNNER_TEMP/abandoned-tags.txt" | sort -u > "$RUNNER_TEMP/abandoned-tags.uniq"
+          mv "$RUNNER_TEMP/abandoned-tags.uniq" "$RUNNER_TEMP/abandoned-tags.txt"
           # The pull requests that produced this commit, and the tag list as the
           # API sees it — not the runner's copy, which is one commit deep.
           gh api "repos/${REPO}/commits/${TARGET}/pulls" > "$RUNNER_TEMP/pulls.json"

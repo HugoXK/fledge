@@ -11,9 +11,17 @@ Two readers consume this file:
 
 - `scripts/release-plan.mjs` refuses to plan the next version while the highest
   tag has neither a GitHub Release nor an entry here (`unreleased-tag`). A gap is
-  therefore a recorded decision, never an accident.
+  therefore a recorded decision, never an accident. An entry whose
+  `supersededBy` names the published release that carried its changes is
+  evidence only: the planner no longer lists it in `supersedes`, so a release
+  body does not claim the same versions forever.
 - `scripts/lib/release-tag.mjs` answers `skip` for an abandoned tag, so the
   weekly tag job stops re-dispatching a publish that cannot succeed.
+
+The tag job reads the ledger at the tip **and** at the release commit it is
+judging. A scheduled run judges an older release commit, but the decision to
+abandon a tag is necessarily written after that commit, when the publish fails;
+reading only the target would never see it.
 
 Adding an entry is a normal reviewed change: name the tag, the commit it points
 at, the pull request that produced it, the failing gate with the first error

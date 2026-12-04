@@ -81,6 +81,7 @@ export function planRelease(input) {
     existingTags,
     publishedTags,
     abandonedTags,
+    supersededTags,
     crossCheck,
     lastTagCommittedAt,
     releaseAt,
@@ -97,6 +98,11 @@ export function planRelease(input) {
   // workflow always supplies it.
   const published = Array.isArray(publishedTags) ? new Set(publishedTags.map(String)) : null
   const abandoned = new Set(Array.isArray(abandonedTags) ? abandonedTags.map(String) : [])
+  // An abandoned tag whose changes already shipped in a later published
+  // release is history, not something the next release still carries past.
+  // The ledger records `supersededBy`; without it every future release would
+  // claim v0.5.1 and v0.6.0 forever.
+  const superseded = new Set(Array.isArray(supersededTags) ? supersededTags.map(String) : [])
   const windowed = windowOf(Array.isArray(prs) ? prs : [], lastTagCommittedAt)
 
   // One PR is one merge even if the API page set repeats it.
@@ -141,7 +147,7 @@ export function planRelease(input) {
   // whose gate failed is never republished, so the next release is where its
   // changes actually ship. Sorted oldest first so the sentence stays stable.
   const supersedes = [...abandoned]
-    .filter((tag) => tag !== '' && (published === null || !published.has(tag)))
+    .filter((tag) => tag !== '' && !superseded.has(tag) && (published === null || !published.has(tag)))
     .sort(compareVersions)
 
   return {
