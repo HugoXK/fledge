@@ -133,3 +133,39 @@ test('#426 AC2 — the card carries exactly the documented fields and no conform
   assert.equal('conformal' in card, false)
   assert.equal('sequential' in card, false)
 })
+
+// #1542 review: `evidenceCard` treated its input as trusted, so a cell that is
+// not a finite number — or one fixture counted many times — could promote on a
+// sample that cannot be measured. Both are refused by name, per ADR-0036
+// decision 3, before any statistic is computed.
+
+test('#1542 — a NaN cell is refused by name and never promotes', () => {
+  const pairs = improvingPairs(25)
+  pairs[7] = { ...(pairs[7] as PairedObservation), candidate: Number.NaN }
+  const card = evidenceCard(input({ pairs }))
+  assert.equal(card.decision, 'reject')
+  assert.ok(
+    card.reasons.some((reason) => reason.includes('fixture-7')),
+    `the refusal must name the fixture, got ${card.reasons.join(' | ')}`,
+  )
+  assert.equal(Number.isFinite(card.effect), true, 'a refused card carries no NaN statistic')
+})
+
+test('#1542 — an infinite cell is refused by the same guard', () => {
+  const pairs = improvingPairs(25)
+  pairs[3] = { ...(pairs[3] as PairedObservation), baseline: Number.POSITIVE_INFINITY }
+  const card = evidenceCard(input({ pairs }))
+  assert.equal(card.decision, 'reject')
+  assert.ok(card.reasons.some((reason) => reason.includes('fixture-3')))
+})
+
+test('#1542 — twenty-five rows over two fixtures are not twenty-five pairs', () => {
+  const pairs: PairedObservation[] = Array.from({ length: 25 }, (_, index) => ({
+    fixtureId: `fixture-${index % 2}`,
+    baseline: 0.5,
+    candidate: 0.7,
+  }))
+  const card = evidenceCard(input({ pairs }))
+  assert.notEqual(card.decision, 'promote', 'a repeated fixture is not another pair')
+  assert.ok(card.reasons.some((reason) => reason.includes('fixture-0')), 'the refusal names the repeated fixture')
+})

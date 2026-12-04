@@ -35,7 +35,11 @@ two-sided `differs`, so today a negative effect and a positive one both read as
 3. **Refusal.** A contaminated dataset or a mismatched artifact/dataset pair is
    `reject`, not `defer`: the evidence is unusable, so more of it would not
    help. `reject` is decided before the sample and the bound, and both are still
-   reported so the card shows what was thrown away.
+   reported so the card shows what was thrown away. A cell that is not a finite
+   number, a fixture counted twice, or a missing metric or rules digest is
+   refused the same way, and the reason names the fixture — but there is no
+   statistic to report, so that card carries zeros (not measured) rather than a
+   `NaN` that would read as a number.
 4. **Evidence hash.** Over the dataset id, the artifact id, the artifact hash,
    the metric and the rules digest — never over the sample, the seed or the
    window. It is recorded on the **promotion** row (`promotions.evidence_hash`),

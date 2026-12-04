@@ -137,14 +137,60 @@ function evidenceHashOf(input: EvidenceInput): string {
   return createHash('sha256').update(canonicalJson(projection), 'utf8').digest('hex')
 }
 
+/**
+ * #1542: unusable input is refused by name before any statistic is computed.
+ * A non-finite cell makes every mean and both bounds NaN, and `lower <= 0` is
+ * false for NaN, so the old card promoted on a sample it could not measure.
+ * Repeated fixtures are not extra pairs either: twenty-five rows over two
+ * fixtures used to satisfy `MIN_PAIRS` with no sample. A missing metric or rules
+ * digest is refused for the same reason the hash names them — two empty strings
+ * would hash alike.
+ */
+function inputRefusal(input: EvidenceInput): string | null {
+  if (input.metric.trim() === '') return 'reject: the evidence names no metric'
+  if (input.rulesDigest.trim() === '') return 'reject: the evidence names no rules digest'
+  for (const pair of input.pairs) {
+    if (!Number.isFinite(pair.baseline) || !Number.isFinite(pair.candidate)) {
+      return `reject: fixture ${pair.fixtureId} has a non-finite cell (baseline ${String(pair.baseline)}, candidate ${String(pair.candidate)}); no effect is computed`
+    }
+  }
+  const seen = new Set<string>()
+  for (const pair of input.pairs) {
+    if (seen.has(pair.fixtureId)) return `reject: fixture ${pair.fixtureId} is repeated; a repeated fixture is not another pair`
+    seen.add(pair.fixtureId)
+  }
+  return null
+}
+
 export function evidenceCard(input: EvidenceInput): EvidenceCard {
   const pairs = input.pairs.length
-  const differences = input.pairs.map((pair) => pair.candidate - pair.baseline)
-  const { effect, lower, upper } = pairedInterval(differences, input.seed ?? 1, input.resamples ?? 2000)
   const contamination = input.contamination ?? 'clean'
   const mismatch = input.mismatch === true
   const regressions = regressionsOf(input)
   const costDelta = costDeltaOf(input)
+
+  const refusal = inputRefusal(input)
+  if (refusal !== null) {
+    // A refused card reports no statistic: the zeros mean "not measured", never
+    // "no effect", and the reason is the only conclusion it carries.
+    return {
+      metric: input.metric,
+      pairs,
+      effect: 0,
+      lower: 0,
+      upper: 0,
+      contamination,
+      mismatch,
+      regressions,
+      costDelta,
+      decision: 'reject',
+      reasons: [refusal],
+      evidenceHash: evidenceHashOf(input),
+    }
+  }
+
+  const differences = input.pairs.map((pair) => pair.candidate - pair.baseline)
+  const { effect, lower, upper } = pairedInterval(differences, input.seed ?? 1, input.resamples ?? 2000)
   const reasons: string[] = []
 
   let decision: EvidenceDecision = 'promote'
@@ -172,7 +218,11 @@ export function evidenceCard(input: EvidenceInput): EvidenceCard {
     }
     if (costDelta > MAX_COST_DELTA) {
       decision = 'defer'
-      reasons.push(`defer: cost per merged PR is ${(costDelta * 100).toFixed(1)}% above the baseline, at most ${MAX_COST_DELTA * 100}% allowed`)
+      // #1542: a zero baseline makes the relative delta infinite; "Infinity%"
+      // reads as a number, so say what it is instead.
+      reasons.push(Number.isFinite(costDelta)
+        ? `defer: cost per merged PR is ${(costDelta * 100).toFixed(1)}% above the baseline, at most ${MAX_COST_DELTA * 100}% allowed`
+        : `defer: cost per merged PR is unbounded against a zero baseline (${input.costPerMergedPr.candidate} vs ${input.costPerMergedPr.baseline})`)
     }
     if (decision === 'promote') {
       reasons.push(`promote: effect ${effect.toFixed(4)} [${lower.toFixed(4)}, ${upper.toFixed(4)}] on ${pairs} pairs, no bar worse than the baseline`)
