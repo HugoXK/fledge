@@ -519,14 +519,19 @@ test('AC10: tip attribution trusts a linked login or the configured reviewer ema
   assert.equal(resolveTipAuthor({ author: null, commit: { author: { name: 'HugoXK-bot' } } }, policy), '')
 })
 
-test('AC10: a forged commit name cannot make the reviewer its own approver', () => {
+test('AC10: an unattributed tip fails closed instead of disabling self-approval', () => {
   const policy = { requiredPass: 'HugoXK-bot', requiredPassEmail: 'hugo2001xk@gmail.com' }
   const forged = resolveTipAuthor(
     { author: null, commit: { author: { email: 'nobody@example.invalid', name: 'HugoXK-bot' } } },
     policy,
   )
   assert.equal(forged, '')
-  assert.equal(judge({ tipAuthor: forged, comments: [comment('HugoXK-bot', approval(HEAD))] }).ok, true)
+  // The matcher alone cannot tell who wrote an unlinked commit, so the CLI must
+  // refuse before it judges the comments; a reviewer could otherwise author the
+  // tip under a name GitHub did not link and approve it.
+  const cli = readFileSync(join(import.meta.dirname, '..', 'scripts', 'approval-line.mjs'), 'utf8')
+  assert.ok(cli.includes("if (tipAuthor === '')"), 'an unattributed tip must refuse, not reach the matcher')
+  assert.ok(cli.includes('has no linked author'), 'the refusal must name the missing attribution')
 
   const linked = resolveTipAuthor({ author: { login: 'HugoXK-bot' } }, policy)
   const self = judge({ tipAuthor: linked, comments: [comment('HugoXK-bot', approval(HEAD))] })

@@ -114,6 +114,13 @@ const tipAuthor = resolveTipAuthor(commit, {
   requiredPass: policyDoc?.requiredPass,
   requiredPassEmail: policyDoc?.requiredPassEmail,
 })
+// Fail closed on an unattributed tip. GitHub could not link the commit to an
+// account, so the author is exactly the field a pusher controls; accepting a
+// reviewer comment there would let a reviewer approve a commit it wrote under
+// an unlinked name (#1555 B1).
+if (tipAuthor === '') {
+  fail('api-error', `the tip commit ${headSha} has no linked author; refusing to guess who authored it`)
+}
 
 const outcome = await evaluateApprovalFromClient({
   client: {
