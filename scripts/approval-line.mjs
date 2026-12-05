@@ -7,7 +7,7 @@
 import { appendFileSync, readFileSync } from 'node:fs'
 
 import { apiClient, pullRequestNumber, readEvent } from './lib/gate-env.mjs'
-import { classifyChangedFiles, evaluateApprovalFromClient, relayIdentities } from './lib/approval-line.mjs'
+import { classifyChangedFiles, evaluateApprovalFromClient, relayIdentities, resolveTipAuthor } from './lib/approval-line.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const REPO = process.env.GITHUB_REPOSITORY ?? ''
@@ -51,6 +51,13 @@ try {
 }
 const relay = relayIdentities(policyText)
 if (!relay.ok) fail(relay.code, relay.reason)
+let policyDoc = {}
+try {
+  policyDoc = JSON.parse(policyText)
+} catch {
+  // relayIdentities already refused a policy that is not JSON; this keeps the
+  // email fallback absent rather than inventing one.
+}
 
 const [owner, name] = REPO.split('/')
 let pulled
@@ -101,10 +108,12 @@ try {
   const detail = error instanceof Error ? error.message : String(error)
   fail('api-error', `could not read the tip commit ${headSha}: ${detail}`)
 }
-const tipAuthor = commit?.author?.login ?? commit?.commit?.author?.email ?? commit?.commit?.author?.name ?? ''
-if (typeof tipAuthor !== 'string' || tipAuthor.trim() === '') {
-  fail('api-error', `the tip commit ${headSha} names no author`)
-}
+// Only a linked login, or the configured reviewer address, is an identity;
+// `commit.author.name` and any other email are pusher-controlled (#1555 B1).
+const tipAuthor = resolveTipAuthor(commit, {
+  requiredPass: policyDoc?.requiredPass,
+  requiredPassEmail: policyDoc?.requiredPassEmail,
+})
 
 const outcome = await evaluateApprovalFromClient({
   client: {

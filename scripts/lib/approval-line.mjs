@@ -133,6 +133,32 @@ export function relayIdentities(text) {
   return { ok: true, relay: list }
 }
 
+/**
+ * Resolves the tip commit's author to an identity that can be compared with a
+ * comment author (#1555 seat 2, blocker B1).
+ *
+ * Only GitHub's own resolution is trusted: `author.login` is the account the
+ * service linked to the commit. When no account is linked, the address is read
+ * only if it equals the policy's `requiredPassEmail`; `commit.author.name` and
+ * every other address are pusher-controlled, so they can never become an
+ * identity. An unattributed tip returns the empty string and can collide with
+ * no comment author.
+ * @param {object} commit
+ * @param {{ requiredPass?: string, requiredPassEmail?: string }} policy
+ * @returns {string}
+ */
+export function resolveTipAuthor(commit, policy = {}) {
+  const login = typeof commit?.author?.login === 'string' ? commit.author.login.trim() : ''
+  if (login !== '') return login
+  const expected =
+    typeof policy?.requiredPassEmail === 'string' ? policy.requiredPassEmail.trim().toLowerCase() : ''
+  const reviewer = typeof policy?.requiredPass === 'string' ? policy.requiredPass.trim() : ''
+  const email =
+    typeof commit?.commit?.author?.email === 'string' ? commit.commit.author.email.trim().toLowerCase() : ''
+  if (expected !== '' && reviewer !== '' && email === expected) return reviewer
+  return ''
+}
+
 function lines(text) {
   return typeof text === 'string' ? text.split('\n') : []
 }
@@ -153,9 +179,6 @@ export function matchApprovalLine(input) {
   const tier = typeof input.tier === 'string' ? input.tier : APPROVAL_TIER
   if (tier !== APPROVAL_TIER) {
     return { ok: true, required: false, line: null }
-  }
-  if (typeof input.body !== 'string') {
-    return { ok: false, code: APPROVAL_REFUSALS.UNREADABLE_BODY, reason: 'the pull request body could not be read' }
   }
   const comments = Array.isArray(input.comments) ? input.comments : []
   const relay = Array.isArray(input.relay) ? input.relay : []
@@ -299,8 +322,8 @@ export async function evaluateApprovalFromClient(options) {
       reason: `could not read ${options.owner}/${options.repo}#${String(options.number)} through the API`,
     }
   }
-  if (pull === null || typeof pull !== 'object' || typeof pull.body !== 'string') {
-    return { ok: false, code: APPROVAL_REFUSALS.UNREADABLE_BODY, reason: 'the pull request body could not be read' }
+  if (pull === null || typeof pull !== 'object') {
+    return { ok: false, code: APPROVAL_REFUSALS.UNREADABLE_BODY, reason: 'the pull request could not be read' }
   }
   let page
   try {

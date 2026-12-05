@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { matchApprovalLine, evaluateApprovalFromClient, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
+import { matchApprovalLine, evaluateApprovalFromClient, resolveTipAuthor, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
 
 // #1503: the shared guard greps the PR body and every comment concatenated, so a
 // comment that merely mentions the phrase and a different comment that carries
@@ -288,7 +288,18 @@ test('AC7: a truncated comment page refuses instead of judging what it saw', asy
   assert.equal(result.code, APPROVAL_REFUSALS.TRUNCATED_COMMENTS)
 })
 
-test('AC7: an unreadable body refuses rather than passing', async () => {
+test('AC7: a null body is not evidence one way or the other; a valid comment still passes', async () => {
+  const client = {
+    readPull: async () => ({ body: null, headSha: HEAD }),
+    listComments: async () => ({ items: [comment('HugoXK-bot', approval(HEAD))], truncated: false }),
+  }
+  const result = await evaluateApprovalFromClient({
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'Fledge Platform Dev-1',
+  })
+  assert.equal(result.ok, true)
+})
+
+test('AC7: a null body does not turn an absent approval into an unreadable one', async () => {
   const client = {
     readPull: async () => ({ body: null, headSha: HEAD }),
     listComments: async () => ({ items: [], truncated: false }),
@@ -297,7 +308,7 @@ test('AC7: an unreadable body refuses rather than passing', async () => {
     client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x',
   })
   assert.equal(result.ok, false)
-  assert.equal(result.code, APPROVAL_REFUSALS.UNREADABLE_BODY)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
 })
 
 test('AC8: below T3 the check passes with no line at all', () => {
@@ -414,8 +425,12 @@ test('#1514: the CLI classifies with classify(), not the escalations-only half',
 
 test('B1: the CLI binds the approval identity to the tip commit, not the opener', () => {
   const cli = readFileSync(join(import.meta.dirname, '..', 'scripts', 'approval-line.mjs'), 'utf8')
+  const lib = readFileSync(join(import.meta.dirname, '..', 'scripts', 'lib', 'approval-line.mjs'), 'utf8')
   assert.ok(cli.includes('/commits/${headSha}'), 'the CLI must read the commit the head sha names')
-  assert.ok(cli.includes('commit?.author?.login'), 'the tip identity starts at the commit author login')
+  assert.ok(cli.includes('resolveTipAuthor'), 'the tip identity starts at the resolved commit author')
+  assert.ok(!cli.includes('commit?.commit?.author?.name'), 'the commit name is pusher-controlled and is never read')
+  assert.ok(lib.includes('commit?.author?.login'), 'the tip identity starts at the linked login')
+  assert.ok(cli.includes('requiredPassEmail'), 'the one email fallback is the policy address')
   assert.ok(cli.includes('tipAuthor'), 'the tip identity must reach the matcher')
   assert.ok(!cli.includes('pulled.user'), 'the pull request opener must never decide an approval')
 })
@@ -480,4 +495,41 @@ test('the bootstrap branch skips with exit 0 without a matcher, and reaches the 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// #1555 seat 2 B1: the tip author is the account GitHub linked to the commit.
+// A name and an arbitrary address are fields the pusher writes, so neither may
+// create an identity; the configured reviewer address is the one email the
+// policy itself names.
+test('AC10: tip attribution trusts a linked login or the configured reviewer email only', () => {
+  const policy = { requiredPass: 'HugoXK-bot', requiredPassEmail: 'hugo2001xk@gmail.com' }
+  assert.equal(
+    resolveTipAuthor({ author: { login: 'HugoXK-bot' }, commit: { author: { email: 'x@y', name: 'HugoXK' } } }, policy),
+    'HugoXK-bot',
+  )
+  assert.equal(
+    resolveTipAuthor({ author: null, commit: { author: { email: 'HUGO2001XK@gmail.com', name: 'anything' } } }, policy),
+    'HugoXK-bot',
+  )
+  assert.equal(
+    resolveTipAuthor({ author: null, commit: { author: { email: 'dev-1@fledge.invalid', name: 'HugoXK-bot' } } }, policy),
+    '',
+  )
+  assert.equal(resolveTipAuthor({ author: null, commit: { author: { email: 'hugo2001xk@gmail.com' } } }, {}), '')
+  assert.equal(resolveTipAuthor({ author: null, commit: { author: { name: 'HugoXK-bot' } } }, policy), '')
+})
+
+test('AC10: a forged commit name cannot make the reviewer its own approver', () => {
+  const policy = { requiredPass: 'HugoXK-bot', requiredPassEmail: 'hugo2001xk@gmail.com' }
+  const forged = resolveTipAuthor(
+    { author: null, commit: { author: { email: 'nobody@example.invalid', name: 'HugoXK-bot' } } },
+    policy,
+  )
+  assert.equal(forged, '')
+  assert.equal(judge({ tipAuthor: forged, comments: [comment('HugoXK-bot', approval(HEAD))] }).ok, true)
+
+  const linked = resolveTipAuthor({ author: { login: 'HugoXK-bot' } }, policy)
+  const self = judge({ tipAuthor: linked, comments: [comment('HugoXK-bot', approval(HEAD))] })
+  assert.equal(self.ok, false)
+  assert.equal(self.code, APPROVAL_REFUSALS.PR_AUTHOR)
 })

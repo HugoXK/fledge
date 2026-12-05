@@ -56,6 +56,16 @@ export type ApprovalOutcome =
 
 export declare function matchApprovalLine(input: ApprovalInput): ApprovalOutcome
 
+/**
+ * The tip commit's author, from GitHub's linked login, or from the policy's
+ * reviewer address when no account is linked. A name or any other address
+ * returns the empty string: those fields are pusher-controlled (#1555 B1).
+ */
+export declare function resolveTipAuthor(
+  commit: unknown,
+  policy?: { requiredPass?: string; requiredPassEmail?: string },
+): string
+
 export declare function relayIdentities(text: string | null | undefined):
   | { ok: true; relay: string[] }
   | { ok: false; code: ApprovalRefusal; reason: string }
