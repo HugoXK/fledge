@@ -124,9 +124,12 @@ rows leaves every remaining link correct, so the tail is anchored separately: th
 `audit_chain_anchor_since` records that the anchor exists. `Store.audit` throws
 instead of appending when the stored tail is not that head, so a shortened chain
 cannot be quietly extended, and a head without its marker (or the reverse) fails
-verification rather than passing as a fresh copy. The anchor is stamped once, on
-the first start of this build, and never re-stamped, so a restart does not bless a
-tail that has already been edited.
+verification rather than passing as a fresh copy. The anchor is stamped on the
+first start of a build that knows about it and is never re-stamped while the
+marker exists, so a restart does not re-anchor a tail that has already been
+edited; a marker deleted by hand is stamped again on the next start, as long as
+a hashed row remains, but the startup migration never rewrites the head it finds
+(see below).
 
 `npm run audit:verify -- --db <copy.db>` opens a copy read-only, walks the chain
 and exits non-zero at the first edited, deleted or reordered row, or when the
@@ -160,11 +163,17 @@ anchor is a pair of settings in the same database, and the two work differently:
 `audit_chain_anchor_since` is only asked to exist, so its value is never
 compared. An administrator who deletes the newest rows and rewrites
 `audit_chain_head` onto the surviving tail therefore verifies clean with the
-marker intact; deleting both settings is the other route, which leaves no anchor
-to compare, and the startup migration re-anchors the tail it finds on the next
-start. Deleting the marker alone is not a route: a head without its marker fails
-verification. Defeating the pair needs an out-of-band signature, which this
-change does not add.
+marker intact. Deleting the marker as well is the cheapest route of the three:
+`migrateAuditAnchor` returns early only when the marker exists, and it writes
+`audit_chain_head` only when that setting is absent, so on the next start it
+keeps the rewritten head, stamps a fresh `audit_chain_anchor_since` around it,
+and the copy then verifies clean. Deleting both settings is the third route:
+nothing is left to compare, and the same start writes both settings back around
+the tail it finds. Deleting the marker alone, with the head untouched, is not a
+route: the copy fails verification before the restart, the start re-stamps the
+marker without rewriting the head, and the head still does not match the stored
+tail. Defeating the pair needs an out-of-band signature, which this change does
+not add.
 
 The anchor is stamped by a build that knows about it, so a rollback is a hazard
 in one direction. An older build appends rows without moving `audit_chain_head`;
