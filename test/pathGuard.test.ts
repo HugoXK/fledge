@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Store } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner } from '../src/jobs/runner.js'
-import { checkPathGuard, matchesPath, splitPathPatterns } from '../src/lib/pathGuard.js'
+import { checkPathGuard, matchesPath, splitPathPatterns, validatePathPatterns } from '../src/lib/pathGuard.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import { GithubClient } from '../src/repos/github.js'
 import { jobPage } from '../src/views/pages.js'
@@ -196,4 +196,53 @@ test('a capped list with no reported count is refused, not cleared', async () =>
     store.close()
     await github.close()
   }
+})
+
+// #1601: a leading slash used to make a deny rule inert: the text stayed
+// '/secrets' while every file was normalised without the slash, so the guard
+// reported the change clear. The comparison now folds the same spellings into
+// one pattern, and the stored text is not rewritten.
+test('a leading slash does not make a path rule inert', () => {
+  for (const deny of ['/secrets', '//secrets', './secrets', 'secrets']) {
+    const guard = checkPathGuard(['secrets/prod.key'], null, deny)
+    assert.equal(guard.ok, false, deny)
+    assert.deepEqual(guard.violations, [{ file: 'secrets/prod.key', reason: 'denied' }], deny)
+  }
+  const glob = checkPathGuard(['secrets/a/b.key'], null, '/secrets/**')
+  assert.equal(glob.ok, false, 'a leading slash on a glob is normalised too')
+  const allow = checkPathGuard(['docs/a.md'], '/docs', '')
+  assert.equal(allow.ok, true, 'a leading slash on an allow rule still allows')
+  const refused = checkPathGuard(['src/a.ts'], '/docs', '')
+  assert.equal(refused.ok, false)
+  assert.deepEqual(refused.violations, [{ file: 'src/a.ts', reason: 'not_allowed' }])
+})
+
+test('#1601: a row written before the fix keeps its text and still denies', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'path-guard-legacy', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_path_guard_legacy', userId: user.id, owner: 'o', name: 'pg', defaultBranch: 'main', tokenEnc: 'x',
+      permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, denyPaths: '/secrets',
+    })
+    const guard = checkPathGuard(['secrets/prod.key'], repo.allow_paths, repo.deny_paths)
+    assert.equal(guard.ok, false)
+    assert.deepEqual(guard.violations, [{ file: 'secrets/prod.key', reason: 'denied' }])
+    assert.equal(store.getRepo(repo.id)?.deny_paths, '/secrets', 'the stored text is not rewritten')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1601: a pattern that can never match is refused while an empty list is valid', () => {
+  for (const value of [',', '/', './', 'a/../b', ' . ', 'a/./b', ' , ']) {
+    const result = validatePathPatterns(value)
+    assert.equal(result.ok, false, value)
+    if (!result.ok) assert.notEqual(result.pattern, '', `the offending pattern is named for ${value}`)
+  }
+  assert.deepEqual(validatePathPatterns(''), { ok: true })
+  assert.deepEqual(validatePathPatterns('   '), { ok: true })
+  assert.deepEqual(validatePathPatterns('src/, /docs\n.env'), { ok: true })
+  assert.deepEqual(validatePathPatterns('a,,b'), { ok: true })
+  assert.deepEqual(splitPathPatterns('a,,b'), ['a', 'b'], 'empty entries still parse away')
 })

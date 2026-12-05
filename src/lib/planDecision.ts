@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { canonicalJson } from '../gates/plan.js'
+import { validatePathPatterns, type PathPatternIssue } from './pathGuard.js'
 
 // #634: a plan approval is a decision about one specific plan, so the record has
 // to name the plan the person read. The hash is taken over the same three values
@@ -41,6 +42,7 @@ export type PlanRefusal =
   | 'PLAN_BASE_MOVED'
   | 'PLAN_REASON_REQUIRED'
   | 'PLAN_EVIDENCE_MISSING'
+  | 'PLAN_PATH_PATTERN_INVALID'
 
 export interface PlanRecord {
   plan_hash: string
@@ -89,6 +91,14 @@ export interface PlanRefusalSentence {
   en: string
 }
 
+function firstInvalidPathRule(input: PlanDecisionInput): Extract<PathPatternIssue, { ok: false }> | null {
+  for (const value of [input.allowPaths, input.denyPaths]) {
+    const checked = validatePathPatterns(value?.trim().slice(0, 2000))
+    if (!checked.ok) return checked
+  }
+  return null
+}
+
 /**
  * The refusal sentence a flash carries, in both locales. The base-moved case names
  * both shas because that difference is the whole point of the refusal.
@@ -121,6 +131,13 @@ export function planRefusalReason(refusal: PlanRefusal, input: PlanDecisionInput
         zh: '这个计划没有结构化证据（范围、验收、测试计划、回滚），不能批准；请重新生成计划。',
         en: 'This plan carries no structured evidence (scope, acceptance, test plan, rollback), so it cannot be approved; generate a new plan.',
       }
+    case 'PLAN_PATH_PATTERN_INVALID': {
+      const pattern = firstInvalidPathRule(input)?.pattern ?? ''
+      return {
+        zh: `路径规则“${pattern}”永远匹配不到文件，计划没有写入；请修正路径规则后再批准。`,
+        en: `The path rule "${pattern}" can never match a file, so the plan was not written; fix the path rule before approving.`,
+      }
+    }
   }
 }
 
@@ -133,6 +150,10 @@ export function planDecisionOutcome(input: PlanDecisionInput): PlanDecisionOutco
 
   if (input.decision === 'approve') {
     if (input.job.evidenceJson === null || input.job.evidenceJson === '') return refuse('PLAN_EVIDENCE_MISSING')
+    // #1601: the plan form is one of the two doors that write path rules. A rule
+    // that can never match used to be stored and then failed open, so the refusal
+    // happens before the record is built.
+    if (firstInvalidPathRule(input) !== null) return refuse('PLAN_PATH_PATTERN_INVALID')
     // A base that moved makes the plan stale: the page shows the sha the plan was
     // written against, and approving it would ask for code on a different tree.
     if (input.job.baseSha !== null && input.latestBaseSha !== null && input.job.baseSha !== input.latestBaseSha) return refuse('PLAN_BASE_MOVED')

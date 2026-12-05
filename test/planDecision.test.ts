@@ -10,7 +10,7 @@ import { createHmac } from 'node:crypto'
 import { buildApp, type BuiltApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import type { JobRow } from '../src/db.js'
-import { planPacketHash } from '../src/lib/planDecision.js'
+import { planPacketHash, planRefusalReason } from '../src/lib/planDecision.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import type { Runner } from '../src/jobs/runner.js'
 import { flashOf, formBody, json, makeUser, MemoryMailer, readBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
@@ -295,6 +295,47 @@ test('a revision is queued before the plan is rejected, so a queue refusal can b
     const revisions = h.store.listJobsForRepo(h.repo.id).filter((job) => job.kind === 'plan' && job.id !== h.job.id)
     assert.equal(revisions.length, 1, 'the revision is queued once')
     assert.equal(revisions[0]?.work_item_id, h.item.id, 'on the same work item')
+  } finally {
+    await h.close()
+  }
+})
+
+// #1601: the plan form is one of the two doors that write path rules. A rule that
+// can never match used to be stored and then failed open, so the approval is
+// refused before the row is written and the sentence talks about path rules.
+test('#1601: an approval refuses a path rule that can never match', async () => {
+  const h = await harness()
+  try {
+    const before = h.store.getJob(h.job.id)!
+    const cases: Array<[string, string]> = [['allowPaths', '/'], ['denyPaths', 'a/../b'], ['allowPaths', ','], ['denyPaths', './']]
+    for (const [field, value] of cases) {
+      const response = await h.post('approve-plan', { planHash: hashOf(h.job), allowPaths: 'src/', denyPaths: 'docs/', [field]: value })
+      assert.equal(response.statusCode, 302)
+      const error = flashOf(response)?.error?.text ?? ''
+      assert.match(error, /路径规则/, `the refusal talks about path rules: ${error}`)
+      assert.ok(error.includes(value), `the refusal names the offending pattern: ${error}`)
+      assert.doesNotMatch(error, /请求的内容不完整/, 'the generic invalid_arguments sentence is not used')
+      const row = h.store.getJob(h.job.id)!
+      assert.equal(row.plan_approved_at, null, 'nothing is written')
+      assert.equal(row.plan_allow_paths, before.plan_allow_paths, 'allow paths are byte-identical')
+      assert.equal(row.plan_deny_paths, before.plan_deny_paths, 'deny paths are byte-identical')
+      assert.equal(audits(h.store, 'job.plan_approved').length, 0, 'no audit row claims a change')
+    }
+
+    const sentence = planRefusalReason('PLAN_PATH_PATTERN_INVALID', {
+      job: { id: h.job.id, approvedAt: null, rejectedAt: null, summary: h.job.summary, evidenceJson: h.job.evidence_json, baseSha: h.job.base_sha },
+      decision: 'approve', actor: h.user.id, at: new Date().toISOString(), shownHash: null, latestBaseSha: null, door: 'web form', allowPaths: '/',
+    })
+    assert.match(sentence.zh, /路径规则/)
+    assert.match(sentence.en, /path rule/i)
+
+    // Empty path fields still approve, so the ordinary form is not blocked.
+    const accepted = await h.post('approve-plan', { planHash: hashOf(h.job), allowPaths: '', denyPaths: '' })
+    assert.equal(flashOf(accepted)?.error, undefined)
+    const row = h.store.getJob(h.job.id)!
+    assert.equal(row.plan_allow_paths, null)
+    assert.equal(row.plan_deny_paths, null)
+    assert.notEqual(row.plan_approved_at, null)
   } finally {
     await h.close()
   }

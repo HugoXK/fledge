@@ -6,7 +6,7 @@ import { buildApp, type BuiltApp } from '../src/app.js'
 import { managementActor } from '../src/management/actor.js'
 import { ManagementService, type CommandEnvelope } from '../src/management/service.js'
 import { encryptSecret } from '../src/lib/secrets.js'
-import { formBody, makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
+import { flashOf, formBody, makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
 
 // #540 slice 4: the merge-policy block of the console settings form is the first
 // non-job write behind the contract. The cases below are the three things that
@@ -226,6 +226,82 @@ test('the settings form renders the revision it saw and a key, and the submit go
     })
     assert.equal(replay.statusCode, 302)
     assert.equal(f.built.store?.revisionOf('repo', REPO_ID), 2, 'the replay did not move the fence a second time')
+  } finally {
+    await f.close()
+  }
+})
+
+// #1601: the settings form is the other door that writes path rules. The command
+// names the field and the offending pattern, the route turns that into the path
+// sentence rather than the generic invalid_arguments text, and the row is intact.
+test('#1601: repo.update refuses a path rule that can never match and writes nothing', async () => {
+  const h = harness()
+  const actor = managementActor({ userId: h.userId, repo: h.repo, channel: 'web', requestId: 'req-1' })
+  const cases: Array<[string, string]> = [['allowPaths', '/'], ['denyPaths', 'a/../b'], ['allowPaths', ','], ['denyPaths', './']]
+  for (const [field, value] of cases) {
+    const outcome = await h.service.run(actor, envelope({
+      idempotencyKey: `key-invalid-${field}-${value}`,
+      arguments: { [field]: value },
+    }))
+    assert.equal(outcome.ok, false, `${field}=${value} must be refused`)
+    if (outcome.ok) continue
+    assert.equal(outcome.code, 'invalid_path_pattern')
+    assert.ok(outcome.message.includes(field), `the message names the field: ${outcome.message}`)
+    assert.ok(outcome.message.includes(value), `the message names the pattern: ${outcome.message}`)
+    assert.doesNotMatch(outcome.message, /must be a string/, 'the refusal is not the generic type error')
+  }
+  assert.equal(h.store.getRepo(REPO_ID)?.allow_paths, '', 'the refused rules never reached the row')
+  assert.equal(h.store.getRepo(REPO_ID)?.deny_paths, '')
+  assert.equal(h.store.revisionOf('repo', REPO_ID), 1, 'no refused save moved the fence')
+})
+
+test('#1601: the settings route refuses a path rule at the door and keeps the row', async () => {
+  const f = await pageFixture()
+  try {
+    const session = sessionFor(f.built, f.user)
+    const repoBefore = f.built.store!.getRepo(REPO_ID)!
+    const post = (payload: Record<string, string>, acceptLanguage = 'zh') => f.built.app.inject({
+      method: 'POST',
+      url: `/repos/${REPO_ID}/settings`,
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: session.cookie, 'accept-language': acceptLanguage },
+      payload: formBody({ csrf: session.csrf, ...payload }),
+    })
+    const base = {
+      expected_revision: '1',
+      targetBranch: 'main',
+      requireProtection: '1',
+      stageMode: 'enforced',
+      repoRole: 'maintainer',
+    }
+    const zh = await post({ ...base, idempotency_key: 'key-path-refuse-1', allowPaths: '/', denyPaths: 'deploy/**' })
+    assert.equal(zh.statusCode, 302)
+    const zhLocation = String(zh.headers.location)
+    assert.match(zhLocation, /#repo-settings/, `the route returns to the settings block: ${zhLocation}`)
+    // The one-shot flash seam moves the message and its code out of Location.
+    const zhFlash = flashOf(zh)?.error
+    assert.equal(zhFlash?.key.split(':')[0], 'invalid_path_pattern', 'the refusal keeps its code as the event id')
+    const zhError = zhFlash?.text ?? ''
+    assert.match(zhError, /路径规则/)
+    assert.doesNotMatch(zhError, /请求的内容不完整/, 'the generic invalid_arguments sentence is not used')
+    const afterRefusal = f.built.store!.getRepo(REPO_ID)!
+    assert.equal(afterRefusal.allow_paths, repoBefore.allow_paths)
+    assert.equal(afterRefusal.deny_paths, repoBefore.deny_paths)
+    assert.equal(afterRefusal.auto_merge, repoBefore.auto_merge)
+    assert.equal(f.built.store!.revisionOf('repo', REPO_ID), 1)
+
+    const en = await post({ ...base, idempotency_key: 'key-path-refuse-2', allowPaths: '', denyPaths: 'a/../b' }, 'en')
+    const enFlash = flashOf(en)?.error
+    assert.equal(enFlash?.key.split(':')[0], 'invalid_path_pattern')
+    assert.match(enFlash?.text ?? '', /path rule/i)
+
+    // Empty path fields stay valid beside another change, so the ordinary save
+    // is not blocked by the two empty fields the form always posts.
+    const saved = await post({ ...base, idempotency_key: 'key-path-empty', allowPaths: '', denyPaths: '  ', autoMerge: '1' })
+    assert.doesNotMatch(String(saved.headers.location), /error=/, `the ordinary save was refused: ${saved.headers.location}`)
+    const after = f.built.store!.getRepo(REPO_ID)!
+    assert.equal(after.allow_paths, '')
+    assert.equal(after.deny_paths, '')
+    assert.equal(after.auto_merge, 1)
   } finally {
     await f.close()
   }

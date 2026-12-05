@@ -298,3 +298,78 @@ test('a review follow-up on the repository origin still queues one job', async (
     await h.close()
   }
 })
+
+// #1602: the callback already validates its top-level branch but each follow-up
+// entry kept any string. A branch that can never exist is refused at the door,
+// before the fingerprint or any write, and the message differs from the
+// top-level 'invalid branch' so an operator knows which field to fix.
+test('#1602: a follow-up branch that is not a branch name is refused at the callback door', async () => {
+  const h = await harness()
+  try {
+    const { id, secret } = runningJob(h, 'review')
+    const before = h.store.getJob(id)!
+    const eventsBefore = h.store.listJobEvents(id).length
+    const settingsBefore = h.store.listSettings('')
+    const prUrl = `${ORIGIN}/o/r/pull/12`
+    for (const branch of ['-x', 'a..b', 'x@{1}', 'a b', 'x~1', 'fledge/x.lock', '']) {
+      const result = await h.jobs.handleCallback(id, secret, {
+        status: 'succeeded', summary: 'done', followUps: [{ prUrl, branch, headSha: 'abc123' }],
+      })
+      assert.equal(result.ok, false, `branch ${JSON.stringify(branch)} must be refused`)
+      assert.equal(result.status, 400)
+      assert.match(String(result.error), /follow-up branch/, `the message names the follow-up branch: ${result.error}`)
+      assert.notEqual(result.error, 'invalid branch', 'the top-level refusal is a different message')
+      if (branch !== '') assert.ok(String(result.error).includes(branch), `the message names ${branch}`)
+    }
+    const job = h.store.getJob(id)!
+    assert.equal(job.status, before.status)
+    assert.equal(job.callback_fingerprint, before.callback_fingerprint)
+    assert.equal(job.decision_json, before.decision_json)
+    assert.equal(h.store.listJobEvents(id).length, eventsBefore, 'a refused entry records no job event')
+    assert.deepEqual(h.store.listSettings(''), settingsBefore, 'a refused entry writes no settings row')
+  } finally {
+    await h.close()
+  }
+})
+
+test('#1602: the accepted follow-up branches still queue exactly one job', async () => {
+  for (const branch of ['fledge/fix-1', 'release/2.0', 'fix/issue-1234']) {
+    const h = await harness()
+    try {
+      const { id, secret } = runningJob(h, 'review')
+      const prUrl = `${ORIGIN}/o/r/pull/30`
+      const result = await h.jobs.handleCallback(id, secret, {
+        status: 'succeeded', summary: 'done', followUps: [{ prUrl, branch, headSha: 'abc123' }],
+      })
+      assert.equal(result.ok, true, `${branch}: ${result.error ?? 'no error'}`)
+      const followUps = h.store.listJobsForRepo(h.repo.id, 10).filter((job) => job.trigger === 'followup')
+      assert.equal(followUps.length, 1, `${branch} queues one follow-up`)
+      assert.equal(followUps[0]?.branch, branch)
+      assert.deepEqual(h.store.listSettings('pending_followup:'), [], 'a queued follow-up parks nothing')
+    } finally {
+      await h.close()
+    }
+  }
+})
+
+test('#1602: baseBranch follows the same rule when present and stays optional', async () => {
+  const h = await harness()
+  try {
+    const { id, secret } = runningJob(h, 'review')
+    const prUrl = `${ORIGIN}/o/r/pull/31`
+    const refused = await h.jobs.handleCallback(id, secret, {
+      status: 'succeeded', summary: 'done', followUps: [{ prUrl, branch: 'fledge/fix', baseBranch: 'a..b', headSha: 'abc123' }],
+    })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.status, 400)
+    assert.match(String(refused.error), /follow-up branch/)
+
+    const accepted = await h.jobs.handleCallback(id, secret, {
+      status: 'succeeded', summary: 'done', followUps: [{ prUrl, branch: 'fledge/fix', headSha: 'abc123' }],
+    })
+    assert.equal(accepted.ok, true, accepted.error ?? 'no error')
+    assert.equal(h.store.listJobsForRepo(h.repo.id, 10).filter((job) => job.trigger === 'followup').length, 1)
+  } finally {
+    await h.close()
+  }
+})

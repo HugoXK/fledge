@@ -787,8 +787,10 @@ the attribute, so a path, or an `Authorization` header in its usual
 It is a shape check, not a secrecy check — a bare token that fits the alphabet
 still passes (a header written without the space is one token and does fit), so
 the bridge must not send one),
-`outcome` `ok` or `error`, and `at` an ISO time (unreadable or future values are
-read as now). Each entry becomes one `execute_tool <name>` span in the job's
+`outcome` `ok` or `error`, and `at` an ISO time naming a real UTC instant
+(an impossible calendar date is refused rather than rolled to the next real day;
+an absent value, or a valid future one, is read as now). Each entry becomes one
+`execute_tool <name>` span in the job's
 trace, a child of the stage it belongs to, carrying exactly the five attributes
 [observability.md](observability.md#genai-span-and-attribute-contract) lists for
 a tool call; the call's arguments and result are not part of the record. One

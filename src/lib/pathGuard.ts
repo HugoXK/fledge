@@ -18,7 +18,16 @@ export interface PathGuardResult {
 }
 
 function normalize(value: string): string {
-  return value.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  // #1601: a stored rule and a changed file must be compared in one spelling.
+  // A leading slash (or several, or `./`) used to leave `deny_paths` as
+  // '/secrets' while every file arrived as 'secrets/...', so the rule never
+  // matched and the guard reported the change clear. The text in the row is not
+  // rewritten; only the comparison folds the spellings.
+  return value
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '')
 }
 
 export function splitPathPatterns(value: string | null | undefined): string[] {
@@ -27,6 +36,33 @@ export function splitPathPatterns(value: string | null | undefined): string[] {
     .split(/[\n,]+/)
     .map(normalize)
     .filter((pattern) => pattern !== '')
+}
+
+export type PathPatternIssue =
+  | { ok: true }
+  | { ok: false; pattern: string; reason: 'empty' | 'dot-segment' }
+
+/**
+ * #1601: a path rule that can never match is a policy the person believes is in
+ * force. `splitPathPatterns` drops empty entries, so `','` parses to an empty
+ * list and fails open; a dot segment is compared literally and matches nothing.
+ * The two writers (the settings command and the plan approval) refuse it here,
+ * before a row or an audit claims the rule was saved. An empty field is a valid
+ * "no rules" and stays accepted.
+ */
+export function validatePathPatterns(value: string | null | undefined): PathPatternIssue {
+  if (value === null || value === undefined) return { ok: true }
+  if (value.trim() === '') return { ok: true }
+  const entries = value.split(/[\n,]+/).map((entry) => entry.trim()).filter((entry) => entry !== '')
+  if (entries.length === 0) return { ok: false, pattern: value.trim(), reason: 'empty' }
+  for (const entry of entries) {
+    const normalized = normalize(entry)
+    if (normalized === '') return { ok: false, pattern: entry, reason: 'empty' }
+    if (normalized.split('/').some((segment) => segment === '.' || segment === '..')) {
+      return { ok: false, pattern: entry, reason: 'dot-segment' }
+    }
+  }
+  return { ok: true }
 }
 
 function patternToRegex(pattern: string): RegExp {

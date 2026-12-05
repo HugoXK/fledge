@@ -4,6 +4,7 @@ import { JOB_KINDS, type JobKind } from '../jobs/runner.js'
 import type { Capability } from './actor.js'
 import { refusalSentenceUsesDetail } from '../lib/failure.js'
 import { isValidBranchName } from '../lib/branches.js'
+import { validatePathPatterns } from '../lib/pathGuard.js'
 import { parseRepoRole, roleAllowed } from '../lib/repoRole.js'
 import { parseStageMode } from '../lib/stages.js'
 
@@ -311,6 +312,11 @@ const repoUpdate: Operation = {
       if (value === undefined) continue
       if (typeof value !== 'string') return { status: 'failed', errorCode: 'invalid_arguments', errorMessage: `${key} must be a string` }
       const trimmed = value.trim().slice(0, 2000)
+      // #1601: a rule that can never match would be stored and then fail open.
+      const checked = validatePathPatterns(trimmed)
+      if (!checked.ok) {
+        return { status: 'failed', errorCode: 'invalid_path_pattern', errorMessage: `${key} carries a path rule that can never match: ${checked.pattern}` }
+      }
       if (trimmed !== repo[column]) {
         patch[column] = trimmed
         changed.push(column)

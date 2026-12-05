@@ -67,6 +67,34 @@ test('a valid entry keeps its four fields and drops any content the bridge adds'
   assert.ok(!JSON.stringify(parsed.events).includes('CANARY-4f9a'), 'the call body is not part of the record')
 })
 
+// #1598: Date.parse rolls an impossible calendar date into a real one, so an `at`
+// of 2026-02-31 used to be stamped as 2026-03-03 and nothing said the bridge's
+// value was wrong. The parser refuses it, and a real instant is stored byte for
+// byte (the round-trip is taken at the input's precision, not as toISOString()).
+test('an impossible calendar date in at is refused while a real instant is stored byte for byte', () => {
+  const refused = [
+    '2026-02-31T00:00:00Z',
+    '2026-02-30T00:00:00Z',
+    '2026-04-31T00:00:00Z',
+    '2025-02-29T00:00:00Z',
+    '2026-12-31T24:00:00Z',
+  ]
+  for (const at of refused) {
+    const parsed = parseToolEvents([event({ at })])
+    assert.equal(parsed.ok, false, `expected ${at} to be refused`)
+    if (!parsed.ok) assert.ok(parsed.error.includes('toolEvents[0].at'), `${parsed.error} should name toolEvents[0].at`)
+  }
+  const accepted = ['2024-02-29T00:00:00Z', '2026-12-31T23:59:59Z', '2026-06-01T10:00:00.123Z', '2026-06-01T10:00:00Z']
+  for (const at of accepted) {
+    const parsed = parseToolEvents([event({ at })])
+    assert.equal(parsed.ok, true, `expected ${at} to be accepted`)
+    if (parsed.ok) assert.equal(parsed.events[0]?.at, at, 'the stored value is the input, byte for byte')
+  }
+  const absent = parseToolEvents([{ name: 'read_file', callId: 'c1', outcome: 'ok' }])
+  assert.equal(absent.ok, true, 'an absent at still means "read as now"')
+  if (absent.ok) assert.equal(absent.events[0]?.at, '')
+})
+
 test('the span name and the attribute set are the two the ADR fixes', () => {
   const tool = event()
   assert.equal(toolSpanName(tool), 'execute_tool read_file')
@@ -261,6 +289,18 @@ test('a malformed tool event is a 400 that names the field and records nothing',
       assert.ok(refused.error?.startsWith('bad_tool_event: toolEvents[0].callId'), String(refused.error))
       assert.equal(harness.store.listJobEvents(jobId).filter((row) => row.kind === 'job.tool_event').length, 0)
       assert.equal(harness.store.getJob(jobId)?.status, 'running', 'a refused callback does not change the job')
+
+      const rolled = await restarted.handleCallback(jobId, secret, {
+        status: 'running',
+        toolEvents: [event({ callId: 'call-rolled', at: '2026-02-31T00:00:00Z' })],
+      })
+      assert.equal(rolled.ok, false)
+      assert.equal(rolled.status, 400)
+      assert.ok(String(rolled.error).startsWith('bad_tool_event: toolEvents[0].at'), String(rolled.error))
+      assert.equal(harness.store.listJobEvents(jobId).filter((row) => row.kind === 'job.tool_event').length, 0, 'a refused at records no job event')
+      assert.equal(harness.store.getJob(jobId)?.status, 'running', 'a refused at does not change the job')
+      await flushOtel()
+      assert.ok(!harness.spans.some((span) => span.name.startsWith('execute_tool ')), 'a refused at opens no span')
     } finally {
       restarted.stop()
     }
@@ -289,5 +329,29 @@ test('a tool name that carries a path or an Authorization header is refused befo
     assert.ok(String(refused?.error).startsWith('bad_tool_event: toolEvents[0].name must match'), String(refused?.error))
     assert.ok(!/id_rsa|Bearer|ghp_/.test(JSON.stringify(harness.spans)), 'no span carries the tool name')
     assert.equal(harness.store.listJobEvents(jobId).filter((row) => row.kind === 'job.tool_event').length, 0, 'a refused call records nothing')
+  })
+})
+
+test('#1598: a valid past at is the span start, while a valid future at falls back to now', async () => {
+  const past = '2026-12-02T12:00:00.000Z'
+  const future = '2099-01-01T00:00:00.000Z'
+  await withHarness('tool-at', async (context, harness) => {
+    const sent = await harness.jobs.handleCallback(context.job.id, context.callback.secret, {
+      status: 'running',
+      toolEvents: [event({ callId: 'past', at: past }), event({ callId: 'future', at: future })],
+    })
+    assert.deepEqual(sent, { ok: true })
+    return { status: 'succeeded', summary: 'ok' }
+  }, async (harness) => {
+    const result = await harness.jobs.enqueue(harness.store.getRepo(harness.repoId)!, 'manual')
+    assert.equal(result.ok, true, JSON.stringify(result))
+    await flushOtel()
+    const byCall = (id: string) => harness.spans.find((span) => span.name === 'execute_tool read_file' && attrs(span)['gen_ai.tool.call.id'] === id)
+    const pastSpan = byCall('past')
+    const futureSpan = byCall('future')
+    assert.ok(pastSpan !== undefined && futureSpan !== undefined)
+    assert.equal(Number(BigInt(pastSpan!.startTimeUnixNano) / 1_000_000n), Date.parse(past), 'a real past instant is the span start')
+    const futureMs = Number(BigInt(futureSpan!.startTimeUnixNano) / 1_000_000n)
+    assert.ok(Math.abs(futureMs - Date.now()) < 60_000, 'a valid future instant is still read as now')
   })
 })

@@ -207,29 +207,43 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
     if (branch !== undefined && (!isValidBranchName(branch) || branch === job.base_branch)) {
       return { ok: false, status: 400, error: 'invalid branch' }
     }
-    const followUps: ReviewFollowUp[] = job.kind === 'review' && Array.isArray(payload.followUps)
-      ? payload.followUps.flatMap((entry) => {
-          if (entry === null || typeof entry !== 'object') return []
-          const value = entry as Record<string, unknown>
-          const prUrl = repoLink(value.prUrl, 'pull')
-          const branch = typeof value.branch === 'string' ? value.branch.trim().slice(0, 300) : ''
-          if (prUrl === null || prUrl === undefined || branch === '') return []
-          return [{
-            prUrl,
-            branch,
-            ...(typeof value.baseBranch === 'string' ? { baseBranch: value.baseBranch.slice(0, 300) } : {}),
-            ...(typeof value.headSha === 'string' ? { headSha: value.headSha.slice(0, 100) } : {}),
-            ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, 300) } : {}),
-            // #794: the reviewer's own words are parsed, not dropped. The carrier
-            // (#251) bounds the line at REVIEW_INSTRUCTION_MAX and collapses it to
-            // one line, so the callback accepts the same normalised form the
-            // webhook path writes; a field the parser omits is a silent loss for
-            // every follow-up parked behind a review job. Redaction runs before
-            // the slice, like every other callback string.
-            ...(typeof value.instruction === 'string' ? { instruction: normalizeReviewInstruction(redact(value.instruction)) } : {}),
-          }]
-        }).slice(0, 10)
-      : []
+    // #1602: the top-level `branch` is validated above, but each follow-up kept any
+    // string. A branch that can never exist is refused at the door, before the
+    // fingerprint or any write, and the message names the follow-up field so an
+    // operator can tell it apart from the top-level refusal. A URL that does not
+    // bind to this repository is still dropped silently, as before.
+    const followUps: ReviewFollowUp[] = []
+    if (job.kind === 'review' && Array.isArray(payload.followUps)) {
+      for (const entry of payload.followUps) {
+        if (followUps.length === 10) break
+        if (entry === null || typeof entry !== 'object') continue
+        const value = entry as Record<string, unknown>
+        const prUrl = repoLink(value.prUrl, 'pull')
+        if (prUrl === null || prUrl === undefined) continue
+        const branch = typeof value.branch === 'string' ? value.branch.trim().slice(0, 300) : ''
+        if (!isValidBranchName(branch)) {
+          return { ok: false, status: 400, error: `invalid follow-up branch: ${branch === '' ? '(missing)' : branch}` }
+        }
+        const baseBranch = typeof value.baseBranch === 'string' ? value.baseBranch.trim().slice(0, 300) : undefined
+        if (baseBranch !== undefined && !isValidBranchName(baseBranch)) {
+          return { ok: false, status: 400, error: `invalid follow-up branch: ${baseBranch === '' ? '(missing)' : baseBranch}` }
+        }
+        followUps.push({
+          prUrl,
+          branch,
+          ...(baseBranch === undefined ? {} : { baseBranch }),
+          ...(typeof value.headSha === 'string' ? { headSha: value.headSha.slice(0, 100) } : {}),
+          ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, 300) } : {}),
+          // #794: the reviewer's own words are parsed, not dropped. The carrier
+          // (#251) bounds the line at REVIEW_INSTRUCTION_MAX and collapses it to
+          // one line, so the callback accepts the same normalised form the
+          // webhook path writes; a field the parser omits is a silent loss for
+          // every follow-up parked behind a review job. Redaction runs before
+          // the slice, like every other callback string.
+          ...(typeof value.instruction === 'string' ? { instruction: normalizeReviewInstruction(redact(value.instruction)) } : {}),
+        })
+      }
+    }
     const fingerprint = terminalFingerprint({ status, branch, prUrl, issueUrl, reviewScore, evidence, attribution, followUps })
     // A finished job answers a replay with the same fingerprint as a no-op and
     // any other terminal report as a conflict; see docs/decisions/0004.

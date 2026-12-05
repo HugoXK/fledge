@@ -161,6 +161,11 @@ function scheduleAnchor(row: ScheduleRow, repo: RepoRow): number {
 // that the review budget will not admit, decided before `enqueue`.
 export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefusalCode | 'DUPLICATE_FOLLOWUP' | 'REVISION_BUDGET' }
 
+// #1603: the follow-up refusals that can never be retried. Every other refusal
+// (a full queue, a running job, a budget that refills) keeps the parked row, and
+// a throw is treated the same way: the next pass asks again.
+const PERMANENT_FOLLOWUP_REFUSALS: ReadonlySet<string> = new Set(['BRANCH_INVALID', 'DUPLICATE_FOLLOWUP', 'REVISION_BUDGET'])
+
 // #283: the whole platform stop is one `settings` row, and every reader goes back
 // to the row instead of to a field on this object. A cached copy is exactly how a
 // restart, or a second process, would silently resume scheduling.
@@ -3287,14 +3292,35 @@ export class Jobs {
         const author = parsed.reviewAuthor ?? (Array.isArray(parsed.requests) ? parkedReviewAuthor(parsed.requests) : undefined)
         input = author === undefined ? parsed : { ...parsed, reviewAuthor: author }
       } catch {
+        // An unreadable row can never become a request, so it is dropped.
         continue
       }
       const repo = this.store.getRepo(repoId)
       if (repo === undefined) continue
-      const result = await this.followUp(repo, input)
-      if (!result.ok && result.code === 'JOB_ACTIVE') this.store.setSetting(row.key, row.value)
-      if (!result.ok) log.warn('pending follow-up not queued', { repo: repoId, code: result.code, error: result.error })
-      else log.info('pending follow-up queued', { repo: repoId, trace: result.job?.id })
+      // #1603: a refusal says something about the request's future. Delete the row
+      // first, then put it back unless the refusal is one that can never succeed;
+      // otherwise a transient refusal (a busy queue, a running job, a budget that
+      // refills) would lose the work permanently. The permanent set leaves one
+      // audit row naming the code so a dropped follow-up is visible.
+      let result: FollowUpResult
+      try {
+        result = await this.followUp(repo, input)
+      } catch (error) {
+        this.store.setSetting(row.key, row.value)
+        log.warn('pending follow-up threw', { repo: repoId, error: error instanceof Error ? error.message : String(error) })
+        continue
+      }
+      if (result.ok) {
+        log.info('pending follow-up queued', { repo: repoId, trace: result.job?.id })
+        continue
+      }
+      if (PERMANENT_FOLLOWUP_REFUSALS.has(result.code ?? '')) {
+        this.store.audit(repo.user_id, 'trigger.follow_up_dropped', `${repoId} ${input.prUrl} ${input.headSha ?? ''} code=${result.code}`)
+        log.warn('pending follow-up dropped', { repo: repoId, code: result.code })
+        continue
+      }
+      this.store.setSetting(row.key, row.value)
+      log.warn('pending follow-up not queued', { repo: repoId, code: result.code, error: result.error })
     }
   }
 

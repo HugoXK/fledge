@@ -5,6 +5,7 @@ import type { JobRow, RepoRow, WorkItemRow } from '../src/db.js'
 import { InstanceManager } from '../src/flybot/instances.js'
 import { PLAYBOOK_VERSION, playbookFingerprint } from '../src/flybot/playbook.js'
 import { Jobs } from '../src/jobs/service.js'
+import type { FollowUpRequest } from '../src/jobs/service.js'
 import { buildCarryOver, buildRunDigest, classifyOutput, decideNextJob, failureStreak, isMetaTitle, lastDurationMs } from '../src/jobs/continuity.js'
 import type { CarryOverLinkState, CarryOverReader, SchedulerState } from '../src/jobs/continuity.js'
 import type { Runner, RunnerContext } from '../src/jobs/runner.js'
@@ -4470,4 +4471,103 @@ test('a stopped service issues no lease renewal against a closed store', async (
     store.close()
   }
   assert.doesNotThrow(() => t.mock.timers.tick(5 * 60_000), 'the lease heartbeat must not query a closed store')
+})
+
+test('#1603: a replay refusal keeps or drops the parked row by whether it can ever succeed', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const runner: Runner = { name: 'noop', async run() { return { status: 'running' } } }
+  const jobs = new Jobs(store, config, runner, new MemoryMailer())
+  const realFollowUp = jobs.followUp.bind(jobs)
+  const dropped = () => store.listAudit(200).filter((row) => row.action === 'trigger.follow_up_dropped')
+  try {
+    const user = makeUser(store, { login: 'followup-durable', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_durable', userId: user.id, owner: 'o', name: 'd', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    let parked = 0
+    const park = (branch: string): { key: string; input: FollowUpRequest } => {
+      parked += 1
+      const input: FollowUpRequest = { prUrl: `https://github.com/o/d/pull/${parked}`, branch, reason: 'review requested changes', headSha: `sha-${parked}` }
+      const key = `pending_followup:${repo.id}:${input.prUrl}:${input.headSha}`
+      store.setSetting(key, JSON.stringify(input))
+      return { key, input }
+    }
+
+    // A retryable refusal says nothing about the request's future: the row keeps
+    // its bytes and the next pass replays the same request.
+    const retryable = park('fledge/retry')
+    const attempts: string[] = []
+    jobs.followUp = async (_repo, input) => {
+      attempts.push(input.branch)
+      return { ok: false, code: 'QUEUE_FULL' }
+    }
+    await jobs.tick()
+    assert.equal(store.getSetting(retryable.key), JSON.stringify(retryable.input), 'a retryable refusal restores the original row')
+    assert.equal(dropped().length, 0, 'a retryable refusal drops nothing')
+    await jobs.tick()
+    assert.deepEqual(attempts, ['fledge/retry', 'fledge/retry'], 'the next pass calls followUp with the same input')
+    store.deleteSetting(retryable.key)
+
+    // JOB_ACTIVE is the original retryable refusal: a running job parks the
+    // request until the next pass, and it must keep working exactly as before.
+    const active = park('fledge/active')
+    jobs.followUp = async () => ({ ok: false, code: 'JOB_ACTIVE' })
+    await jobs.tick()
+    assert.equal(store.getSetting(active.key), JSON.stringify(active.input), 'JOB_ACTIVE restores the original row')
+    assert.equal(dropped().length, 0, 'JOB_ACTIVE drops nothing')
+    store.deleteSetting(active.key)
+
+    // The three permanent refusals delete the row and leave exactly one visible
+    // audit row each, naming the code.
+    for (const code of ['BRANCH_INVALID', 'DUPLICATE_FOLLOWUP', 'REVISION_BUDGET'] as const) {
+      const row = park(`fledge/${code.toLowerCase()}`)
+      jobs.followUp = async () => ({ ok: false, code })
+      const before = dropped().length
+      await jobs.tick()
+      assert.equal(store.getSetting(row.key), undefined, `${code} drops the row`)
+      const audit = dropped()
+      assert.equal(audit.length, before + 1, `${code} writes exactly one audit row`)
+      assert.ok(String(audit[0]?.detail).includes(code), `${code} is named in the detail`)
+      assert.ok(String(audit[0]?.detail).includes(repo.id), `${code} names the repository in the detail`)
+      assert.equal(audit[0]?.user_id, user.id)
+    }
+
+    // A throw restores its own row and does not stop the loop: the second row is
+    // queued by the real followUp in the same pass.
+    const thrown = park('fledge/throw')
+    const queued = park('fledge/queued')
+    jobs.followUp = async (r, input) => {
+      if (input.branch === 'fledge/throw') throw new Error('boom')
+      return realFollowUp(r, input)
+    }
+    const beforeThrow = dropped().length
+    await jobs.tick()
+    assert.equal(store.getSetting(thrown.key), JSON.stringify(thrown.input), 'a throw restores its row')
+    store.deleteSetting(thrown.key)
+    assert.equal(store.getSetting(queued.key), undefined, 'the loop reaches the next row')
+    assert.ok(store.listJobsForRepo(repo.id, 50).some((job) => job.trigger === 'followup' && job.branch === 'fledge/queued'), 'the second row starts its job')
+    assert.equal(dropped().length, beforeThrow, 'a throw records no drop')
+
+    // A successful replay deletes the row and starts exactly one job.
+    const queuedJob = store.listJobsForRepo(repo.id, 50).find((job) => job.trigger === 'followup')
+    if (queuedJob !== undefined) store.updateJob(queuedJob.id, { status: 'succeeded', finished_at: new Date().toISOString() })
+    const success = park('fledge/ok')
+    jobs.followUp = realFollowUp
+    const followUpsBefore = store.listJobsForRepo(repo.id, 100).filter((job) => job.trigger === 'followup').length
+    const dropsBefore = dropped().length
+    await jobs.tick()
+    assert.equal(store.getSetting(success.key), undefined, 'success deletes the row')
+    assert.equal(store.listJobsForRepo(repo.id, 100).filter((job) => job.trigger === 'followup').length, followUpsBefore + 1, 'success starts exactly one job')
+    assert.equal(dropped().length, dropsBefore, 'success records no drop')
+
+    // Rows that can never succeed are still dropped, so this is not a blanket
+    // "keep everything".
+    store.setSetting(`pending_followup:${repo.id}:unreadable`, '{not json')
+    store.setSetting('pending_followup:repo_missing:1', '{}')
+    await jobs.tick()
+    assert.equal(store.getSetting(`pending_followup:${repo.id}:unreadable`), undefined, 'an unreadable row is still dropped')
+    assert.equal(store.getSetting('pending_followup:repo_missing:1'), undefined, 'a missing repository row is still dropped')
+  } finally {
+    jobs.stop()
+    store.close()
+  }
 })
