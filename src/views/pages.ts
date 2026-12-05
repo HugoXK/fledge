@@ -629,7 +629,7 @@ export function landingPage(config: Config, viewer?: Viewer | null, devLogin = f
   const tokenForm = `<details class="card narrow mt-24" id="token-login" open>
       <summary>${escapeHtml(t('使用 GitHub token 登录（备用）', 'Sign in with a GitHub token (fallback)'))}</summary>
       <form method="post" action="/auth/token" class="form">
-        <label>${escapeHtml(t('GitHub token', 'GitHub token'))} <input name="token" type="password" placeholder="github_pat_… 或 ghp_…" required autocomplete="off" /></label>
+        <label>${escapeHtml(t('GitHub token', 'GitHub token'))} <input name="token" type="password" placeholder="${escapeHtml(t('github_pat_… 或 ghp_…', 'github_pat_… or ghp_…'))}" required autocomplete="off" /></label>
         <p class="fine">${escapeHtml(t('只用于确认 GitHub 身份，不会保存。仓库 token 在添加仓库时单独填写。', 'Used only to confirm your GitHub identity and never stored. Repository tokens are entered separately when you add a repository.'))}</p>
         <button class="btn" type="submit">${escapeHtml(t('用 token 登录', 'Sign in with token'))}</button>
       </form>
@@ -1552,7 +1552,7 @@ export function dashboardPage(input: {
   const manualForm = `      <form method="post" action="/repos" class="form">
         ${csrf(viewer)}
         <label>${escapeHtml(t('上游仓库', 'Upstream repository'))}${infoTip(t('Fledge 会在需要时创建 fork（上游就是你自己的仓库则直接用），开发分支推到 fork，issue 和 PR 提到上游。', 'Fledge forks when needed, branches go to the fork and issues/PRs stay upstream (own upstream: work directly).'))} <input name="repo" placeholder="owner/name" required autocomplete="off" /></label>
-        <label>${escapeHtml(t('GitHub token', 'GitHub token'))}${infoTip(t('token 需要能读上游、写 fork，加密保存且不回显。', 'The token must read the upstream and write the fork, and it is stored encrypted and never shown again.'))} <input name="token" type="password" placeholder="github_pat_… 或 ghp_…" required autocomplete="off" /></label>
+        <label>${escapeHtml(t('GitHub token', 'GitHub token'))}${infoTip(t('token 需要能读上游、写 fork，加密保存且不回显。', 'The token must read the upstream and write the fork, and it is stored encrypted and never shown again.'))} <input name="token" type="password" placeholder="${escapeHtml(t('github_pat_… 或 ghp_…', 'github_pat_… or ghp_…'))}" required autocomplete="off" /></label>
         ${goalTemplateSelect(t, 'goal-new')}
         <label>${escapeHtml(t('迭代目标（可选）', 'Iteration goal (optional)'))}${infoTip(t('目标越具体，产出越稳定，模板会填入一个可执行的目标。', 'The more concrete the goal, the steadier the output, and a template fills in a ready prompt.'))} <textarea id="goal-new" name="goal" rows="3" placeholder="${escapeHtml(t('例如：持续修复 issue 里的可复现 bug，只改最小范围。', 'For example: fix reproducible bugs from issues with the smallest safe change.'))}"></textarea></label>
         <div class="row" data-auto-group>
@@ -3005,7 +3005,7 @@ ${appearanceCard({ locale, user, csrfField: csrf(viewer) })}
             <option value="other">${escapeHtml(t('其他', 'Other'))}</option>
           </select>
         </label>
-        <label class="grow">${escapeHtml(t('相关页面（可选）', 'Related page (optional)'))} <input name="page" maxlength="200" placeholder="/settings 或 /dashboard" /></label>
+        <label class="grow">${escapeHtml(t('相关页面（可选）', 'Related page (optional)'))} <input name="page" maxlength="200" placeholder="${escapeHtml(t('/settings 或 /dashboard', '/settings or /dashboard'))}" /></label>
       </div>
       <label>${escapeHtml(t('内容', 'Message'))}<textarea name="message" rows="4" maxlength="2000" required placeholder="${escapeHtml(t('发生了什么？你期望什么？', 'What happened, and what did you expect?'))}"></textarea></label>
       <label class="check"><input type="checkbox" name="publishConsent" value="1" /> ${escapeHtml(t('我同意 Fledge 在公开 GitHub issue 中 @ 我的账号，并引用脱敏后的反馈摘要。', 'I agree Fledge may @ my GitHub account in a public issue, citing a sanitized summary of this feedback.'))}</label>

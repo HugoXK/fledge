@@ -1,0 +1,132 @@
+// #1239: nothing proves a new string has both languages. `t(zh, en)` cannot catch
+// an empty argument, a `MESSAGES` key can carry an empty value, and a literal
+// typed straight into a view is caught only by review. These cases pin one rule at
+// a time, then pin that the real tree passes and that the checker stays unwired
+// from the gate (the wiring is an owner-action card).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { checkI18n, loadAllowlist, emptyAllowlist } from '../scripts/i18n-check.mjs'
+import type { I18nFinding, I18nReport } from '../scripts/i18n-check.mjs'
+
+const run = promisify(execFile)
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+function fixture(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'i18n-check-'))
+  for (const [name, body] of Object.entries(files)) {
+    const path = join(root, name)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, body)
+  }
+  return root
+}
+
+function first(report: I18nReport): I18nFinding {
+  const [finding] = report.findings
+  assert.ok(finding, `expected a finding, got ${JSON.stringify(report.findings)}`)
+  return finding
+}
+
+const view = (body: string): Record<string, string> => ({ 'src/views/sample.ts': body })
+
+test('an empty English argument fails, and only on that rule', async () => {
+  const root = fixture(view("export const card = (t: Translate): string => `<button>${t('保存', '')}</button>`\n"))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.equal(report.findings.length, 1, `expected one finding, got ${JSON.stringify(report.findings)}`)
+  assert.equal(first(report).rule, 'empty-translation')
+  assert.equal(first(report).file, 'src/views/sample.ts')
+  assert.equal(first(report).line, 1)
+})
+
+test('a literal typed outside t() fails', async () => {
+  const root = fixture(view('export const card = (t: Translate): string => `<div><button>保存</button></div>`\n'))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal'])
+  assert.match(first(report).detail, /保存/)
+})
+
+test('an aria-label outside t() fails the same way as a text node', async () => {
+  const root = fixture(view('export const card = (): string => `<button aria-label="Close"> </button>`\n'))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal'])
+  assert.match(first(report).detail, /^attribute aria-label "Close"/)
+})
+
+test('an empty catalog value fails', async () => {
+  const root = fixture({ 'src/i18n.ts': "const MESSAGES: Record<string, string> = {\n  '保存': '',\n}\n" })
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['empty-catalog'])
+  assert.equal(first(report).line, 2)
+})
+
+test('an identical pair fails unless it is allowlisted', async () => {
+  const files = view("export const card = (t: Translate): string => `<p>${t('GitHub', 'GitHub')}</p>`\n")
+  const failing = await checkI18n({ root: fixture(files), allowlist: emptyAllowlist() })
+  assert.deepEqual(failing.findings.map((finding) => finding.rule), ['identical-pair'])
+
+  const allowed = await checkI18n({
+    root: fixture(files),
+    allowlist: { ...emptyAllowlist(), 'identical-pair': ['GitHub'] },
+  })
+  assert.deepEqual(allowed.findings, [])
+})
+
+test('a brand name inside markup is not a hardcoded literal', async () => {
+  const root = fixture(view('export const card = (): string => `<p>GitHub · 12 · —</p>`\n'))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings, [])
+})
+
+test('an unreadable view is refused with its path', async () => {
+  const root = fixture(view(''))
+  // A directory where the walker expects a file makes the read fail.
+  mkdirSync(join(root, 'src/views/nested.ts'), { recursive: true })
+  await assert.rejects(() => checkI18n({ root, allowlist: emptyAllowlist() }), /src\/views\/nested\.ts/)
+})
+
+test('an empty scan surface is refused instead of passing', async () => {
+  const root = fixture({ 'README.md': 'nothing to scan\n' })
+  await assert.rejects(() => checkI18n({ root, allowlist: emptyAllowlist() }), /src\/views/)
+})
+
+test('a malformed allowlist is refused with its path', async () => {
+  const root = fixture({ 'allow.json': '{ "hardcoded-literal": "not a list" }' })
+  assert.throws(() => loadAllowlist(join(root, 'allow.json')), /allow\.json/)
+  const broken = fixture({ 'allow.json': '{ nope' })
+  assert.throws(() => loadAllowlist(join(broken, 'allow.json')), /allow\.json/)
+})
+
+test('the real tree passes with its own allowlist', async () => {
+  const allowlist = loadAllowlist(join(repoRoot, 'scripts/i18n-allowlist.json'))
+  const report = await checkI18n({ root: repoRoot, allowlist })
+  assert.deepEqual(
+    report.findings,
+    [],
+    `the tree carries findings: ${report.findings.map((finding) => `${finding.file}:${finding.line}: ${finding.rule}: ${finding.detail}`).join('\n')}`,
+  )
+  assert.ok(report.scanned.views > 10, `expected the view surface, scanned ${report.scanned.views} file(s)`)
+})
+
+test('the checker stays unwired from the gate', () => {
+  for (const path of ['.github/workflows/ci.yml', 'scripts/ci-ok.mjs', 'test/ciOk.test.ts']) {
+    assert.doesNotMatch(readFileSync(join(repoRoot, path), 'utf8'), /i18n-check/, `${path} must not mention i18n-check`)
+  }
+})
+
+test('the CLI prints one machine line per finding and exits 1', async () => {
+  const root = fixture(view("export const card = (t: Translate): string => `<button>${t('保存', '')}</button>`\n"))
+  await assert.rejects(
+    () => run(process.execPath, [join(repoRoot, 'scripts/i18n-check.mjs'), '--root', root]),
+    (error: { code?: number; stdout?: string }) => {
+      assert.equal(error.code, 1)
+      assert.match(String(error.stdout), /src\/views\/sample\.ts:1: empty-translation: /)
+      return true
+    },
+  )
+})

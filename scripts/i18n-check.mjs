@@ -1,0 +1,358 @@
+// #1239: nothing proves a new string carries both languages. `t(zh, en)` cannot
+// catch an empty argument, a `MESSAGES` key can carry an empty value, and a
+// literal typed straight into a view is caught only by review. This script is the
+// checker alone: it reads `src/views/**` and `src/i18n.ts`, prints one machine
+// line per finding and exits 1. It is deliberately not wired into `ci.yml` — a
+// head that adds a required job cannot reach green `ci-ok` through the agent path,
+// so the wiring is its own owner-action card.
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+
+export const RULES = ['hardcoded-literal', 'empty-translation', 'empty-catalog', 'identical-pair']
+
+/// Brand and protocol names a view may print without a translation, because they
+/// are the same word in both languages.
+const BRANDS = ['GitHub', 'UTC', 'Fledge', 'DSH', 'JSON', 'HTTP', 'API', 'SQL']
+
+const BRAND_PATTERN = new RegExp(`\\b(?:${BRANDS.join('|')})\\b`, 'g')
+
+export function emptyAllowlist() {
+  return { 'hardcoded-literal': [], 'empty-translation': [], 'empty-catalog': [], 'identical-pair': [] }
+}
+
+/// The allowlist is one reviewed file, one list per rule, so a new exception is a
+/// line in a diff rather than a regex buried in this script.
+export function loadAllowlist(path) {
+  let raw
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (error) {
+    throw new Error(`i18n-check: cannot read the allowlist ${path} (${error.code ?? error.message})`)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new Error(`i18n-check: the allowlist ${path} is not JSON (${error.message})`)
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`i18n-check: the allowlist ${path} must be an object with one list per rule`)
+  }
+  const allowlist = emptyAllowlist()
+  for (const [rule, value] of Object.entries(parsed)) {
+    if (!RULES.includes(rule)) throw new Error(`i18n-check: the allowlist ${path} names an unknown rule '${rule}'`)
+    if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+      throw new Error(`i18n-check: the allowlist ${path} entry '${rule}' must be a list of strings`)
+    }
+    allowlist[rule] = value
+  }
+  return allowlist
+}
+
+function viewFiles(root) {
+  const dir = join(root, 'src/views')
+  const files = []
+  const walk = (current) => {
+    for (const entry of readdirSync(current).sort()) {
+      const path = join(current, entry)
+      // A directory that carries a `.ts` name is kept in the list on purpose: the
+      // read then fails and the failure names the path, which is what a gate that
+      // cannot read has to do.
+      if (entry.endsWith('.ts')) files.push(path)
+      else if (entry.includes('.') === false) {
+        try {
+          if (readdirSync(path).length >= 0) walk(path)
+        } catch {
+          // Not a directory: not a view.
+        }
+      }
+    }
+  }
+  try {
+    walk(dir)
+  } catch (error) {
+    // A missing directory is an empty scan surface, not a crash: the check below
+    // reports it with the path, which is what a gate that stops scanning must do.
+    if (error.code !== 'ENOENT') throw error
+  }
+  return files
+}
+
+function readText(path) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (error) {
+    throw new Error(`i18n-check: cannot read ${path} (${error.code ?? error.message})`)
+  }
+}
+
+function lineAt(text, offset) {
+  let line = 1
+  for (let index = 0; index < offset && index < text.length; index++) if (text[index] === '\n') line++
+  return line
+}
+
+/// Every template-literal text chunk in a file, with its absolute offset. A chunk
+/// is the literal part between two `${…}` holes, so in a view it is exactly the
+/// markup a user sees — which is what makes a text node readable without parsing
+/// HTML out of TypeScript.
+export function templateChunks(text) {
+  const chunks = []
+  const stack = []
+  let index = 0
+  const skipString = (quote) => {
+    let cursor = index + 1
+    while (cursor < text.length) {
+      if (text[cursor] === '\\') {
+        cursor += 2
+        continue
+      }
+      if (text[cursor] === quote) break
+      cursor++
+    }
+    index = cursor + 1
+  }
+  // A regex literal can carry a quote, a brace or a backtick (`/'/g`), which would
+  // desync a scanner that only knows strings. Skip one when the previous token
+  // cannot end an expression.
+  const skipRegex = () => {
+    let cursor = index + 1
+    let inClass = false
+    while (cursor < text.length) {
+      const current = text[cursor]
+      if (current === '\\') {
+        cursor += 2
+        continue
+      }
+      if (current === '[') inClass = true
+      else if (current === ']') inClass = false
+      else if (current === '/' && !inClass) break
+      else if (current === '\n') break
+      cursor++
+    }
+    index = cursor + 1
+  }
+  const regexAllowed = () => {
+    let cursor = index - 1
+    while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
+    if (cursor < 0) return true
+    return '(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])
+  }
+  while (index < text.length) {
+    const char = text[index]
+    const frame = stack[stack.length - 1]
+    if (frame === undefined) {
+      if (char === "'" || char === '"') {
+        skipString(char)
+        continue
+      }
+      if (char === '`') {
+        stack.push({ kind: 'template', start: index + 1 })
+        index++
+        continue
+      }
+      if (char === '/' && text[index + 1] === '/') {
+        const end = text.indexOf('\n', index)
+        index = end < 0 ? text.length : end
+        continue
+      }
+      if (char === '/' && text[index + 1] === '*') {
+        const end = text.indexOf('*/', index + 2)
+        index = end < 0 ? text.length : end + 2
+        continue
+      }
+      if (char === '/' && regexAllowed()) {
+        skipRegex()
+        continue
+      }
+      index++
+      continue
+    }
+    if (frame.kind === 'template') {
+      if (char === '\\') {
+        index += 2
+        continue
+      }
+      if (char === '`') {
+        chunks.push({ start: frame.start, end: index })
+        stack.pop()
+        index++
+        continue
+      }
+      if (char === '$' && text[index + 1] === '{') {
+        chunks.push({ start: frame.start, end: index })
+        stack.pop()
+        stack.push({ kind: 'expr', depth: 1 })
+        index += 2
+        continue
+      }
+      index++
+      continue
+    }
+    if (char === "'" || char === '"') {
+      skipString(char)
+      continue
+    }
+    if (char === '`') {
+      stack.push({ kind: 'template', start: index + 1 })
+      index++
+      continue
+    }
+    if (char === '/' && text[index + 1] === '/') {
+      const end = text.indexOf('\n', index)
+      index = end < 0 ? text.length : end
+      continue
+    }
+    if (char === '/' && text[index + 1] === '*') {
+      const end = text.indexOf('*/', index + 2)
+      index = end < 0 ? text.length : end + 2
+      continue
+    }
+    if (char === '/' && regexAllowed()) {
+      skipRegex()
+      continue
+    }
+    if (char === '{') frame.depth++
+    else if (char === '}') {
+      frame.depth--
+      if (frame.depth === 0) {
+        // The hole closed: what follows is template text again, up to the next
+        // `${` or the closing backtick.
+        stack.pop()
+        stack.push({ kind: 'template', start: index + 1 })
+      }
+    }
+    index++
+  }
+  return chunks
+}
+
+const ENTITY = /&(?:[a-z]+|#\d+|#x[0-9a-f]+);/gi
+
+/// A text node is user-facing when, after the brand list and HTML entities are
+/// removed, it still carries a CJK character or an ASCII letter. Digits and
+/// punctuation alone are not copy.
+function userFacing(text) {
+  const stripped = text.replace(ENTITY, ' ').replace(BRAND_PATTERN, ' ')
+  return /[\u4e00-\u9fff]/.test(stripped) || /[A-Za-z]/.test(stripped)
+}
+
+const CALL = /\bt\(\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*(['"])((?:\\.|(?!\3)[^\\])*)\3\s*\)/g
+const TEXT_NODE = />([^<>]*)</g
+const ATTRIBUTE = /\b(aria-label|title|placeholder)\s*=\s*"([^"]*)"/g
+
+function findingsInCall(relPath, text, call, allowlist, findings) {
+  const [, , zh, , en] = call
+  const line = lineAt(text, call.index)
+  if (en.trim() === '' && !allowlist['empty-translation'].includes(zh)) {
+    findings.push({ file: relPath, line, rule: 'empty-translation', detail: `t(${JSON.stringify(zh)}, …) has no English` })
+  }
+  if (zh === en && !allowlist['identical-pair'].includes(zh)) {
+    findings.push({ file: relPath, line, rule: 'identical-pair', detail: `t(${JSON.stringify(zh)}, …) is the same in both languages` })
+  }
+}
+
+function findingsInMarkup(relPath, text, chunk, allowlist, findings) {
+  // `<style>` and `<script>` bodies are not copy; blank them out at the same
+  // length so every offset still points at the same line.
+  const raw = text.slice(chunk.start, chunk.end)
+  const body = raw.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, (block) => block.replace(/[^\n]/g, ' '))
+  for (const match of body.matchAll(TEXT_NODE)) {
+    const candidate = match[1].trim()
+    if (candidate === '' || !userFacing(candidate)) continue
+    if (allowlist['hardcoded-literal'].includes(candidate)) continue
+    findings.push({
+      file: relPath,
+      line: lineAt(text, chunk.start + match.index + 1),
+      rule: 'hardcoded-literal',
+      detail: `text node ${JSON.stringify(candidate)} is not inside t(…, …)`,
+    })
+  }
+  for (const match of body.matchAll(ATTRIBUTE)) {
+    const kind = match[1]
+    const candidate = match[2].trim()
+    if (candidate === '' || !userFacing(candidate)) continue
+    if (allowlist['hardcoded-literal'].includes(candidate)) continue
+    findings.push({
+      file: relPath,
+      line: lineAt(text, chunk.start + match.index),
+      rule: 'hardcoded-literal',
+      detail: `attribute ${kind} ${JSON.stringify(candidate)} is not inside t(…, …)`,
+    })
+  }
+}
+
+function unescapeSimple(literal) {
+  return literal.replace(/\\(['"\\])/g, '$1')
+}
+
+const CATALOG = /(['"])((?:\\.|(?!\1)[^\\])*)\1\s*:\s*(['"])((?:\\.|(?!\3)[^\\])*)\3/g
+
+function findingsInCatalog(relPath, text, allowlist, findings) {
+  const block = /const MESSAGES[^{]*\{([\s\S]*?)\n\}/.exec(text)
+  if (block === null) throw new Error(`i18n-check: ${relPath} carries no MESSAGES block`)
+  const offset = block.index + block[0].indexOf('{') + 1
+  for (const match of block[1].matchAll(CATALOG)) {
+    const key = unescapeSimple(match[2])
+    const value = unescapeSimple(match[4])
+    const line = lineAt(text, offset + match.index)
+    if (value.trim() === '' && !allowlist['empty-catalog'].includes(key)) {
+      findings.push({ file: relPath, line, rule: 'empty-catalog', detail: `MESSAGES entry ${JSON.stringify(key)} has no English` })
+    }
+    if (key === value && !allowlist['identical-pair'].includes(key)) {
+      findings.push({ file: relPath, line, rule: 'identical-pair', detail: `MESSAGES entry ${JSON.stringify(key)} is the same in both languages` })
+    }
+  }
+}
+
+export async function checkI18n({ root, allowlist = emptyAllowlist() }) {
+  const files = viewFiles(root)
+  const findings = []
+  for (const path of files) {
+    const relPath = relative(root, path).split(sep).join('/')
+    const text = readText(path)
+    for (const call of text.matchAll(CALL)) findingsInCall(relPath, text, call, allowlist, findings)
+    for (const chunk of templateChunks(text)) findingsInMarkup(relPath, text, chunk, allowlist, findings)
+  }
+  const catalogPath = join(root, 'src/i18n.ts')
+  let catalog
+  try {
+    catalog = readFileSync(catalogPath, 'utf8')
+  } catch (error) {
+    // No catalog is a tree without one, not an unreadable one; an unreadable file
+    // that exists still fails, because that is a scanner that cannot see.
+    if (error.code !== 'ENOENT') throw new Error(`i18n-check: cannot read ${catalogPath} (${error.code ?? error.message})`)
+  }
+  if (files.length === 0 && catalog === undefined) {
+    throw new Error(`i18n-check: no view file under ${join(root, 'src/views')} and no catalog at ${catalogPath}`)
+  }
+  if (catalog !== undefined) findingsInCatalog(relative(root, catalogPath).split(sep).join('/'), catalog, allowlist, findings)
+  findings.sort((left, right) => left.file.localeCompare(right.file) || left.line - right.line || left.rule.localeCompare(right.rule))
+  return { findings, scanned: { views: files.length, catalog: catalog !== undefined } }
+}
+
+async function main(argv) {
+  const args = { root: process.cwd(), allowlist: undefined, json: false }
+  for (let index = 0; index < argv.length; index++) {
+    const flag = argv[index]
+    if (flag === '--root') args.root = argv[++index]
+    else if (flag === '--allowlist') args.allowlist = argv[++index]
+    else if (flag === '--json') args.json = true
+    else throw new Error(`i18n-check: unknown argument ${flag}`)
+  }
+  const allowlist = args.allowlist === undefined ? emptyAllowlist() : loadAllowlist(args.allowlist)
+  const report = await checkI18n({ root: args.root, allowlist })
+  if (args.json) process.stdout.write(`${JSON.stringify(report.findings, null, 2)}\n`)
+  else for (const finding of report.findings) process.stdout.write(`${finding.file}:${finding.line}: ${finding.rule}: ${finding.detail}\n`)
+  return report.findings.length === 0 ? 0 : 1
+}
+
+if (process.argv[1] !== undefined && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (error) => {
+      process.stderr.write(`${error.message}\n`)
+      process.exit(2)
+    },
+  )
+}
