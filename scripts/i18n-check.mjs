@@ -96,7 +96,8 @@ function lineAt(text, offset) {
 /// Every template-literal text chunk in a file, with its absolute offset. A chunk
 /// is the literal part between two `${…}` holes, so in a view it is exactly the
 /// markup a user sees — which is what makes a text node readable without parsing
-/// HTML out of TypeScript.
+/// HTML out of TypeScript. A template literal nested inside a hole is expression
+/// source, not markup: its chunks are omitted so the hole stays one boundary.
 export function templateChunks(text) {
   const chunks = []
   const stack = []
@@ -139,6 +140,22 @@ export function templateChunks(text) {
     if (cursor < 0) return true
     return '(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])
   }
+  // A template literal opened while an expression frame is on the stack is source
+  // inside a `${…}` hole, not markup. Its chunks are dropped: `maskedMarkup` keeps
+  // the single HOLE marker at the cut, so the outer literal on both sides still
+  // joins, and the nested literal cannot write a BARRIER over that marker.
+  const pushTemplate = (start, translated) => {
+    stack.push({
+      kind: 'template',
+      start,
+      translated,
+      nested: stack.some((entry) => entry.kind === 'expr'),
+    })
+  }
+  const pushChunk = (frame, end, cut) => {
+    if (frame.nested === true) return
+    chunks.push({ start: frame.start, end, cut, translated: frame.translated === true })
+  }
   // A template literal can be the argument of `t(…, …)` — the bilingual sentence is
   // written as two template literals so a value can sit inside both. Those chunks
   // are already translated, so they are not markup and rule 2 must not read them.
@@ -170,7 +187,7 @@ export function templateChunks(text) {
         continue
       }
       if (char === '`') {
-        stack.push({ kind: 'template', start: index + 1, translated: insideTCall(index) })
+        pushTemplate(index + 1, insideTCall(index))
         index++
         continue
       }
@@ -197,13 +214,13 @@ export function templateChunks(text) {
         continue
       }
       if (char === '`') {
-        chunks.push({ start: frame.start, end: index, cut: false, translated: frame.translated === true })
+        pushChunk(frame, index, false)
         stack.pop()
         index++
         continue
       }
       if (char === '$' && text[index + 1] === '{') {
-        chunks.push({ start: frame.start, end: index, cut: true, translated: frame.translated === true })
+        pushChunk(frame, index, true)
         stack.pop()
         stack.push({ kind: 'expr', depth: 1, translated: frame.translated === true })
         index += 2
@@ -217,7 +234,7 @@ export function templateChunks(text) {
       continue
     }
     if (char === '`') {
-      stack.push({ kind: 'template', start: index + 1, translated: insideTCall(index) })
+      pushTemplate(index + 1, insideTCall(index))
       index++
       continue
     }
@@ -240,9 +257,10 @@ export function templateChunks(text) {
       frame.depth--
       if (frame.depth === 0) {
         // The hole closed: what follows is template text again, up to the next
-        // `${` or the closing backtick.
+        // `${` or the closing backtick. If this expression itself sits in a hole,
+        // the continuation is still inside that hole and its chunks stay dropped.
         stack.pop()
-        stack.push({ kind: 'template', start: index + 1, translated: frame.translated === true })
+        pushTemplate(index + 1, frame.translated === true)
       }
     }
     index++
@@ -265,6 +283,10 @@ const CALL = /\bt\(\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*(['"])((?:\\.|(?!\3)[
 // string and a `<` in a later one can never read as a single text node.
 const BARRIER = '\uE000'
 const TEXT_NODE = />([^\uE000<>]*)</g
+// Quoted attribute values are the shape a view writes and the one this scanner
+// guarantees. An attribute supplied as a whole template expression
+// (`title=${`Close ${x}`}`) is not covered: the value is a `${…}` hole, so it is
+// masked with the hole, and the generated HTML is unquoted. No view uses that shape.
 const ATTRIBUTE = /\b(aria-label|title|placeholder)\s*=\s*"([^\uE000"]*)"/g
 
 function findingsInCall(relPath, text, call, allowlist, findings) {

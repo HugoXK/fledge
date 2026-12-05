@@ -37,6 +37,7 @@ export function emptyAllowlist(): I18nAllowlist
 
 export function loadAllowlist(path: string): I18nAllowlist
 
+/** Template chunks in source order; a template nested inside a `${…}` hole is omitted. */
 export function templateChunks(text: string): TemplateChunk[]
 
 export function checkI18n(options: { root: string; allowlist?: I18nAllowlist }): Promise<I18nReport>

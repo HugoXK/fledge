@@ -124,6 +124,25 @@ test('an attribute value cut by a hole still has its literal part scanned', asyn
   assert.match(first(report).detail, /^attribute title "Close"/)
 })
 
+test('a text node cut by a hole that nests a template is caught on both sides', async () => {
+  const body = 'export const card = (ok: boolean): string => `<p>Hello ${ok ? `yes` : `no`} Welcome back</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal', 'hardcoded-literal'])
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome back"/)
+  assert.doesNotMatch(details, /"(?:yes|no)"/)
+})
+
+test('an attribute value cut by a hole that nests a template still has its literal part scanned', async () => {
+  const body = 'export const card = (ok: boolean): string => `<span title="Close ${ok ? `yes` : `no`}">·</span>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal'])
+  assert.match(first(report).detail, /^attribute title "Close"/)
+})
+
 test('a value inside a hole is not read as a text node', async () => {
   const root = fixture(view("export const card = (t: Translate): string => `<p>${t('保存', 'Save')}</p>`\n"))
   const report = await checkI18n({ root, allowlist: emptyAllowlist() })
