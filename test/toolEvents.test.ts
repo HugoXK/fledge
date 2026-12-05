@@ -291,3 +291,74 @@ test('a tool name that carries a path or an Authorization header is refused befo
     assert.equal(harness.store.listJobEvents(jobId).filter((row) => row.kind === 'job.tool_event').length, 0, 'a refused call records nothing')
   })
 })
+
+// #1598: `Date.parse` rolls an impossible calendar date into a real one, so a
+// trace could show a tool call on a day the bridge never reported. The parser now
+// refuses an `at` that does not round-trip, and the "read as now" fallback is
+// left reachable only for a valid instant in the future.
+test('AC 1/2: an impossible calendar date is refused while a real UTC instant keeps its bytes', () => {
+  const refused = [
+    '2026-02-31T00:00:00Z',
+    '2026-02-30T00:00:00Z',
+    '2026-04-31T00:00:00Z',
+    '2025-02-29T00:00:00Z',
+    '2026-12-31T24:00:00Z',
+  ]
+  for (const at of refused) {
+    const parsed = parseToolEvents([event({ at })])
+    assert.equal(parsed.ok, false, `${at} must be refused instead of rolled`)
+    if (parsed.ok) continue
+    assert.ok(parsed.error.includes('toolEvents[0].at'), `${at}: ${parsed.error}`)
+  }
+  const absent = parseToolEvents([{ name: 'read_file', callId: 'c1', outcome: 'ok' }])
+  assert.equal(absent.ok, false, 'an absent at has no instant to round-trip, so it is refused')
+  if (!absent.ok) assert.ok(absent.error.includes('toolEvents[0].at'), absent.error)
+  for (const at of ['2024-02-29T00:00:00Z', '2026-12-31T23:59:59Z', '2026-06-01T10:00:00.123Z', '2026-06-01T10:00:00Z']) {
+    const parsed = parseToolEvents([event({ at })])
+    assert.equal(parsed.ok, true, `${at} must still pass: ${parsed.ok ? '' : parsed.error}`)
+    if (!parsed.ok) continue
+    assert.equal(parsed.events[0]?.at, at, 'the stored at is the input byte for byte')
+  }
+})
+
+test('AC 3: a rolled date is a 400 that opens no span and writes no event', async () => {
+  let refused: { ok: boolean; status?: number; error?: string } | undefined
+  let jobId = ''
+  let eventsBefore = 0
+  await withHarness('tool-rolled-date', async (context, harness) => {
+    jobId = context.job.id
+    eventsBefore = harness.store.listJobEvents(jobId).length
+    refused = await harness.jobs.handleCallback(context.job.id, context.callback.secret, { status: 'running', toolEvents: [event({ at: '2026-02-31T00:00:00Z' })] })
+    return { status: 'running' }
+  }, async (harness) => {
+    const result = await harness.jobs.enqueue(harness.store.getRepo(harness.repoId)!, 'manual')
+    assert.equal(result.ok, true, JSON.stringify(result))
+    await flushOtel()
+    assert.deepEqual({ ok: refused?.ok, status: refused?.status }, { ok: false, status: 400 })
+    assert.ok(String(refused?.error).startsWith('bad_tool_event: toolEvents[0].at'), String(refused?.error))
+    assert.equal(harness.store.listJobEvents(jobId).length, eventsBefore, 'a refused call writes no job event')
+    assert.ok(!harness.spans.some((span) => span.name.startsWith('execute_tool ')), 'a refused call opens no span')
+  })
+})
+
+test('AC 5: a valid future at still falls back to now, so the fallback cannot be deleted', async () => {
+  const future = new Date(Date.now() + 60 * 60_000).toISOString()
+  let jobId = ''
+  let measureFrom = 0
+  await withHarness('tool-future-at', async (context, harness) => {
+    jobId = context.job.id
+    const sent = await harness.jobs.handleCallback(context.job.id, context.callback.secret, { status: 'running', toolEvents: [event({ callId: 'call-future', at: future })] })
+    assert.deepEqual(sent, { ok: true }, 'a valid future instant is accepted')
+    return { status: 'succeeded', summary: 'ok' }
+  }, async (harness) => {
+    measureFrom = Date.now()
+    const result = await harness.jobs.enqueue(harness.store.getRepo(harness.repoId)!, 'manual')
+    assert.equal(result.ok, true, JSON.stringify(result))
+    await flushOtel()
+    const span = harness.spans.find((candidate) => candidate.name === 'execute_tool read_file')
+    assert.ok(span !== undefined && jobId !== '', 'the accepted call still opens its span')
+    const startedMs = Number(span.startTimeUnixNano) / 1e6
+    assert.ok(Math.abs(startedMs - measureFrom) < 60_000, `a future at is read as now, got ${new Date(startedMs).toISOString()}`)
+    assert.ok(startedMs < Date.parse(future) - 60_000, 'the future instant itself is never used')
+  })
+})

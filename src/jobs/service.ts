@@ -161,6 +161,13 @@ function scheduleAnchor(row: ScheduleRow, repo: RepoRow): number {
 // that the review budget will not admit, decided before `enqueue`.
 export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefusalCode | 'DUPLICATE_FOLLOWUP' | 'REVISION_BUDGET' }
 
+// #1603: a replay refused with one of these three codes can never succeed — the
+// branch is invalid, this head already started its one fix, or the revision
+// budget is spent — so the parked row is dropped with an audit row. Every other
+// refusal is retryable: a restored row costs one replay, while a dropped request
+// costs the reviewer's fix.
+const PERMANENT_FOLLOWUP_REFUSALS: ReadonlySet<string> = new Set(['BRANCH_INVALID', 'DUPLICATE_FOLLOWUP', 'REVISION_BUDGET'])
+
 // #283: the whole platform stop is one `settings` row, and every reader goes back
 // to the row instead of to a field on this object. A cached copy is exactly how a
 // restart, or a second process, would silently resume scheduling.
@@ -3291,10 +3298,32 @@ export class Jobs {
       }
       const repo = this.store.getRepo(repoId)
       if (repo === undefined) continue
-      const result = await this.followUp(repo, input)
-      if (!result.ok && result.code === 'JOB_ACTIVE') this.store.setSetting(row.key, row.value)
-      if (!result.ok) log.warn('pending follow-up not queued', { repo: repoId, code: result.code, error: result.error })
-      else log.info('pending follow-up queued', { repo: repoId, trace: result.job?.id })
+      let result: FollowUpResult
+      try {
+        result = await this.followUp(repo, input)
+      } catch (error) {
+        // A throw is not an answer about the request: the row survives and the
+        // rest of the pass still runs, so one bad row cannot lose the others.
+        this.store.setSetting(row.key, row.value)
+        log.warn('pending follow-up replay threw', { repo: repoId, error: String(error) })
+        continue
+      }
+      if (result.ok) {
+        log.info('pending follow-up queued', { repo: repoId, trace: result.job?.id })
+        continue
+      }
+      if (result.code === 'JOB_ACTIVE') {
+        this.store.setSetting(row.key, row.value)
+      } else if (PERMANENT_FOLLOWUP_REFUSALS.has(result.code ?? '')) {
+        // The request can never succeed; the row is dropped, but not silently:
+        // the audit row is the only record a reviewer's request ever existed.
+        this.store.audit(repo.user_id, 'trigger.follow_up_dropped', `${repoId} ${input.prUrl} ${input.headSha} code=${result.code}`.slice(0, 600))
+      } else {
+        // Retryable: an enqueue refusal or an answer that is not about the
+        // request itself. The next release pass replays the same row.
+        this.store.setSetting(row.key, row.value)
+      }
+      log.warn('pending follow-up not queued', { repo: repoId, code: result.code, error: result.error })
     }
   }
 

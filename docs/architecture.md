@@ -2450,6 +2450,13 @@ row, including who asked. `src/jobs/service.ts` keeps the flow that calls it; th
 merge itself is read-and-write over the row it is given, so a corrupt row is
 replaced without the service knowing how it was shaped.
 
+Replaying a parked row applies the same rule as a first attempt: a retryable
+refusal (`JOB_ACTIVE`, a queue limit, a budget that may refill) writes the row
+back for the next pass, while a refusal that can never succeed (`BRANCH_INVALID`,
+`DUPLICATE_FOLLOWUP`, `REVISION_BUDGET`) drops it and writes one
+`trigger.follow_up_dropped` audit row naming the code, so a lost request is
+visible instead of being only a log line.
+
 ### Default-branch failure intake
 
 A `workflow_run.completed` webhook is read as well, but only as intake: the
