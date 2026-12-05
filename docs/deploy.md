@@ -2351,6 +2351,17 @@ receipt shape below the prose names what was refused:
   resolves outside `--root` — the prose names it `rules-outside-root`, and
   both escapes count: a literal `..` segment, and a symlink whose target leaves
   the tree after `realpath`. A receipt binds only evidence the tree holds;
+- a `dist/` that is not a real directory inside `--root`: a `dist` that is a
+  symlink is refused by name as `dist-not-a-directory`, and one that resolves
+  outside the tree as `dist-outside-root`. The manifest gate reads `statSync`,
+  which follows a link, and the walk then reads whatever it resolved to, so
+  without this refusal a receipt names and signs files the tagged tree never
+  held — and `--verify` answers `ok` on them. A symlink anywhere **inside**
+  `dist` is a different case: the walker keeps only entries whose `isFile()` is
+  true, and a link's `Dirent` answers false without resolving its target, so a
+  link — dangling, internal, or pointing outside the tree — is skipped and never
+  appears in the manifest. Nothing reads it, and the build signs only the
+  regular files it listed;
 - a row count that cannot be taken: a `--evidence` path that does not exist or
   is not JSON, or JSON that is neither an array nor an object with a `rows`
   array. The build refuses with `cannot count rows of <path>` instead of signing
