@@ -124,33 +124,67 @@ rows leaves every remaining link correct, so the tail is anchored separately: th
 `audit_chain_anchor_since` records that the anchor exists. `Store.audit` throws
 instead of appending when the stored tail is not that head, so a shortened chain
 cannot be quietly extended, and a head without its marker (or the reverse) fails
-verification rather than passing as a fresh copy. The anchor is stamped once, on
-the first start of this build, and never re-stamped, so a restart does not bless a
-tail that has already been edited.
+verification rather than passing as a fresh copy. The anchor is stamped on the
+first start of an existing chain, or on the first audit write of a fresh one,
+and is never re-stamped while the marker exists, so a restart does not re-anchor
+a tail that has already been edited; a marker deleted by hand is stamped again
+on the next start, as long as a hashed row remains, but the startup migration
+never rewrites the head it finds (see below).
 
 `npm run audit:verify -- --db <copy.db>` opens a copy read-only, walks the chain
 and exits non-zero at the first edited, deleted or reordered row, or when the
 recorded head is not the stored tail, or on an anchored copy with no hashed row
 left; `--json` prints the same result plus `headId`, `headHash` and
 `headAnchored`. It never writes and never needs the platform key. Recovering a
-database flagged this way means restoring the last good copy, never deleting the
-two settings: the marker is what makes the deletion visible. The one deletion
-the platform performs itself, an account purge, moves the head onto the surviving
-tail in the same transaction that deletes the account's rows, so a purge that
-removes only the newest rows leaves a copy that verifies clean and exits 0. The
-purge is recorded by the `trial.purged` row's `rows.audit_log` count, not by a
-gap: a purge that leaves a hole between surviving rows is still reported as the
-first gap, as below.
+database flagged this way for tampering means restoring the last good copy, never
+deleting the two settings: the marker is what makes the deletion visible. That
+remedy answers tampering, not a deletion the platform made on request, so it does
+not apply to an account purge. A purge is recorded by the `trial.purged` row's
+`rows.audit_log` count, not by a gap, and it has three shapes. A purge that
+removes only the newest rows moves the head onto the surviving tail in the same
+transaction that deletes the rows, so the copy verifies clean and exits 0. A
+purge that leaves a hole between surviving rows is still reported as the first
+gap, as below. A purge that removes the rows `audit_chain_start_id` names — the
+oldest hashed rows — is permanent on a correctly executed purge: the surviving
+first hashed row still carries a `prev_hash`, so verification reports `the first
+hashed row carries a previous hash`, and the start check adds `the chain start
+setting names #1 but the first hashed row is #3`. No clean verdict exists for
+that copy without rewriting the chain, and restoring a pre-purge copy over it
+would undo a deletion the user asked for: there the `trial.purged` row is the
+record that the deletion was intended.
 
 This is a hash chain, not a signature: an administrator who can rewrite the
 database can also recompute every following hash and rebuild a consistent chain.
 The guarantee is against an edit, delete or reorder that leaves the rest of the
 chain in place. A retention purge deletes rows by design, so a later verification
 reports the first gap; that is a recorded deletion, not silent tampering. The
-anchor is a pair of settings in the same database, so an administrator who can
-also delete or rewrite both of them verifies clean and the startup migration then
-re-anchors the truncated tail; defeating that needs an out-of-band signature,
-which this change does not add.
+anchor is a pair of settings in the same database, and the two work differently:
+`audit_chain_head` is compared with the stored tail, while
+`audit_chain_anchor_since` is only asked to exist, so its value is never
+compared. An administrator who deletes the newest rows and rewrites
+`audit_chain_head` onto the surviving tail therefore verifies clean with the
+marker intact. Deleting the marker as well is the second route:
+`migrateAuditAnchor` returns early only when the marker exists, and it writes
+`audit_chain_head` only when that setting is absent, so on the next start it
+keeps the rewritten head, stamps a fresh `audit_chain_anchor_since` around it,
+and the copy then verifies clean. Deleting both settings is the third route:
+nothing is left to compare, and the same start writes both settings back around
+the tail it finds. Deleting the marker alone, with the head untouched, is not a
+route: the copy fails verification before the restart, the start re-stamps the
+marker without rewriting the head, and the head still does not match the stored
+tail. Defeating the pair needs an out-of-band signature, which this change does
+not add.
+
+The anchor is stamped by a build that knows about it, so a rollback is a hazard
+in one direction. An older build appends rows without moving `audit_chain_head`;
+this build then refuses every append, and the startup migration does not
+re-anchor while the marker exists, so a restart does not heal it. Do not roll a
+deployment back onto a build that predates the anchor. If it has happened,
+return the deployment to this build and delete both settings once: nothing is
+left to compare, the copy verifies clean, and the restart anchors the tail the
+rollback left behind. Nothing then distinguishes that copy from one whose anchor
+was deleted after a truncation — the residual above, and the reason the
+migration never re-anchors on a mismatch by itself.
 
 ### Sessions
 

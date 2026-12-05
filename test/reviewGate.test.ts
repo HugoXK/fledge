@@ -216,6 +216,9 @@ const REVIEW_GATE_MODULE = '../scripts/lib/review-gate.mjs'
 interface GateOutcome {
   ok: boolean
   message: string
+  // A refusal is either a verdict about the tip or a gate that could not be
+  // read; `scripts/gate-repair.mjs:107` branches on this value.
+  kind?: string
 }
 const { evaluateGate, COMMENT_VERDICT_FALLBACK_UNTIL } = (await import(REVIEW_GATE_MODULE)) as {
   evaluateGate: (options: {
@@ -250,14 +253,14 @@ function fakeGateApi(state: FakeState): (path: string) => Promise<unknown> {
   }
 }
 
-async function runGateDirect(state: FakeState, now: number): Promise<GateOutcome> {
+async function runGateDirect(state: FakeState, now: number, tier = 'T3'): Promise<GateOutcome> {
   return evaluateGate({
     api: fakeGateApi(state),
     threads: async () => state.threads,
     repo: 'o/r',
     policy: JSON.parse(state.policy),
     prNumber: 7,
-    tier: 'T3',
+    tier,
     now,
   })
 }
@@ -540,13 +543,13 @@ test('the legacy comment verdict path closes on the named constant', async () =>
   // Before the date the old shape still works, so #146-era verdicts stay valid.
   const before = initialState()
   before.comments = [{ body: PASS_BODY, created_at: '2026-11-09T07:00:00Z', user: { login: 'HugoXK-bot' }, author_association: 'COLLABORATOR' }]
-  const open = await runGateDirect(before, Date.parse('2026-11-20T00:00:00Z'))
+  const open = await runGateDirect(before, Date.parse('2026-11-20T00:00:00Z'), 'T2')
   assert.equal(open.ok, true, open.message)
 
   // After it, a comment-shaped PASS fails closed: it is not a review object.
   const after = initialState()
   after.comments = before.comments
-  const closed = await runGateDirect(after, Date.parse('2027-01-01T00:00:00Z'))
+  const closed = await runGateDirect(after, Date.parse('2027-01-01T00:00:00Z'), 'T2')
   assert.equal(closed.ok, false, 'the legacy path must not outlive its date')
   assert.match(closed.message, /comment-shaped verdict path closed on 2026-12-14/)
 
@@ -554,7 +557,7 @@ test('the legacy comment verdict path closes on the named constant', async () =>
   // instant still passes, or every real verdict would expire with it.
   const reviewed = initialState()
   reviewed.reviews = [{ body: TWO_LINE_PASS, state: 'APPROVED', submitted_at: '2029-01-01T07:00:00Z', user: { login: 'HugoXK-bot' }, author_association: 'COLLABORATOR' }]
-  const stillPasses = await runGateDirect(reviewed, Date.parse('2029-01-02T00:00:00Z'))
+  const stillPasses = await runGateDirect(reviewed, Date.parse('2029-01-02T00:00:00Z'), 'T2')
   assert.equal(stillPasses.ok, true, stillPasses.message)
 })
 
@@ -1856,4 +1859,124 @@ test('#144: every login named in policy.reviewers is refused, not only requiredP
     assert.notEqual(result.code, 0)
     assert.match(result.stderr, /authored by reviewer identity hugoxk-helper/)
   })
+})
+
+// --- #1514: a T3 seat is a review login, not a line of body text -------------
+
+const SEAT_POLICY = JSON.stringify({
+  writers: ['HugoXK', 'HugoXK-bot'],
+  requiredPass: 'HugoXK-bot',
+  reviewers: ['HugoXK-bot'],
+  seatLogins: ['HugoXK-bot', 'HugoXK'],
+  t3Seats: 2,
+})
+
+function seatReview(login: string, at: string, body = TWO_LINE_PASS) {
+  return { body, state: 'APPROVED', submitted_at: at, user: { login }, author_association: 'COLLABORATOR' }
+}
+
+function t3State(policy = SEAT_POLICY): FakeState {
+  const state = initialState()
+  state.files = ['scripts/lib/risk.mjs']
+  state.policy = policy
+  state.author = 'Fledge Platform Dev-1'
+  return state
+}
+
+test('#1514: two PASS reviews from two policy logins at a computed T3 tip pass', async () => {
+  const state = t3State()
+  state.reviews = [seatReview('HugoXK', '2026-11-09T07:00:00Z'), seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(outcome.ok, true, outcome.message)
+  assert.match(outcome.message, /T3 PASS/)
+})
+
+test('#1514: the same login twice is one seat, and the refusal names it once', async () => {
+  const state = t3State()
+  const second = 'Verdict: PASS at ' + SHA + '\nWritten-by: HugoXK-bot\nAuthor: Fledge Reviewer 1\nSeat: 2 of 2\n\nRan:\n- `npm run check` - pass\n\nNot run: Docker image\n'
+  state.reviews = [seatReview('HugoXK-bot', '2026-11-09T07:00:00Z'), seatReview('HugoXK-bot', '2026-11-09T08:00:00Z', second)]
+  const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(outcome.ok, false, 'two bodies from one login were counted as two seats')
+  assert.match(outcome.message, /found 1: hugoxk-bot/)
+})
+
+test('#1514: a Reviewer: or Seat: line inside a body adds no seat', async () => {
+  const state = t3State()
+  const claimed = 'Verdict: PASS at ' + SHA + '\nWritten-by: HugoXK-bot\nAuthor: Fledge Reviewer 2\nReviewer: HugoXK\nSeat: 2 of 2 (T3)\n\nRan:\n- `npm run check` - pass\n\nNot run: Docker image\n'
+  state.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z', claimed)]
+  const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(outcome.ok, false, 'a body declaration was counted as a seat')
+  assert.match(outcome.message, /found 1/)
+})
+
+test('#1514: the pull request author is never its own second seat', async () => {
+  const state = t3State()
+  state.author = 'HugoXK'
+  state.reviews = [seatReview('HugoXK', '2026-11-09T07:00:00Z'), seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(outcome.ok, false, 'the author PASS counted as the second seat')
+  assert.match(outcome.message, /found 1/)
+})
+
+test('#1514 B1: the shipped policy can decide a T3 tip instead of refusing every one', async () => {
+  // The policy is read from the base branch, so a `t3Seats` the policy cannot
+  // seat freezes every computed T3 tip from the merge that introduces it —
+  // including the tips the rule exists to protect. This test reads the shipped
+  // file, not a fixture: it is red at 95f423e9, where the file carried
+  // `t3Seats: 2` while naming one reviewer login.
+  const state = t3State(shippedPolicy())
+  state.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(outcome.ok, true, `the shipped policy refuses its own T3 tips: ${outcome.message}`)
+  assert.match(outcome.message, /T3 PASS/)
+})
+
+test('#1514: a base policy that predates t3Seats keeps one seat, counted by login, and still fails closed', async () => {
+  // The key cannot exist on the base of the pull request that adds it, so its
+  // absence has to mean the rule the gate already applied — one login — rather
+  // than an unreadable policy. The count stays fail-closed: no PASS, no seat.
+  const policy = JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'] })
+  const seated = t3State(policy)
+  seated.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const seatedOutcome = await runGateDirect(seated, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(seatedOutcome.ok, true, `a legacy policy stopped deciding its T3 tips: ${seatedOutcome.message}`)
+  const empty = t3State(policy)
+  empty.reviews = []
+  const emptyOutcome = await runGateDirect(empty, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(emptyOutcome.ok, false, 'a legacy policy passed a T3 tip with no verdict at all')
+})
+
+test('#1514: a policy that names fewer reviewer logins than t3Seats is refused', async () => {
+  const state = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'], seatLogins: ['HugoXK-bot'], t3Seats: 2 }))
+  state.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(outcome.ok, false, 'one login satisfied a two-seat rule')
+  assert.match(outcome.message, /the review policy names 1/)
+})
+
+test('#1514: a seat refusal is a verdict, not an unreadable gate, so the repair plan still sees it', async () => {
+  // `scripts/gate-repair.mjs:107` steps aside on kind 'error' or 'hold' and then
+  // reports "nothing to do" without re-reading the head. A policy that cannot
+  // seat a T3 is a decision about the tip, not a gate that could not be read, so
+  // it must carry the ordinary verdict kind — otherwise the freeze is invisible
+  // to the repair plan that exists to report it.
+  const unreadable = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'], t3Seats: 'two' }))
+  unreadable.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const unreadableOutcome = await runGateDirect(unreadable, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(unreadableOutcome.ok, false)
+  assert.equal(unreadableOutcome.kind, 'verdict', `an unusable t3Seats must not read as an unreadable gate: ${unreadableOutcome.message}`)
+  const short = t3State(JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'], seatLogins: ['HugoXK-bot'], t3Seats: 2 }))
+  short.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const shortOutcome = await runGateDirect(short, Date.parse('2026-11-09T09:00:00Z'))
+  assert.equal(shortOutcome.ok, false)
+  assert.equal(shortOutcome.kind, 'verdict', `a short seat set must not read as an unreadable gate: ${shortOutcome.message}`)
+})
+
+test('#1514: a T2 tip still needs one PASS, so the rule is scoped to T3', async () => {
+  const state = initialState()
+  state.policy = SEAT_POLICY
+  state.files = ['src/app.ts']
+  state.reviews = [seatReview('HugoXK-bot', '2026-11-09T08:00:00Z')]
+  const outcome = await runGateDirect(state, Date.parse('2026-11-09T09:00:00Z'), 'T2')
+  assert.equal(outcome.ok, true, outcome.message)
 })

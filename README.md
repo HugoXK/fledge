@@ -29,7 +29,7 @@ through a signed bridge; the agent writes a failing test, makes the smallest
 correct fix, opens one pull request, and reports back. Fledge never pushes to the
 default branch, does not merge by default, and never runs a user repository itself.
 
-> **Status:** `v0.6.1` is the latest release (2026-12-03) at <https://fledge.hugoxk.online/>.
+> **Status:** `v0.6.2` is the latest release (2026-12-05) at <https://fledge.hugoxk.online/>.
 > One release a week goes out on Friday evening (20:00 Asia/Shanghai); the first release of a UTC week bumps the minor, and a later release in the same week bumps the patch.
 > Login is GitHub OAuth: the production OAuth App is configured and the token login is disabled. Documentation is at
 > <https://docs.fledge.hugoxk.online/>; the project homepage and guide are at

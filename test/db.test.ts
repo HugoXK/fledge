@@ -757,6 +757,36 @@ test('orphan cleanup removes pending work for missing jobs and repositories', ()
   }
 })
 
+test('#1568: orphan cleanup reclaims an ownership_refusal record whose job is gone', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'refusal_sweep', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_refusal_sweep', userId: user.id, owner: 'octo', name: 'sweep',
+      defaultBranch: 'main', tokenEnc: 'v1:test', goal: 'fix', autoIterate: false, intervalMinutes: 1440,
+    })
+    const job = store.createJob({
+      id: 'job_refusal_sweep', repoId: repo.id, userId: user.id, trigger: 'manual',
+      goal: 'g', callbackHash: 'cb', platformTokenHash: '',
+    })
+    // The real shape: the job id is the first segment and the pull request url
+    // brings its own colons, so a split(':')[1] reader would keep the record.
+    const prUrl = 'https://github.com/octo/sweep/pull/7'
+    const liveKey = `ownership_refusal:${job.id}:${prUrl}`
+    const deadKey = `ownership_refusal:job_gone:${prUrl}`
+    store.setSetting(liveKey, 'sha|OWNERSHIP_APPROVAL_MISSING|detail')
+    store.setSetting(deadKey, 'sha|OWNERSHIP_APPROVAL_MISSING|detail')
+
+    const result = store.cleanupOrphans()
+
+    assert.equal(result.refusals, 1)
+    assert.equal(store.getSetting(deadKey), undefined)
+    assert.equal(store.getSetting(liveKey), 'sha|OWNERSHIP_APPROVAL_MISSING|detail')
+  } finally {
+    store.close()
+  }
+})
+
 test('webhook deliveries keep metadata, payload and filters', () => {
   const store = new Store(':memory:')
   try {

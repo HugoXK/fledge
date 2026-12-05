@@ -542,3 +542,10 @@ test('a citation in a fenced block or on a line that adds the file is not judged
   assert.equal(result.stdout, `issue-gate: ok #76 ${bodyHash(body)}\n`)
   assert.doesNotMatch(result.stderr, /stale anchor/)
 })
+
+// The module split: `pr-lint` imports the decision, so importing it must not
+// run the CLI against whatever argv the importer happens to have.
+test('the decision is importable without running the CLI', async () => {
+  const module = await import('../scripts/lib/issue-gate.mjs')
+  assert.equal(typeof module.judgeIssue, 'function')
+})

@@ -293,3 +293,85 @@ test('#1310: the verifier reports the tail anchor and fails a copy whose newest 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('#1497: the constructor migration anchors an existing chain whose settings are both absent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'audit-migrate-'))
+  const file = join(dir, 'migrate.db')
+  try {
+    const seeded = new Store(file)
+    seeded.audit(null, 'one', 'first')
+    seeded.audit(null, 'two', 'second')
+    seeded.audit(null, 'three', 'third')
+    const rows = rowsOf(seeded)
+    const expected = `${String(rows[2]?.id)}:${String(rows[2]?.hash)}`
+    // The shape an operator meets across an upgrade: hashed rows, and neither anchor setting.
+    seeded.run("DELETE FROM settings WHERE key IN ('audit_chain_head', 'audit_chain_anchor_since')")
+    seeded.close()
+
+    // The migration an operator actually runs: the constructor, never migrateAuditAnchor directly.
+    const migrated = new Store(file)
+    let stamped: string | undefined
+    try {
+      assert.equal(migrated.getSetting('audit_chain_head'), expected, 'the migration writes the head it found')
+      stamped = migrated.getSetting('audit_chain_anchor_since')
+      assert.notEqual(stamped, undefined, 'the marker is stamped beside the head')
+      const result = verifyAuditChain(rowsOf(migrated), Number(migrated.getSetting('audit_chain_start_id')), migrated.getSetting('audit_chain_head') ?? null, true)
+      assert.equal(result.ok, true, JSON.stringify(result.errors))
+      assert.equal(result.headAnchored, true)
+      assert.equal(`${String(result.headId)}:${String(result.headHash)}`, expected)
+    } finally {
+      migrated.close()
+    }
+
+    const reopened = new Store(file)
+    try {
+      assert.equal(reopened.getSetting('audit_chain_head'), expected, 'a second start leaves the head byte-identical')
+      assert.equal(reopened.getSetting('audit_chain_anchor_since'), stamped, 'the migration stamps once and never re-stamps')
+    } finally {
+      reopened.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1497: the verifier prints the tail-anchor line an operator reads, on every outcome', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'audit-text-'))
+  const file = join(dir, 'text.db')
+  try {
+    const store = new Store(file)
+    store.audit(null, 'one', 'first')
+    store.audit(null, 'two', 'second')
+    const rows = rowsOf(store)
+    store.close()
+
+    const clean = verifyCli(['--db', file])
+    assert.equal(clean.status, 0, String(clean.stderr))
+    assert.ok(
+      String(clean.stdout).split('\n').includes(`audit: tail anchor head #${String(rows[1]?.id)} hash ${String(rows[1]?.hash)}, anchored`),
+      String(clean.stdout),
+    )
+
+    // A pre-upgrade copy has no head: the line has to say so instead of reading like a clean chain.
+    const pre = new Store(file)
+    pre.run("DELETE FROM settings WHERE key IN ('audit_chain_head', 'audit_chain_anchor_since')")
+    pre.close()
+    const legacy = verifyCli(['--db', file])
+    assert.equal(legacy.status, 0, String(legacy.stderr))
+    assert.ok(String(legacy.stdout).split('\n').includes('audit: tail anchor head #none hash none, not anchored'), String(legacy.stdout))
+
+    // A copy whose newest rows are gone: the head line lands on stderr beside the failure.
+    const truncated = new Store(file)
+    truncated.run('DELETE FROM audit_log WHERE id >= ?', rows[1]?.id)
+    truncated.close()
+    const failed = verifyCli(['--db', file])
+    assert.equal(failed.status, 1)
+    assert.match(String(failed.stderr), /FAIL .*head/)
+    assert.ok(
+      String(failed.stderr).split('\n').includes(`audit: tail anchor head #${String(rows[1]?.id)} hash ${String(rows[1]?.hash)}, anchored`),
+      String(failed.stderr),
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -1,4 +1,5 @@
 import { SqliteDialect } from './db/sqlite.js'
+import { sweepOrphans, type OrphanSweepResult } from './db/orphans.js'
 import { REVIEW_ROUTING_DDL, migrateReviewRoutingColumns } from './db/reviewRouting.js'
 import type { SqlDialect } from './db/dialect.js'
 import { createHash, randomBytes } from 'node:crypto'
@@ -7935,31 +7936,8 @@ export class Store {
     this.run('UPDATE webhook_deliveries SET status = ?, processed_at = ?, error = ? WHERE delivery_id = ?', status, nowIso(), error === null ? null : error.slice(0, 1000), deliveryId)
   }
 
-  cleanupOrphans(): { retries: number; followups: number; jobEvents: number; instances: number } {
-    const jobs = new Set(this.all<{ id: string }>('SELECT id FROM jobs').map((row) => row.id))
-    const repos = new Set(this.all<{ id: string }>('SELECT id FROM repos').map((row) => row.id))
-    let retries = 0
-    for (const row of this.listSettings('retry_pending:')) {
-      if (jobs.has(row.key.slice('retry_pending:'.length))) continue
-      this.deleteSetting(row.key)
-      retries += 1
-    }
-    let followups = 0
-    for (const row of this.listSettings('merge_reconcile:')) {
-      if (jobs.has(row.key.slice('merge_reconcile:'.length))) continue
-      this.deleteSetting(row.key)
-      followups += 1
-    }
-    for (const row of this.listSettings('pending_followup:')) {
-      const repoId = row.key.split(':')[1] ?? ''
-      if (repos.has(repoId)) continue
-      this.deleteSetting(row.key)
-      followups += 1
-    }
-    const jobEvents = this.runChanges('DELETE FROM job_events WHERE job_id NOT IN (SELECT id FROM jobs)')
-    const instances = this.runChanges('DELETE FROM repo_instances WHERE repo_id NOT IN (SELECT id FROM repos)')
-    this.deleteExpiredJobTokens()
-    return { retries, followups, jobEvents, instances }
+  cleanupOrphans(): OrphanSweepResult {
+    return sweepOrphans(this)
   }
 
   /**
@@ -8018,10 +7996,13 @@ export class Store {
     // `settings` forever. One table now feeds both the query and the cutoffs, so
     // a prefix cannot half-exist again.
     //
-    // `merge_reconcile:`, `retry_pending:` and `pending_followup:` are not here
-    // on purpose: they are reclaimed when the job they name is gone
-    // (`reconcileOrphans`), not by age. `merge_reconcile:` also throttles the
-    // merge pass, so its age is not a retention signal.
+    // `merge_reconcile:`, `retry_pending:`, `pending_followup:` and
+    // `ownership_refusal:` are not here on purpose: they are reclaimed when the
+    // job they name is gone (`cleanupOrphans`), not by age. `merge_reconcile:`
+    // also throttles the merge pass, so its age is not a retention signal; a
+    // `ownership_refusal:` row belongs to a live job's decision and must not
+    // expire while that job still exists, or the next pass would record the same
+    // refusal a second time.
     // #1008: the table lives in `scripts/lib/retention.mjs` beside the windows,
     // so the preview counts the same rows this loop deletes. A copy here is what
     // let the admin card report zero while ten families disappeared.

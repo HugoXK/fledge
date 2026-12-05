@@ -4,7 +4,7 @@ import { Store, type JobRow } from '../src/db.js'
 import { JobSpans } from '../src/jobs/jobSpans.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner, RunnerContext, RunnerResult } from '../src/jobs/runner.js'
-import { configureOtel, flushOtel } from '../src/lib/otel.js'
+import { configureOtel, flushOtel, withSpan } from '../src/lib/otel.js'
 import { metricsSnapshot } from '../src/lib/metrics.js'
 import { managementActor } from '../src/management/actor.js'
 import { ManagementService } from '../src/management/service.js'
@@ -14,7 +14,11 @@ import { makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from '.
 // the quota ledger's own numbers. Each case dispatches against a fake runner and
 // reads the OTLP payload the exporter would post.
 
-interface Span { traceId: string; spanId: string; parentSpanId?: string; name: string; startTimeUnixNano: string; attributes: Array<{ key: string; value: Record<string, unknown> }>; status: { code: number } }
+interface Span { traceId: string; spanId: string; parentSpanId?: string; name: string; startTimeUnixNano: string; attributes: Array<{ key: string; value: Record<string, unknown> }>; status: { code: number; message?: string } }
+
+// #1472: synthetic and assembled at runtime — the secret scan refuses a
+// token-shaped constant in the tree.
+const GITHUB_TOKEN = ['ghp_', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '0123456789'].join('')
 
 const attrs = (span: Span): Record<string, unknown> => Object.fromEntries(span.attributes.map(({ key, value }) => [key, value.stringValue ?? value.intValue ?? value.doubleValue ?? value.boolValue]))
 const stage = (spans: Span[], name: string): Span | undefined => spans.find((span) => attrs(span)['fledge.stage'] === name)
@@ -205,5 +209,44 @@ test('a management pause closes the job root span like the route does', async ()
     assert.equal(roots.length, 1, 'the paused job exports the root span it opened at dispatch')
     assert.equal(attrs(stage(harness.spans, 'finalize')!)['fledge.stage.outcome'], 'paused')
   }, { runner: waiting })
+})
+
+// #1472: the OTLP exporter is a third sink. `docs/security.md:520-525` makes
+// `redact()` run before every slice of runner free text, and the collector gets
+// the same text, so the boundary that serialises the span is where it is masked.
+test('a failed stage redacts the error text before it reaches the OTLP status message', async () => {
+  // The shape `src/jobs/flybot.ts:283` throws: the bridge status, then up to 400
+  // characters of the bridge's own answer, which may carry a token it echoed.
+  const refusing: Runner = {
+    name: 'otel-job-redact',
+    async run(): Promise<RunnerResult> {
+      throw new Error(`FlyBot bridge 502: upstream refused ${GITHUB_TOKEN}`)
+    },
+  }
+  await withCollector('spans-redact', async (harness) => {
+    assert.equal((await enqueue(harness)).ok, false)
+    await flushOtel()
+    const dispatch = stage(harness.spans, 'dispatch')
+    assert.ok(dispatch !== undefined)
+    const message = dispatch.status.message ?? ''
+    assert.equal(message.includes(GITHUB_TOKEN), false, 'the token never reaches the collector')
+    assert.equal(message.includes('ghp_'), false, 'not even the token prefix survives')
+    assert.match(message, /\[redacted-github-token\]/, 'the masked form is what an operator sees')
+    assert.match(message, /FlyBot bridge 502: upstream refused/, 'the failure stays diagnosable without the token')
+    assert.equal(dispatch.status.code, 2, 'the span still records ERROR')
+    assert.equal(attrs(dispatch)['fledge.stage.outcome'], 'failed')
+  }, { runner: refusing })
+})
+
+test('withSpan redacts a thrown message the same way, so a new caller cannot reopen the hole', async () => {
+  await withCollector('spans-redact-span', async (harness) => {
+    await assert.rejects(withSpan('job.probe', () => { throw new Error(`dispatch refused ${GITHUB_TOKEN}`) }), /dispatch refused/)
+    await flushOtel()
+    const probe = harness.spans.find((span) => span.name === 'job.probe')
+    assert.ok(probe !== undefined)
+    assert.equal((probe.status.message ?? '').includes(GITHUB_TOKEN), false)
+    assert.match(probe.status.message ?? '', /\[redacted-github-token\]/)
+    assert.equal(probe.status.code, 2)
+  })
 })
 

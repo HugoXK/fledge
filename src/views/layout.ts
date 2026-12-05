@@ -110,6 +110,67 @@ function themeSwitch(locale: Locale, path: string, theme: Theme): string {
   </details>`
 }
 
+// #1237: the owner's common actions, each a destination rather than a write.
+// The entry set is rendered here, not in the script, because it depends on the
+// viewer: the admin console entry is the role-gated one and a previewing admin
+// must not inherit it (the same condition as the nav item at the header below).
+// Theme and density are GET routes, so they are the one place a keystroke can
+// change state without carrying an entity or a token.
+interface PaletteEntry {
+  id: string
+  zh: string
+  en: string
+  href: string
+}
+
+function paletteEntries(viewer: Viewer, path: string, preview: boolean): PaletteEntry[] {
+  const next = encodeURIComponent(path)
+  const entries: PaletteEntry[] = [
+    { id: 'connect', zh: '连接仓库', en: 'Connect repository', href: '/repos/new' },
+    { id: 'run', zh: '立即运行', en: 'Run now', href: '/schedule' },
+    { id: 'approve', zh: '审批或驳回计划', en: 'Approve or reject a plan', href: '/dashboard#decisions' },
+    { id: 'inbox', zh: '打开收件箱', en: 'Open the inbox', href: '/dashboard#inbox' },
+    { id: 'next', zh: '打开下一步', en: 'Open the next action', href: '/dashboard#next-action' },
+  ]
+  if (!preview && (viewer.user.role === 'admin' || viewer.user.role === 'superadmin')) {
+    entries.push({ id: 'admin', zh: '管理控制台', en: 'Admin console', href: '/admin' })
+  }
+  entries.push(
+    { id: 'theme-light', zh: '浅色主题', en: 'Light theme', href: `/theme/light?next=${next}` },
+    { id: 'theme-dark', zh: '深色主题', en: 'Dark theme', href: `/theme/dark?next=${next}` },
+    { id: 'theme-system', zh: '跟随系统主题', en: 'System theme', href: `/theme/system?next=${next}` },
+    { id: 'density-comfortable', zh: '宽松密度', en: 'Comfortable density', href: `/density/comfortable?next=${next}` },
+    { id: 'density-compact', zh: '紧凑密度', en: 'Compact density', href: `/density/compact?next=${next}` },
+  )
+  return entries
+}
+
+// The trigger itself is created by public/app.js, so a no-JavaScript reader
+// keeps today's header and the dialog never appears without a way to open it.
+// Each row is a single `<a>`: the link is the action, and the listbox roles only
+// add the keyboard model on top, so the palette cannot become a second writer.
+function commandPalette(locale: Locale, viewer: Viewer, path: string, preview: boolean): { slot: string; dialog: string } {
+  const t = translator(locale)
+  const entries = paletteEntries(viewer, path, preview)
+  const suffix = t('个动作', 'actions')
+  const items = entries
+    .map((entry) => `<li role="option" id="command-option-${escapeHtml(entry.id)}" data-command-label="${escapeHtml(`${entry.zh} ${entry.en}`)}" data-command-option><a href="${escapeHtml(entry.href)}">${escapeHtml(t(entry.zh, entry.en))}</a></li>`)
+    .join('')
+  return {
+    slot: '<span class="palette-slot" data-palette-slot></span>',
+    dialog: `<dialog id="command-palette" class="command-palette" aria-labelledby="command-palette-title" data-command-palette data-trigger-label="${escapeHtml(t('搜索动作', 'Search actions'))}" data-count-suffix="${escapeHtml(suffix)}">
+    <div class="row between dialog-head">
+      <h2 id="command-palette-title">${escapeHtml(t('搜索动作', 'Search actions'))}</h2>
+      <button class="link" type="button" data-close-dialog aria-label="${escapeHtml(t('关闭', 'Close'))}">${icon('close', 16)}</button>
+    </div>
+    <input class="palette-input" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="command-palette-list" data-command-filter autocomplete="off" placeholder="${escapeHtml(t('输入动作名，例如“收件箱”', 'Type an action, e.g. “inbox”'))}" aria-label="${escapeHtml(t('搜索动作', 'Search actions'))}" />
+    <p class="fine" data-command-count aria-live="polite">${entries.length} ${escapeHtml(suffix)}</p>
+    <ul class="palette-list" id="command-palette-list" role="listbox" aria-labelledby="command-palette-title" data-command-list>${items}</ul>
+    <p class="palette-empty fine" data-command-empty hidden>${escapeHtml(t('没有匹配的动作。', 'No matching action.'))}</p>
+  </dialog>`,
+  }
+}
+
 export function quotaPill(user: UserRow, config: Config, locale: Locale = 'zh'): string {
   const t = translator(locale)
   const quota = quotaView(user, config)
@@ -272,6 +333,7 @@ export function layout(options: LayoutOptions): string {
         ${quotaPill(viewer.user, config, locale)}
         <form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="${escapeHtml(viewer.csrfToken)}" /><button class="link account-exit" type="submit">${escapeHtml(t('退出', 'Sign out'))}</button></form>
       </div>`
+  const palette = viewer === undefined || viewer === null ? null : commandPalette(locale, viewer, path, preview)
   const brandSmall = locale === 'zh' ? '<small>羽巢</small>' : ''
   // Feedback is a global action, not a Settings section. The dialog uses the
   // existing [data-open-dialog] pattern; the footer link keeps /settings#feedback
@@ -297,7 +359,7 @@ export function layout(options: LayoutOptions): string {
             <option value="other">${escapeHtml(t('其他', 'Other'))}</option>
           </select>
         </label>
-        <label class="grow">${escapeHtml(t('相关页面（可选）', 'Related page (optional)'))} <input name="page" maxlength="200" value="${escapeHtml(path)}" placeholder="/settings 或 /dashboard" /></label>
+        <label class="grow">${escapeHtml(t('相关页面（可选）', 'Related page (optional)'))} <input name="page" maxlength="200" value="${escapeHtml(path)}" placeholder="${escapeHtml(t('/settings 或 /dashboard', '/settings or /dashboard'))}" /></label>
       </div>
       <label>${escapeHtml(t('内容', 'Message'))}<textarea name="message" rows="4" maxlength="2000" required placeholder="${escapeHtml(t('发生了什么？你期望什么？', 'What happened, and what did you expect?'))}"></textarea></label>
       <label class="check"><input type="checkbox" name="publishConsent" value="1" /> ${escapeHtml(t('我同意 Fledge 在公开 GitHub issue 中 @ 我的账号，并引用脱敏后的反馈摘要。', 'I agree Fledge may @ my GitHub account in a public issue, citing a sanitized summary of this feedback.'))}</label>
@@ -333,6 +395,7 @@ export function layout(options: LayoutOptions): string {
       ${navToggle}
       ${nav}
       <div class="spacer"></div>
+      ${palette?.slot ?? ''}
       ${themeSwitch(locale, path, 'system')}
       ${languageSwitch(locale, path)}
       ${account}
@@ -345,6 +408,7 @@ export function layout(options: LayoutOptions): string {
   </main>
   ${footer}
   ${feedbackDialog}
+  ${palette?.dialog ?? ''}
   <script src="${assetUrl('/assets/section-nav.js')}" defer></script>
   <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-dialog-title">
     <form method="dialog">

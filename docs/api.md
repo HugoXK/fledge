@@ -560,7 +560,12 @@ them in `skipped` with the job state instead of merging them. A pull request tha
 is already merged is not a candidate at all: no new `iterate` job for it can
 bring it back, and the bulk merge neither re-checks it nor counts it as skipped.
 Each `skipped` entry carries its reason, so the operator message tells a job-state
-skip apart from one where checks or branch protection refused the merge.
+skip apart from one where checks or branch protection refused the merge. A gate
+skip also carries the family the gate took (#1567) — ownership, branch protection,
+a missing required check, a pull request that is not open, or a transport failure —
+and `mergeCleanMessage` prints one clause per family, with a refusal it cannot
+classify still reported in the wide `未通过合并检查` clause rather than dropped. The
+clauses always sum to `skipped.length`.
 
 The ownership requirement is a fourth merge gate (#1396), and it covers exactly
 the merges that go through `tryMerge`: the auto-merge loop and this endpoint's
@@ -596,6 +601,11 @@ detail differs from what the previous pass recorded, kept in the
 `ownership_refusal:<job id>:<pull request url>` setting. The pass still returns the
 refusal every time, and `manualMerge` answers with the `code`, `detail` and
 `fallback` the gate decided, so a deduplicated record never turns a red gate green.
+The record is reclaimed, not kept by age (#1568): `cleanupOrphans()` deletes every
+`ownership_refusal:` row whose job id — the first segment after the prefix, since
+the url brings colons of its own — no longer exists in `jobs`, and reports the
+count as `refusals` in its answer. A live job's record stays, because it is the
+same-tip deduplication for the next pass.
 `job.merge_skipped` and `merge.reconciled` keep their per-pass cadence: they are
 the evidence the reconciler is still running.
 

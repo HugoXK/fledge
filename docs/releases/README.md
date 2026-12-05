@@ -15,6 +15,14 @@ Two readers consume this file:
   `supersededBy` names the published release that carried its changes is
   evidence only: the planner no longer lists it in `supersedes`, so a release
   body does not claim the same versions forever.
+
+  The refusal has one exception, because the tag job of a run writes the tag and
+  dispatches `release.yml` at it in the same run: when a run for that tag is
+  still `queued`/`in_progress` and was created within the last 15 minutes, the
+  planner answers `publishing-tag` (green) instead of `unreleased-tag` — the
+  Release exists minutes later. A finished run that produced no Release, or no
+  run at all, keeps the refusal: that is the broken chain this must still catch.
+  The window keeps a hung run from turning the guard off for good.
 - `scripts/lib/release-tag.mjs` answers `skip` for an abandoned tag, so the
   weekly tag job stops re-dispatching a publish that cannot succeed.
 

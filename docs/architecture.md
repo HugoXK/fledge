@@ -45,6 +45,15 @@ per-bot model assignment. `<details>` still submits its inputs, so
 the per-bot model restart stays its own form and therefore outside the settings
 form.
 
+The header carries one keyboard entry point for the owner's common actions
+(#1237): `src/views/layout.ts` renders a native `<dialog id="command-palette">`
+whose rows are links to the page each button lives on, and `public/app.js`
+creates the trigger, opens it with Cmd/Ctrl+K, filters by the bilingual row
+label, and returns focus to the trigger on close. The palette is a navigation
+surface, not a second writer: its only state-changing rows are the theme and
+density GET routes, and the admin row follows the same `!preview && isAdminRole`
+condition as the nav item, so previewing another role cannot leak it.
+
 A finished job also has one read-only machine form, `GET
 /repos/:id/jobs/:jobId/replay.json` (#1379): the response is exactly `schema`,
 `job` and `unknown`, where `job` is an allowlist of the terminal record — never
@@ -353,8 +362,8 @@ carries the field key beside the sentence — `?error=…&field=interval` — an
 `readRedirectMessage` strips the sentence into the flash while leaving `field` in
 the `Location`, because the key is not a message. The page reads it only while an
 error is in flight, so a hand-typed `?field=` marks nothing, and
-`repoPage` renders the detail with `fieldErrorHtml`/`fieldErrorAttrs` in
-`src/views/pages.ts`: the message sits under its control, the control carries
+`repoPage` renders the detail with `fieldErrorHtml`/`fieldErrorAttrs` from
+`src/views/repo/formKit.ts`: the message sits under its control, the control carries
 `aria-invalid="true"` and an `aria-describedby` that names the message element,
 and the first invalid control the form does not disable takes `autofocus` plus a
 `data-field-error-focus` hook that `public/app.js` focuses on `load` — a disabled
@@ -365,6 +374,19 @@ Server validation stays authoritative: the refusal is reachable only by a
 crafted POST, and a stored cadence the form still carries is accepted so a legacy
 row does not become unsavable. `test/inlineValidation.test.ts` pins the refusal,
 the marking, the single sentence and the legacy-row path.
+
+The repository page's settings column is the first slice of `repoPage` to leave
+the literal (#1226). `src/views/repo/model.ts` declares `SettingsCardsModel` —
+the row, the viewer, the two field errors and the fragments the page computes
+before the column is placed — and `src/views/repo/settings.ts` renders that model
+alone, so the column no longer reads `input`: a new field is a type error rather
+than an `undefined` in the HTML. `src/views/repo/formKit.ts` keeps the small form
+helpers the column and the other cards share (`csrf`, `commandHidden`,
+`intervalOptions`, `fieldErrorAttrs`/`fieldErrorHtml`, `infoTip`, the retired
+marker). The move changed no rendered byte: `test/repoSettings.golden.test.ts`
+compares the whole column for a maintainer, a developer and a repository with no
+bridge against `test/goldens/repo-settings/`, which were captured from the
+literal before the slice.
 
 Every list, panel and live stream renders its non-data states through
 `renderState`/`stateCell` in `src/views/states.ts` — loading, empty, error,
@@ -1261,7 +1283,11 @@ and a skipped check never read the same. The writer of that field is the drill's
   same PR holds it back, so an older succeeded job cannot merge work that is
   still in flight or that failed afterwards. A pull request that is already
   merged is never a candidate, so the bulk merge does not re-check it on every
-  pass.
+  pass. Each skipped pull request carries the gate family that refused it —
+  ownership, branch protection, a missing required check, a non-open pull
+  request, or a transport failure — and the bulk banner prints one clause per
+  family (`mergeCleanMessage` in `src/lib/mergeBanner.ts`), keeping one wide
+  clause only for a refusal it cannot classify.
 - **Who may press merge**: both human entries — the single merge on the job
   page and the bulk `merge-clean` on the repository page — answer from the
   actor's role that `ownedRepo` resolved (the connection owner is `maintainer`,

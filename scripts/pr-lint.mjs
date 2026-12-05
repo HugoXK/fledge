@@ -5,10 +5,13 @@
 //
 // Runs on pull_request, pull_request_review and merge_group.
 
-import { readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { mechanicalRelease } from './lib/mechanical-release.mjs'
 import { checkBody, isDependabotBump } from './lib/pr-body.mjs'
 import { incompleteList, paginate } from './lib/review-gate.mjs'
+import { bundleMismatch, parseBundle, parseClosingRefs } from './lib/pr-bundle.mjs'
+import { judgeIssue } from './lib/issue-gate.mjs'
+import { bodyHashes } from './lib/issue-body-hash.mjs'
 import { loadRules, tierForChanges } from './lib/risk.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
@@ -44,9 +47,36 @@ if (!Number.isInteger(prNumber) || prNumber <= 0) fail('cannot determine the pul
 function fail(message) {
   console.error(`pr-lint: FAIL — ${message}`)
   if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
-    import('node:fs').then(({ appendFileSync }) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'pr-lint: FAIL — see the job log.\n')).catch(() => {})
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'pr-lint: FAIL — see the job log.\n')
   }
   process.exit(1)
+}
+
+// The shared gate needs the same two reads this file already performs, but with
+// the response's `link` header (a verdict list can span pages) and one that is
+// allowed to fail (a tree that cannot be read is a note, never a refusal).
+const gateApi = {
+  base: API.replace(/\/$/, ''),
+  async getJson(url) {
+    const response = await fetch(url, {
+      headers: { authorization: `Bearer ${TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'fledge-issue-gate' },
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (!response.ok) throw new Error(`GitHub ${String(response.status)} for ${url}`)
+    return { value: await response.json(), link: response.headers.get('link') }
+  },
+  async tryJson(url) {
+    try {
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'fledge-issue-gate' },
+        signal: AbortSignal.timeout(20_000),
+      })
+      if (!response.ok) return null
+      return await response.json()
+    } catch {
+      return null
+    }
+  },
 }
 
 async function api(path) {
@@ -89,13 +119,12 @@ const POLICY = await loadPolicy(String(pr.base?.ref ?? 'main'))
 // the count the pull request reports. One reader, so the two checks cannot drift.
 
 const INVESTIGATE_PATH = /(^|\n)\s*(No-issue|Investigates)\s*:/i
-// How a PR ties itself to an issue, without inventing a close: `Fixes #N` closes
-// one, `Part of #N` and `Refs #N` say the PR is one slice of an epic and closes
-// nothing, and `No-issue:`/`Investigates:` say there is no issue. Only `Fixes`
-// closes, and GitHub reads that itself at merge time, so nothing may infer a
-// close from a tracking reference. Anchored at a line start like the other
-// shapes, and `#\d+\b` keeps `Part of #544x` out.
-const CLOSING_REF = /(^|\n)\s*Fixes #(\d+)\b/
+// How a PR ties itself to an issue, without inventing a close: every `Fixes #N`
+// closes a card (the set parser in `scripts/lib/pr-bundle.mjs` owns that
+// reading), `Part of #N` and `Refs #N` say the PR is one slice of an epic and
+// closes nothing, and `No-issue:`/`Investigates:` say there is no issue. GitHub
+// reads `Fixes` itself at merge time, so nothing may infer a close from a
+// tracking reference; `#\d+\b` keeps `Part of #544x` out.
 const TRACKING_REF = /(^|\n)\s*(?:Part of|Refs) #(\d+)\b/
 const DOCS_GROUPS = [
   { match: /^src\/(auth|users|email)\//, docs: ['docs/security.md'] },
@@ -129,17 +158,78 @@ const mechanical = mechanicalRelease({ branch: pr.head?.ref, title: pr.title, fi
 
 const errors = checkBody(body, POLICY, String(pr.user?.login ?? ''))
 
-const closingRef = CLOSING_REF.exec(body)
+const closing = parseClosingRefs(body)
+const bundle = parseBundle(body)
 const trackingRef = TRACKING_REF.exec(body)
+errors.push(...closing.errors)
 // `Fixes` wins when both are present: the PR closes something and also belongs
 // to an epic, so the reader is told what it closes, not that it closes nothing.
-const trackingNote = closingRef === null && trackingRef !== null ? `; tracks #${trackingRef[2]}, closes nothing` : ''
+const trackingNote = !closing.present && trackingRef !== null ? `; tracks #${trackingRef[2]}, closes nothing` : ''
 // A generated dependency bump names no issue, and the pair that exempts it from
 // the body rules (author login plus the `Bumps ` first line, #982) exempts it
 // from the reference too. Every later rule — changelog, docs, size, tier — still
 // sees the paths, so a bump is judged there like any other pull request.
-if (!isDependabotBump(body, pr.user?.login) && !INVESTIGATE_PATH.test(body) && closingRef === null && trackingRef === null) {
+if (!isDependabotBump(body, pr.user?.login) && !INVESTIGATE_PATH.test(body) && !closing.present && trackingRef === null) {
   errors.push('the PR body needs "Fixes #N", "Part of #N", "Refs #N", "No-issue:" or "Investigates:"')
+}
+
+// A bundle is the one shape that closes more than one card, so it is judged
+// before anything reads the diff: the sets must agree, every card must carry a
+// live PASS at its own body, all of them must sit in one area, and no other open
+// pull request may bundle one of the same cards. The inventory is exactly one
+// request and is paid only by a body that carries the header; a 1:1 PR pays
+// nothing and cannot be blocked by another pull request's bundle.
+if (!bundle.present && closing.refs.length > 1) {
+  // The hole this replaces: the first `Fixes` match was the whole reading, so a
+  // body closing several cards named none of them and the gate never noticed.
+  errors.push(`a ${String(closing.refs.length)}-card bundle needs a "Bundle:" line: ${closing.refs.map((ref) => `#${String(ref)}`).join(', ')}`)
+}
+if (bundle.present) {
+  errors.push(...bundle.errors)
+  if (bundle.errors.length === 0) {
+    const mismatch = bundleMismatch(bundle.refs, closing.refs)
+    if (mismatch !== null) errors.push(mismatch)
+    const areas = new Set()
+    for (const ref of bundle.refs) {
+      let decision
+      try {
+        decision = await judgeIssue({
+          api: gateApi,
+          repo: REPO,
+          issueNumber: ref,
+          hash: bodyHashes,
+          policyPath: '.github/agent/review-policy.json',
+        })
+      } catch (error) {
+        errors.push(`#${String(ref)} in the bundle could not be judged: ${error instanceof Error ? error.message : String(error)}`)
+        continue
+      }
+      if (decision.exitCode !== 0) errors.push(`#${String(ref)} in the bundle: ${decision.machineLine}`)
+      for (const label of decision.labels) if (label.startsWith('area:')) areas.add(label)
+    }
+    if (areas.size > 1) errors.push(`a bundle closes cards from one area; this one mixes ${[...areas].sort().join(' and ')}`)
+    if (bundle.refs.length > 0 && bundle.refs.length <= 6) {
+      // One page, and a full page proves nothing: `paginate` throws rather than
+      // returning a prefix, so the refusal is the same fact said in the bundle's
+      // own words — a flood is a reason to stop, not to guess.
+      let open
+      try {
+        open = await paginate(api, `/repos/${REPO}/pulls?state=open`, 1)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!message.includes('still full')) fail(message)
+        fail('bundle-inventory-truncated: 100 open pull requests; a one-page inventory cannot prove uniqueness')
+      }
+      for (const other of open) {
+        if (Number(other?.number) === prNumber) continue
+        const otherBundle = parseBundle(String(other?.body ?? ''))
+        const shared = otherBundle.refs.filter((ref) => bundle.refs.includes(ref))
+        if (shared.length > 0) {
+          errors.push(`#${String(other.number)} already bundles ${shared.map((ref) => `#${String(ref)}`).join(', ')}; a card closes in one open bundle`)
+        }
+      }
+    }
+  }
 }
 
 const fragmentAdded = files.some((file) => file.status === 'added' && /^changelog\.d\/[^/]+\.(added|changed|deprecated|removed|fixed|security)\.md$/.test(file.filename))
@@ -168,19 +258,49 @@ if (!mechanical.mechanical && (changedFiles > 20 || changedLines > 800) && !/(^|
 const rules = loadRules()
 const computed = mechanical.mechanical ? 'T0' : tierForChanges(files.map((file) => ({ path: file.filename, patch: file.patch })), rules).tier
 const labels = (pr.labels ?? []).map((label) => label.name)
+// #1575: the tier is computed from the diff and the `risk:` label is the
+// controller's advisory mirror, so a disagreement is reported as a warning and
+// never changes the exit code. The pull request's author cannot rewrite that
+// label, so failing on it would hold the pull request red for someone else's
+// write. With no label, or a matching one, there is nothing to report.
+const warnings = []
 for (const label of labels.filter((name) => /^risk:T[0-3]$/.test(name))) {
-  if (label !== `risk:${computed}`) errors.push(`label ${label} does not match the computed tier risk:${computed}`)
+  if (label !== `risk:${computed}`) warnings.push(`label ${label} does not match the computed tier risk:${computed}`)
+}
+
+function warningLine(warning) {
+  return `pr-lint: warning — ${warning}; the label is advisory, the diff decides the tier`
+}
+
+function reportWarnings() {
+  for (const warning of warnings) console.log(warningLine(warning))
+}
+
+// #1575 F1: a warning that lives only in the job log is invisible to a maintainer
+// reading the checks page, and this warning exists to be seen. The step summary is
+// where the FAIL line already goes, so the mirror is reported beside it — and on
+// the green path too, since a stale label never turns the pull request red.
+// #1578 Security (CodeQL alert 217): the label is untrusted input from the
+// pull-request API and the summary is a file write, so this line is a constant and
+// never carries it; `reportWarnings()` keeps the label name in the job log.
+const WARNING_SUMMARY = 'pr-lint: warning — a `risk:` label does not match the computed tier; the label is advisory and the diff decides the tier. The job log names the label.'
+function summarizeWarnings() {
+  if (warnings.length === 0 || process.env.GITHUB_STEP_SUMMARY === undefined) return
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${WARNING_SUMMARY}\n`)
 }
 
 if (errors.length > 0) {
   console.error(`pr-lint: FAIL (#${prNumber})`)
   for (const error of errors) console.error(`- ${error}`)
+  reportWarnings()
   if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
-    const { appendFileSync } = await import('node:fs')
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `pr-lint: FAIL (#${prNumber}) — ${errors.length} error(s); see the job log.\n`)
   }
+  summarizeWarnings()
   process.exit(1)
 }
 
 if (mechanical.mechanical) console.log(`pr-lint: ok (#${prNumber}, mechanical release v${mechanical.version}, ${paths.length} files${trackingNote})`)
 else console.log(`pr-lint: ok (#${prNumber}, ${computed}, ${paths.length} files${trackingNote})`)
+reportWarnings()
+summarizeWarnings()

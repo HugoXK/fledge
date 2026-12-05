@@ -47,7 +47,14 @@ Core paths:
    bridge. Do not add a shell runner, a clone-and-build runner, or a second agent
    runtime.
 3. **One issue → one branch → one PR.** If an issue already has a PR, push to
-   that branch. Never open a second PR and close the first.
+   that branch. Never open a second PR and close the first. A PR may close a
+   **same-area bundle** of cards instead: one `area:` label across all of them,
+   each card's own `Issue-review: PASS` naming its live body hash recomputed at
+   push time, a `Bundle: #a, #b` line and a `Fixes` line listing exactly the
+   same set, at most six cards, and a card in no other open bundle. The 1:1
+   path stays the default and needs no `Bundle:` line; `scripts/pr-lint.mjs`
+   counts every closing reference, so a body closing several cards without the
+   header is refused rather than read as one.
 4. **Test first.** A regression test must fail on the unbroken tip, then pass
    with the fix. Keep both halves of the evidence.
 5. **No admin merge, no bypass.** Merge only through auto-merge (or the merge
@@ -118,19 +125,26 @@ issue → claim → worktree/branch → red test → fix → gates → PR
 7. **Review.** `ci-ok` covers the build; `review-gate` and `pr-lint` are also
    required. T0/T1 merge on green `ci-ok`. T2/T3 need a PASS at the same tip
    from a reviewer in `.github/agent/review-policy.json`; the author of the tip
-   may never PASS it, so a reviewer always signs another identity's work. The
-   review format is fixed; see below.
+   may never PASS it, so a reviewer always signs another identity's work. A
+   computed T3 needs `t3Seats` PASS reviews from that many distinct logins in
+   the policy's `seatLogins`; a seat is read from `review.user.login` on the
+   review object, never from a `Seat:` or `Reviewer:` line, so one account
+   cannot hold two seats by writing two bodies. `t3Seats` is set to the number
+   of reviewer logins the policy actually names — one today — and is raised in
+   the same write that adds the second login; a policy that asks for more seats
+   than it names, or carries an unusable count, fails the tip as a verdict
+   rather than being defaulted to one seat. The review format is fixed; see
+   below.
 8. **Merge.** Enqueue with `gh pr merge --auto --squash --match-head-commit
    <sha>` after the guard script agrees. A green T0/T1 pull request that sits in
    `CLEAN` is merged by the scheduled `merge-clean` drain instead
    ([Clean T0/T1 drain](docs/autonomous-dev.md#clean-t0t1-drain)): a direct
    squash pinned to the head SHA it read, which skips a `review:changes`, a
-   `hold`/`state:hold`/`needs-owner` label, a fork head, a non-default base and a
-   newer pending run of a required check, and clears the arm on a held pull
-   request that still carries `auto_merge`. Auto-merge (or the merge queue when
-   available) performs the squash merge for everything else. Never use
-   `--admin`, never force-push
-   `main`.
+   `hold`/`state:hold`/`needs-owner`/`security-block` label, a fork head, a
+   non-default base and a newer pending run of a required check, and clears the
+   arm on a held pull request that still carries `auto_merge`. Auto-merge (or the
+   merge queue when available) performs the squash merge for everything else.
+   Never use `--admin`, never force-push `main`.
 9. **Release.** The release routine owns `CHANGELOG.md` and the version. It
    assembles `changelog.d/` fragments and creates the tag.
 
@@ -140,7 +154,7 @@ The tier is **computed from the diff**, never from a label. `node
 scripts/risk-gate.mjs --base origin/main` prints the report and a machine line:
 
 ```
-risk-tier: T2; basis: src/jobs/service.ts
+risk-tier: T2; basis: src/views/pages.ts
 ```
 
 - **T0** — docs, README, changelog fragments. Green `ci-ok` only.

@@ -22,8 +22,10 @@ The required reviewer/PASS identity is `HugoXK-bot`, the GitHub account for
 `hugo2001xk@gmail.com`. The owner `HugoXK` keeps repository merge authority and
 remains a valid PR author; the bot gets write access so it can post the required
 PASS and merge when delegated. A T2/T3 PASS must be written and posted by the
-bot. Both the review gate and `pr-lint` read the policy from the base branch, so
-a PR cannot relax the requirement that applies to its own merge.
+bot, and a T3 needs `t3Seats` distinct reviewer logins if the policy names them
+(it names one today, so `t3Seats` is `1`). Both the review gate and `pr-lint`
+read the policy from the base branch, so a PR cannot relax the requirement that
+applies to its own merge.
 
 ## The loop
 
@@ -144,6 +146,16 @@ decision=<request|no-op|refused> reason=<code>`) and performs no write.
 - T0/T1: `ci-ok` green, mergeable, design-conformant.
 - T2/T3: a PASS at the same tip from another identity (the tip author never
   PASSes it) with a real `Ran:` command.
+- T3 additionally: `t3Seats` PASS reviews at that tip from that many distinct
+  logins named in the policy's `seatLogins` (`requiredPass` plus `reviewers`
+  when the key is absent). One login posting twice is one seat, a `Seat:` or
+  `Reviewer:` line inside a body adds none, and the pull request's own author is
+  never a seat. `t3Seats` is written as the number of reviewer logins the policy
+  actually names — `1` while `reviewers` names one login — and raised in the same
+  write that adds the second login, so the rule never demands a seat the policy
+  cannot fill. A base branch that predates the key reads as one seat. A policy
+  whose `t3Seats` is unusable, or larger than the logins it names, fails the tip
+  as a verdict rather than defaulting to one seat.
 - Enqueue with `gh pr merge --auto --squash --match-head-commit <sha>`. A green
   T0/T1 pull request that nobody enqueued is merged by the `merge-clean` drain
   below, a direct squash pinned to the head SHA it read.
@@ -298,6 +310,30 @@ line (exit 7) means the card is approved but not claimable: `hold` replaces
 `ok` and nothing else, so a held card with `changes` still reports `changes`,
 and a held card with no verdict still reports `no-pass`.
 
+**Bundles.** One pull request may close a same-area bundle of 2–6 cards, and
+`pr-lint` decides it rather than trusting the body:
+
+```
+Bundle: #1421, #1433
+Fixes #1421, #1433
+```
+
+- Every card in `Bundle:` must pass `issue-gate` at its own live body, so a
+  bundle cannot carry a card whose PASS went stale — the per-card rule is
+  unchanged and is re-checked at push time.
+- All of them carry the same `area:` label; the second area named is the refusal.
+- The `Bundle:` set and the `Fixes` set must be identical; a ref in one and not
+  the other is named, because GitHub closes the `Fixes` set and the bundle is a
+  claim about that set.
+- At most six cards, and a card appears in at most one open bundle: `pr-lint`
+  reads one page of open pull requests — one request, only for a body that
+  carries the header — and fails closed if that page is full.
+- A single card needs no `Bundle:` line. `Fixes #1, #2` without one is refused,
+  not read as closing `#1`.
+- The decision is one function, `judgeIssue` in `scripts/lib/issue-gate.mjs`,
+  which both the CLI and `pr-lint` call; the CLI's nine machine lines and exit
+  codes are unchanged.
+
 A `stale-anchor` line (exit 8) is the other question the gate answers: a card
 can be approved at the live body and still cite a `path:line` that does not
 exist at the sha the body names. The gate reads the tree at that sha — the first
@@ -359,7 +395,7 @@ is named instead of silently skipped.
 a report and a final machine-readable line:
 
 ```
-risk-tier: T2; basis: src/jobs/service.ts
+risk-tier: T2; basis: src/views/pages.ts
 ```
 
 | Tier | Paths | Merge requirement |
@@ -368,6 +404,10 @@ risk-tier: T2; basis: src/jobs/service.ts
 | T1 | `test/`, `public/` assets, issue templates, small UI-only changes | `ci-ok` green |
 | T2 | the rest of `src/` (app routing, views, email, users, lib), a `public/**/*.js|mjs` client-side script | PASS at tip + `ci-ok` |
 | T3 | auth, gateway, jobs, repos, config, db, bridge, `scripts/`, `deploy/`, `.github/`, manifests, licence, policy docs | PASS at tip + `ci-ok` |
+
+The T3 row is decided from the diff, so a `risk:T2` label on a diff that
+touches one of those paths still has to satisfy the T3 seat rule above: the
+label is a mirror and the tier is computed (`scripts/lib/risk.mjs`).
 
 Unknown path → T2. A `risk:T*` label is advisory and never a reason to skip a
 review.
@@ -1247,9 +1287,19 @@ as an incomplete list rather than as a body complaint.
 
 `pr-lint` is its own workflow (`.github/workflows/pr-lint.yml`), so a fixed PR
 body repaints that check and nothing else. Its activity types are `opened`,
-`synchronize`, `reopened`, `ready_for_review` and `edited`; the review gate
-keeps GitHub's default three and is not restarted by a body edit, because
-`review-gate` is the check that must move only when a verdict does.
+`synchronize`, `reopened`, `ready_for_review` and `edited`; it does not answer
+`labeled` or `unlabeled`. The tier is computed from the diff, `risk:*` is the
+controller's advisory mirror of it, and a label that disagrees is reported as a
+warning while the exit code stays 0 — the pull request's author cannot rewrite
+that label, so failing on it would hold the pull request red for someone else's
+write. A label write therefore cannot change this check's verdict, and a repaint
+for one would be a wasted run (#1575). The warning goes to the step summary
+beside the `pr-lint: FAIL` line, so a stale mirror is visible on the checks page
+without opening a job log. What `#1511` required — a wrong label written after
+the last push must not pass silently — is now held by that report instead of by a
+refusal; the refusal is gone. The review gate keeps GitHub's default three and is
+not restarted by a body edit or a label write, because `review-gate` is the check
+that must move only when a verdict does.
 
 `review-gate` runs on `pull_request`, `pull_request_review` and `merge_group`,
 and it parses the newest conclusion at the PR head. A verdict posted as a comment

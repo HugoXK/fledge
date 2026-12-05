@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -117,12 +117,27 @@ async function runScript(script: string, args: string[], env: Record<string, str
   }
 }
 
+// #1575 F1: the advisory warning must reach the checks page, and the checks page
+// reads `GITHUB_STEP_SUMMARY` — not the job log. The runner hands the script a
+// path it may append to, so a fixture that hands it a path is the whole test.
+async function withStepSummary(run: (path: string) => Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-pr-lint-summary-'))
+  try {
+    await run(join(dir, 'summary.md'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 interface FakeState {
   body: string
   // The pull request's author login. Defaults to the owner, so every fixture
   // that is not a dependency bump is written by a human and unexempt.
   author: string
   files: string[]
+  // The labels the pull-request API reports. `pr-lint` reads `risk:T*` off this
+  // list, so a fixture that cannot express a label cannot test the label rule.
+  labels: Array<{ name: string }>
   policy: unknown
   comments: Array<Record<string, unknown>>
   reviews: Array<Record<string, unknown>>
@@ -136,6 +151,7 @@ function state(overrides: Partial<FakeState> = {}): FakeState {
     body: BOT_SIGNED,
     author: 'HugoXK',
     files: [],
+    labels: [],
     policy: POLICY,
     comments: [],
     reviews: [],
@@ -151,7 +167,7 @@ async function withFakeGitHub(current: FakeState, run: (env: Record<string, stri
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     const path = url.pathname
     if (path === '/repos/o/r/pulls/7') {
-      json(response, 200, { number: 7, head: { sha: SHA }, user: { login: current.author }, labels: [], body: current.body, ...current.size, changed_files: current.size.changed_files ?? current.files.length, commits: 0 })
+      json(response, 200, { number: 7, head: { sha: SHA }, user: { login: current.author }, labels: current.labels, body: current.body, ...current.size, changed_files: current.size.changed_files ?? current.files.length, commits: 0 })
       return
     }
     if (path === '/repos/o/r/pulls/7/files') {
@@ -495,6 +511,68 @@ test('pr-lint accepts a PR body that names the bot that wrote it', async () => {
     const result = await runScript(lintScript, ['--pr', '7'], env)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /pr-lint: ok/)
+  })
+})
+
+// #1575: the tier is computed from the diff and the `risk:` label is an
+// advisory mirror the controller writes, so a stale mirror must not hold a pull
+// request red — its author cannot fix it. It warns, and the gate stays green.
+// The fixture has to return the label, or this rule is untested while the
+// script still carries it.
+test('a risk label that disagrees with the diff warns and still passes', async () => {
+  const body = `${BOT_SIGNED}\nChangelog-not-needed: fixture\n`
+  const files = ['src/db.ts', 'docs/architecture.md']
+  await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T0' }] }), async (env) => {
+    await withStepSummary(async (summary) => {
+      const result = await runScript(lintScript, ['--pr', '7'], { ...env, GITHUB_STEP_SUMMARY: summary })
+      assert.equal(result.code, 0, result.stderr)
+      assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
+      assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
+      const written = readFileSync(summary, 'utf8')
+      // #1578 Security (CodeQL alert 217): the label name is untrusted input and
+      // must not reach the summary file write. The summary carries a constant
+      // line; which label disagrees stays in the job log. `doesNotMatch` is the
+      // guard that keeps the interpolation from coming back.
+      assert.match(written, /pr-lint: warning — a `risk:` label does not match the computed tier; the label is advisory and the diff decides the tier/)
+      assert.doesNotMatch(written, /risk:T0/, 'a label name must not be written into the step summary')
+      assert.doesNotMatch(written, /pr-lint: FAIL/, 'the advisory mirror must not read as a failure on the checks page')
+    })
+  })
+})
+
+test('a matching risk label and an absent one print no warning', async () => {
+  const body = `${BOT_SIGNED}\nChangelog-not-needed: fixture\n`
+  const files = ['src/db.ts', 'docs/architecture.md']
+  for (const labels of [[{ name: 'risk:T3' }], []]) {
+    await withFakeGitHub(state({ body, files, labels }), async (env) => {
+      await withStepSummary(async (summary) => {
+        const result = await runScript(lintScript, ['--pr', '7'], { ...env, GITHUB_STEP_SUMMARY: summary })
+        assert.equal(result.code, 0, result.stderr)
+        assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
+        assert.doesNotMatch(result.stdout, /does not match the computed tier/)
+        assert.doesNotMatch(result.stderr, /does not match the computed tier/)
+        assert.ok(!existsSync(summary), 'nothing to report: the script must not write a summary line')
+      })
+    })
+  }
+})
+
+test('a real lint error still fails beside a mismatched label', async () => {
+  const body = 'Written-by: HugoXK\n\nChangelog-not-needed: fixture\n'
+  const files = ['src/db.ts', 'docs/architecture.md']
+  await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T0' }] }), async (env) => {
+    await withStepSummary(async (summary) => {
+      const result = await runScript(lintScript, ['--pr', '7'], { ...env, GITHUB_STEP_SUMMARY: summary })
+      assert.equal(result.code, 1)
+      assert.match(result.stderr, /pr-lint: FAIL/)
+      assert.match(result.stderr, /needs "Fixes #N"/)
+      assert.match(result.stderr, /needs a "Ran:" section/)
+      assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
+      const written = readFileSync(summary, 'utf8')
+      assert.match(written, /pr-lint: FAIL \(#7\) — \d+ error\(s\)/)
+      assert.match(written, /pr-lint: warning — a `risk:` label does not match the computed tier/, 'the warning belongs beside the FAIL line, not only in the log')
+      assert.doesNotMatch(written, /risk:T0/, 'a label name must not be written into the step summary, beside a FAIL line too')
+    })
   })
 })
 
