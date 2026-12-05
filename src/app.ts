@@ -127,6 +127,7 @@ import {
   repoPage,
   teamPage,
   jobPage,
+  replayPage,
   metricsPage,
   appReposPage,
   workspacePage,
@@ -4056,6 +4057,30 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (job === undefined || job.repo_id !== owned.repo.id) return reply.code(404).send({ error: 'JOB_NOT_FOUND' })
     if (!isTerminalStatus(job.status)) return reply.code(409).send({ error: 'JOB_NOT_FINISHED' })
     return reply.type('application/json').send(replayDocument(job, store.listJobEvents(job.id, REPLAY_EVENT_READ)))
+  })
+
+  // #1595: the same document, drawn as one read-only page. The route calls the
+  // one assembler above, so the page and the JSON cannot drift; it writes no row
+  // and has no state-changing control.
+  app.get('/repos/:id/jobs/:jobId/replay', async (request, reply) => {
+    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id))
+    const job = store.getJob(String((request.params as Record<string, string>).jobId))
+    if (job === undefined || job.repo_id !== repo.id) throw httpError(404, '任务不存在。', 'JOB_NOT_FOUND')
+    const t = translator(request.locale ?? 'zh')
+    if (!isTerminalStatus(job.status)) {
+      return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?notice=${encodeURIComponent(t('任务尚未结束，回放将在结束后可用。', 'This job is not finished yet; the replay is available when it ends.'))}`)
+    }
+    const document = replayDocument(job, store.listJobEvents(job.id, REPLAY_EVENT_READ))
+    return reply.type('text/html').send(replayPage({
+      config,
+      locale: request.locale ?? 'zh',
+      viewer: viewOf(viewer),
+      repo,
+      job,
+      document,
+      notice: request.flash?.notice?.text,
+      error: request.flash?.error?.text,
+    }))
   })
 
   // #540 slice 2: pausing goes through the same contract as cancelling. The

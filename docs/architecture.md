@@ -304,6 +304,16 @@ an event name its id in brackets — `events[<id>].meta`, the shape #1384 emits 
 and the envelope's top-level order is the declared one: `schema`, `job`,
 `unknown`, `events` (#1431).
 
+The replay page, `/repos/<id>/jobs/<jobId>/replay` (#1595), draws that same
+document: it calls `replayDocument(job, store.listJobEvents(job.id,
+REPLAY_EVENT_READ))` and adds no second assembler and no field of its own. The
+export remains the contract; the page is a read surface with no state-changing
+control. It renders the `unknown` rows by name and reason, states the 200-event
+truncation above the table, and escapes every value, including free-form event
+`meta`; a non-terminal job redirects to the job page with a notice instead of a
+`409` page. The route takes the same `ownedRepo` gate as the export, so a job
+from another repository is the same `404` as a missing one.
+
 Page messages are not per-page markup. `notificationStack` in
 `src/views/layout.ts` renders every `notice`/`error` a route hands the layout as
 one `section.banner-stack` with a single `aria-live="polite"` region inside it,
@@ -790,6 +800,13 @@ and a skipped check never read the same. The writer of that field is the drill's
   CRUD/transaction/constraint/migration cases through `Store` and through the
   port. The database file is the only state; the mail outbox is a development
   artifact.
+- **Identity** lives in `src/db/users.ts` behind the `Users` facade: the six
+  tables `users`, `sessions`, `approval_tokens`, `api_tokens`, `user_models` and
+  `gate_sessions` are read and written there over the one already-open
+  connection, and `Store` keeps same-signature methods that delegate, so no call
+  site moves. `migrateIdentity()` stays in `Store` because it spans `users` and
+  `repos` and owns that cross-domain transaction; it reads the user half through
+  the facade.
 - **Sessions** are random 32-byte tokens, stored as SHA-256 hashes; the cookie is
   HttpOnly/SameSite=Lax.
 - **Job terminal transitions** are conditional writes (`UPDATE … WHERE status IN
