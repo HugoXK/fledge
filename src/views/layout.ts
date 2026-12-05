@@ -359,7 +359,7 @@ export function layout(options: LayoutOptions): string {
             <option value="other">${escapeHtml(t('其他', 'Other'))}</option>
           </select>
         </label>
-        <label class="grow">${escapeHtml(t('相关页面（可选）', 'Related page (optional)'))} <input name="page" maxlength="200" value="${escapeHtml(path)}" placeholder="/settings 或 /dashboard" /></label>
+        <label class="grow">${escapeHtml(t('相关页面（可选）', 'Related page (optional)'))} <input name="page" maxlength="200" value="${escapeHtml(path)}" placeholder="${escapeHtml(t('/settings 或 /dashboard', '/settings or /dashboard'))}" /></label>
       </div>
       <label>${escapeHtml(t('内容', 'Message'))}<textarea name="message" rows="4" maxlength="2000" required placeholder="${escapeHtml(t('发生了什么？你期望什么？', 'What happened, and what did you expect?'))}"></textarea></label>
       <label class="check"><input type="checkbox" name="publishConsent" value="1" /> ${escapeHtml(t('我同意 Fledge 在公开 GitHub issue 中 @ 我的账号，并引用脱敏后的反馈摘要。', 'I agree Fledge may @ my GitHub account in a public issue, citing a sanitized summary of this feedback.'))}</label>
