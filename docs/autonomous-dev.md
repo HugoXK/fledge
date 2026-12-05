@@ -22,8 +22,9 @@ The required reviewer/PASS identity is `HugoXK-bot`, the GitHub account for
 `hugo2001xk@gmail.com`. The owner `HugoXK` keeps repository merge authority and
 remains a valid PR author; the bot gets write access so it can post the required
 PASS and merge when delegated. A T2/T3 PASS must be written and posted by the
-bot, and a T3 needs `t3Seats` distinct reviewer logins if the policy names them
-(it names one today, so `t3Seats` is `1`). Both the review gate and `pr-lint`
+bot, and a T3 needs `t3Seats` distinct declared reviewer seats if the policy
+names them (it names two today, both held by that one login under the Owner's
+2026-12-05 ruling). Both the review gate and `pr-lint`
 read the policy from the base branch, so a PR cannot relax the requirement that
 applies to its own merge.
 
@@ -146,16 +147,17 @@ decision=<request|no-op|refused> reason=<code>`) and performs no write.
 - T0/T1: `ci-ok` green, mergeable, design-conformant.
 - T2/T3: a PASS at the same tip from another identity (the tip author never
   PASSes it) with a real `Ran:` command.
-- T3 additionally: `t3Seats` PASS reviews at that tip from that many distinct
-  logins named in the policy's `seatLogins` (`requiredPass` plus `reviewers`
-  when the key is absent). One login posting twice is one seat, a `Seat:` or
-  `Reviewer:` line inside a body adds none, and the pull request's own author is
-  never a seat. `t3Seats` is written as the number of reviewer logins the policy
-  actually names — `1` while `reviewers` names one login — and raised in the same
-  write that adds the second login, so the rule never demands a seat the policy
-  cannot fill. A base branch that predates the key reads as one seat. A policy
-  whose `t3Seats` is unusable, or larger than the logins it names, fails the tip
-  as a verdict rather than defaulting to one seat.
+- T3 additionally: `t3Seats` distinct declared seats at that tip, each carried by
+  a PASS review from a login in the policy's `seatLogins` (`requiredPass` plus
+  `reviewers` when the key is absent). A seat is the `Reviewer:` name a PASS body
+  declares, deduplicated by that name: two bodies declaring the same seat are one
+  seat, an undeclared PASS sits in its login's single implicit seat, a `Seat:`
+  line adds nothing, and the pull request's own author is never a seat. One
+  admitted login may therefore hold both seats — the Owner's 2026-12-05 ruling,
+  which is how `check-verdict.sh` already reads a merge — so `t3Seats` is the
+  number of seats the maintainers will attest, not the number of logins. A base
+  branch that predates the key reads as one seat. A policy whose `t3Seats` is
+  unusable fails the tip as a verdict rather than defaulting to one seat.
 - Enqueue with `gh pr merge --auto --squash --match-head-commit <sha>`. A green
   T0/T1 pull request that nobody enqueued is merged by the `merge-clean` drain
   below, a direct squash pinned to the head SHA it read.
