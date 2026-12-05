@@ -560,7 +560,12 @@ them in `skipped` with the job state instead of merging them. A pull request tha
 is already merged is not a candidate at all: no new `iterate` job for it can
 bring it back, and the bulk merge neither re-checks it nor counts it as skipped.
 Each `skipped` entry carries its reason, so the operator message tells a job-state
-skip apart from one where checks or branch protection refused the merge.
+skip apart from one where checks or branch protection refused the merge. A gate
+skip also carries the family the gate took (#1567) — ownership, branch protection,
+a missing required check, a pull request that is not open, or a transport failure —
+and `mergeCleanMessage` prints one clause per family, with a refusal it cannot
+classify still reported in the wide `未通过合并检查` clause rather than dropped. The
+clauses always sum to `skipped.length`.
 
 The ownership requirement is a fourth merge gate (#1396), and it covers exactly
 the merges that go through `tryMerge`: the auto-merge loop and this endpoint's

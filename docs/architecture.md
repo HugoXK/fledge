@@ -1274,7 +1274,11 @@ and a skipped check never read the same. The writer of that field is the drill's
   same PR holds it back, so an older succeeded job cannot merge work that is
   still in flight or that failed afterwards. A pull request that is already
   merged is never a candidate, so the bulk merge does not re-check it on every
-  pass.
+  pass. Each skipped pull request carries the gate family that refused it —
+  ownership, branch protection, a missing required check, a non-open pull
+  request, or a transport failure — and the bulk banner prints one clause per
+  family (`mergeCleanMessage` in `src/lib/mergeBanner.ts`), keeping one wide
+  clause only for a refusal it cannot classify.
 - **Who may press merge**: both human entries — the single merge on the job
   page and the bulk `merge-clean` on the repository page — answer from the
   actor's role that `ownedRepo` resolved (the connection owner is `maintainer`,

@@ -27,6 +27,7 @@ import { applyReport, findingId, type FindingState } from '../lib/securityFindin
 import { budgetScopeWordZh, budgetStop, type BudgetScopeCandidate } from '../lib/budgetScope.js'
 import { identityPrincipalId } from '../identity/authorization.js'
 import { classifyFailure, providerRefusalCode, REFUSAL_SENTENCES, type EnqueueRefusalCode, type FailureCode } from '../lib/failure.js'
+import type { MergeSkip, MergeSkipGate } from '../lib/mergeBanner.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import { retryDecision, reviewRetryDecision } from '../lib/retry.js'
 import { jobEmailDecision, quietHoursDueAt } from '../lib/emailPolicy.js'
@@ -2751,7 +2752,7 @@ export class Jobs {
     return { block, reused: false, refusal: null }
   }
 
-  private async tryMerge(job: JobRow, prUrl: string, manual: boolean, rethrowTransport = false, actorRole?: string | null): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string }> {
+  private async tryMerge(job: JobRow, prUrl: string, manual: boolean, rethrowTransport = false, actorRole?: string | null): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string; gate?: MergeSkipGate }> {
     if (job.kind !== 'iterate') return { ok: false, message: '只有 iterate 任务可以合并。' }
     let repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return { ok: false, message: '仓库不存在。' }
@@ -2875,7 +2876,7 @@ export class Jobs {
         this.store.updateJobsPrState(prUrl, 'merged')
         return { ok: false, message: 'PR 已合并。', alreadyMerged: true }
       }
-      if (pr.state !== 'open' || pr.draft) return { ok: false, message: 'PR 不是 open 状态。' }
+      if (pr.state !== 'open' || pr.draft) return { ok: false, message: 'PR 不是 open 状态。', gate: 'not-open' }
       const { guard, policyHash } = await this.pathGuardFor(client, owner, name, number, job, repo, pr.changedFiles)
       this.store.updateJob(job.id, { path_guard_json: JSON.stringify(guard) })
       const changedRules = await this.ruleChangePaths(job, client, owner, name, number, pr.changedFiles, guard.files)
@@ -2981,6 +2982,7 @@ export class Jobs {
           ok: false,
           code: ownership.code,
           detail: ownership.detail,
+          gate: 'ownership',
           message: REFUSAL_SENTENCES[ownership.code][0].replace('{detail}', ownership.detail),
         }
       }
@@ -2988,13 +2990,13 @@ export class Jobs {
         const protection = await client.getBranchProtection(owner, name, pr.base)
         if (protection === null || !protection.protected) {
           this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: branch protection unavailable`)
-          return { ok: false, message: '读不到 branch protection。' }
+          return { ok: false, message: '读不到 branch protection。', gate: 'protection' }
         }
         if (protection.requiredChecks.length > 0) {
           const passing = new Set(checks.filter((run) => run.status === 'completed' && ['success', 'neutral', 'skipped'].includes(run.conclusion ?? '')).map((run) => run.name))
           if (!protection.requiredChecks.every((context) => passing.has(context))) {
             this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: required checks missing`)
-            return { ok: false, message: '缺少 required checks。' }
+            return { ok: false, message: '缺少 required checks。', gate: 'checks' }
           }
         }
         if (protection.requiredApprovals > 0) {
@@ -3064,7 +3066,7 @@ export class Jobs {
       // the error to reach the service so the receipt becomes `unknown`; every
       // other caller keeps today's refusal sentence.
       if (rethrowTransport) throw error
-      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+      return { ok: false, message: error instanceof Error ? error.message : String(error), gate: 'transport' }
     }
   }
 
@@ -3146,11 +3148,11 @@ export class Jobs {
     await this.tryMerge(job, prUrl, false)
   }
 
-  async mergeCleanPrs(repoId: string, actorRole?: string | null): Promise<{ merged: string[]; skipped: Array<{ jobId: string; message: string; reason: 'job-state' | 'gate' }> }> {
+  async mergeCleanPrs(repoId: string, actorRole?: string | null): Promise<{ merged: string[]; skipped: MergeSkip[] }> {
     const repo = this.store.getRepo(repoId)
     if (repo === undefined) return { merged: [], skipped: [] }
     const merged: string[] = []
-    const skipped: Array<{ jobId: string; message: string; reason: 'job-state' | 'gate' }> = []
+    const skipped: MergeSkip[] = []
     for (const job of this.store.listNewestPrJobsForRepo(repoId, 10)) {
       if (job.pr_url === null) continue
       if (job.status !== 'succeeded') {
@@ -3159,14 +3161,20 @@ export class Jobs {
       }
       const result = await this.manualMerge(repo, job, actorRole === undefined || actorRole === null ? {} : { actorRole })
       if (result.ok) merged.push(job.id)
-      else skipped.push({ jobId: job.id, message: result.message ?? 'skipped', reason: 'gate' })
+      else skipped.push({
+        jobId: job.id,
+        message: result.message ?? 'skipped',
+        reason: 'gate',
+        ...(result.code === undefined ? {} : { code: result.code }),
+        ...(result.gate === undefined ? {} : { gate: result.gate }),
+      })
     }
     return { merged, skipped }
   }
 
   // #1521: the decision the gate took is already in `tryMerge`'s answer, so the
   // route reads it instead of parsing the refusal sentence back out of `message`.
-  async manualMerge(repo: RepoRow, job: JobRow, options: { rethrowTransport?: boolean; actorRole?: string | null } = {}): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string }> {
+  async manualMerge(repo: RepoRow, job: JobRow, options: { rethrowTransport?: boolean; actorRole?: string | null } = {}): Promise<{ ok: boolean; message?: string; alreadyMerged?: boolean; code?: EnqueueRefusalCode; detail?: string; fallback?: string; gate?: MergeSkipGate }> {
     if (job.repo_id !== repo.id) return { ok: false, message: '任务不属于这个仓库。' }
     if (job.pr_url === null) return { ok: false, message: '这个任务没有 PR。' }
     return this.tryMerge(job, job.pr_url, true, options.rethrowTransport === true, options.actorRole)
