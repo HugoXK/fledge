@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { canonicalJson } from '../gates/plan.js'
+import { validatePathPatterns } from './pathGuard.js'
 
 // #634: a plan approval is a decision about one specific plan, so the record has
 // to name the plan the person read. The hash is taken over the same three values
@@ -41,6 +42,7 @@ export type PlanRefusal =
   | 'PLAN_BASE_MOVED'
   | 'PLAN_REASON_REQUIRED'
   | 'PLAN_EVIDENCE_MISSING'
+  | 'PLAN_PATH_PATTERN_INVALID'
 
 export interface PlanRecord {
   plan_hash: string
@@ -121,7 +123,27 @@ export function planRefusalReason(refusal: PlanRefusal, input: PlanDecisionInput
         zh: '这个计划没有结构化证据（范围、验收、测试计划、回滚），不能批准；请重新生成计划。',
         en: 'This plan carries no structured evidence (scope, acceptance, test plan, rollback), so it cannot be approved; generate a new plan.',
       }
+    case 'PLAN_PATH_PATTERN_INVALID': {
+      // #1601: echoing the pattern is the point — the person has to see which
+      // entry can never match. Nothing else from the form is repeated.
+      const pattern = offendingPathPattern(input)
+      return {
+        zh: `路径规则“${pattern}”永远不会匹配任何文件（规则为空，或带有 . / .. 路径段），这个计划没有被批准。`,
+        en: `The path rule "${pattern}" can never match a file (it is empty or carries a . or .. segment), so this plan was not approved.`,
+      }
+    }
   }
+}
+
+// #1601: which entry the sentence is about. The validator is the same one the
+// settings door calls, so the two doors cannot disagree about what is valid.
+function offendingPathPattern(input: PlanDecisionInput): string {
+  for (const value of [input.allowPaths, input.denyPaths]) {
+    if (value === undefined) continue
+    const verdict = validatePathPatterns(value.trim().slice(0, 2000))
+    if (!verdict.ok) return verdict.pattern
+  }
+  return '?'
 }
 
 export function planDecisionOutcome(input: PlanDecisionInput): PlanDecisionOutcome {
@@ -138,6 +160,14 @@ export function planDecisionOutcome(input: PlanDecisionInput): PlanDecisionOutco
     if (input.job.baseSha !== null && input.latestBaseSha !== null && input.job.baseSha !== input.latestBaseSha) return refuse('PLAN_BASE_MOVED')
     const allow = input.allowPaths?.trim().slice(0, 2000) ?? null
     const deny = input.denyPaths?.trim().slice(0, 2000) ?? null
+    // #1601: a rule that can never match is refused at this door too, before the
+    // record is built — the plan must not be approved under a list that silently
+    // does nothing. An empty value is "no narrowing" and stays valid.
+    for (const value of [allow, deny]) {
+      if (value === null) continue
+      const verdict = validatePathPatterns(value)
+      if (!verdict.ok) return refuse('PLAN_PATH_PATTERN_INVALID')
+    }
     return {
       ok: true,
       record: {

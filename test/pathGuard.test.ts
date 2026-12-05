@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Store } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner } from '../src/jobs/runner.js'
-import { checkPathGuard, matchesPath, splitPathPatterns } from '../src/lib/pathGuard.js'
+import { checkPathGuard, matchesPath, splitPathPatterns, validatePathPatterns } from '../src/lib/pathGuard.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import { GithubClient } from '../src/repos/github.js'
 import { jobPage } from '../src/views/pages.js'
@@ -195,5 +195,66 @@ test('a capped list with no reported count is refused, not cleared', async () =>
   } finally {
     store.close()
     await github.close()
+  }
+})
+
+// #1601: `normalize()` stripped `./` but not `/`, so a saved deny of `/secrets`
+// was compared with the slash still on it while every file name was normalised
+// without one. The rule showed on the page and the guard reported the change
+// clear. These cases fail on the unbroken tip and pass when both comparisons are
+// normalised.
+test('#1601 a leading slash is normalised, so /secrets denies what secrets denies', () => {
+  for (const deny of ['/secrets', '//secrets', './secrets', 'secrets']) {
+    const result = checkPathGuard(['secrets/prod.key'], null, deny)
+    assert.equal(result.ok, false, `${deny} must deny the file`)
+    assert.deepEqual(result.violations, [{ file: 'secrets/prod.key', reason: 'denied' }], `${deny} denies with one violation`)
+    assert.equal(matchesPath('secrets/prod.key', deny), true, `${deny} matches the file on its own`)
+  }
+  assert.deepEqual(splitPathPatterns('/secrets/**, /env'), ['secrets/**', 'env'], 'a stored list is normalised entry by entry')
+})
+
+test('#1601 a glob is normalised too, and each list is judged on the same fixture', () => {
+  const denied = checkPathGuard(['secrets/a/b.key'], null, '/secrets/**')
+  assert.equal(denied.ok, false)
+  assert.deepEqual(denied.violations, [{ file: 'secrets/a/b.key', reason: 'denied' }])
+
+  const allowed = checkPathGuard(['docs/a.md'], '/docs', null)
+  assert.equal(allowed.ok, true, 'the allow case names one file that is inside')
+
+  const refused = checkPathGuard(['src/a.ts'], '/docs', null)
+  assert.deepEqual(refused.violations, [{ file: 'src/a.ts', reason: 'not_allowed' }], 'the same allow list refuses one outside')
+})
+
+test('#1601 the validator refuses only a pattern that can never match', () => {
+  assert.deepEqual(validatePathPatterns(''), { ok: true }, 'an empty value means no patterns')
+  assert.deepEqual(validatePathPatterns('   \n '), { ok: true }, 'whitespace-only means no patterns')
+  for (const value of [',', '/', './']) {
+    const verdict = validatePathPatterns(value)
+    assert.equal(verdict.ok, false, `${value} names no pattern and is refused`)
+    assert.equal(verdict.ok ? '' : verdict.reason, 'empty', `${value} is refused as empty`)
+  }
+  for (const value of ['a/../b', '.', '..']) {
+    const verdict = validatePathPatterns(value)
+    assert.equal(verdict.ok, false, `${value} carries a segment that can never match`)
+    assert.equal(verdict.ok ? '' : verdict.reason, 'dot-segment', `${value} is refused as a dot segment`)
+  }
+  for (const value of ['secrets', '/secrets', 'docs/**', 'a,,b']) {
+    assert.deepEqual(validatePathPatterns(value), { ok: true }, `${value} is a real pattern`)
+  }
+})
+
+test('#1601 a stored value with empty entries still parses and is never rewritten', () => {
+  assert.deepEqual(splitPathPatterns('a,,b'), ['a', 'b'], 'the parser keeps dropping empty entries')
+  const config = testConfig()
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'path-guard-legacy', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_path_guard_legacy', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, denyPaths: '/secrets' })
+    const guard = checkPathGuard(['secrets/prod.key'], repo.allow_paths, repo.deny_paths)
+    assert.equal(guard.ok, false, 'the row written before the fix starts matching without a migration')
+    assert.deepEqual(guard.violations, [{ file: 'secrets/prod.key', reason: 'denied' }])
+    assert.equal(store.getRepo(repo.id)?.deny_paths, '/secrets', 'the column is byte-identical: the fix is in the comparison')
+  } finally {
+    store.close()
   }
 })

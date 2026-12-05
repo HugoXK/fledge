@@ -93,7 +93,12 @@ columns and into the card must carry it over before switching on, and the page
 prints the merged pair beside the card for exactly that check. With the switch
 off the resolver returns the *repository argument it is handed* unchanged — the
 columns — so the off path is the same values, not a lookalike; the columns are
-also what the guard reads when the switch is off, byte for byte. The rollout
+also what the guard reads when the switch is off, byte for byte. A pattern is
+written by a person, so `normalize()` in `src/lib/pathGuard.ts` strips a leading
+`./` or `/` on both sides of the comparison: `/secrets`, `//secrets`,
+`./secrets` and `secrets` are one rule, and a row stored before that change
+starts matching without a migration because only the comparison moved, never the
+column. The rollout
 hazard is stated rather than inferred: with the switch off a repository whose
 `allow_paths` is an empty string yields an empty allow list, and the guard reads
 that as *no restriction*; the same empty value with the switch on counts as
@@ -3473,7 +3478,13 @@ only the fields the caller sent, refuses a value outside the closed set
 (`invalid_arguments`) instead of clamping it and re-checks the chosen role against
 the connection's permission when it runs (`repo_role_not_allowed`). Its capability
 is `repo.policy`, which both roles hold, because the console let both save this
-block before the move; `config.write` would have narrowed it to maintainers. A
+block before the move; `config.write` would have narrowed it to maintainers. The
+two path lists go through `validatePathPatterns()` (`src/lib/pathGuard.ts`) and a
+value that can never match a file — an empty entry, or one carrying a `.`/`..`
+segment — is refused as `invalid_path_pattern` before the receipt commits; the
+plan approval form applies the same validator and refuses with
+`PLAN_PATH_PATTERN_INVALID`. Only a value that differs from the stored one is
+checked, so an untouched form that still carries an older row keeps saving. A
 replay is answered from the stored receipt, so a refreshed or retried submit
 writes nothing the second time and does not move the fence twice.
 

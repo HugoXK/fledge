@@ -17,8 +17,34 @@ export interface PathGuardResult {
   truncated: boolean
 }
 
+// #1601: a saved rule is written by a person, so `/secrets`, `./secrets`,
+// `//secrets` and `secrets` have to be one pattern. The leading-slash strip is
+// the fix: without it a stored `/secrets` never matched, and the guard reported
+// the change clear while the page showed the rule. The comparison is what
+// changes — stored rows are not rewritten.
 function normalize(value: string): string {
-  return value.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  return value.trim().replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '')
+}
+
+// #1601: the one validator both doors call on new input. A rule that normalises
+// to nothing, or carries a `.`/`..` segment, can never match a file, so saving it
+// would show a rule that never runs. An empty or whitespace-only value is
+// accepted: it means "no patterns", which is what the settings form posts on
+// every save.
+export type PathPatternVerdict =
+  | { ok: true }
+  | { ok: false; pattern: string; reason: 'empty' | 'dot-segment' }
+
+export function validatePathPatterns(value: string): PathPatternVerdict {
+  if (value.trim() === '') return { ok: true }
+  const patterns = value.split(/[\n,]+/).map(normalize).filter((pattern) => pattern !== '')
+  if (patterns.length === 0) return { ok: false, pattern: value.trim().slice(0, 200), reason: 'empty' }
+  for (const pattern of patterns) {
+    if (pattern.split('/').some((segment) => segment === '.' || segment === '..')) {
+      return { ok: false, pattern, reason: 'dot-segment' }
+    }
+  }
+  return { ok: true }
 }
 
 export function splitPathPatterns(value: string | null | undefined): string[] {

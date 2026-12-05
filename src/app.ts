@@ -415,6 +415,8 @@ function managementRefusal(t: Translate, code: string, fallback: string): string
       return t('这个任务现在不能重试。', 'This job cannot be retried right now.')
     case 'invalid_arguments':
       return t('请求的内容不完整，无法执行。', 'The request is missing something this action needs.')
+    case 'invalid_path_pattern':
+      return t('路径规则写错了：一条规则不能为空，也不能带有 . 或 .. 这样的路径段，否则它永远不会匹配任何文件。', 'That path rule can never match a file: it is empty, or it carries a . or .. segment.')
     case 'work_item_not_found':
       return t('工作项不存在。', 'The work item does not exist.')
     case 'job_not_found':
