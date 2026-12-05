@@ -95,11 +95,16 @@ jobs:
     # still running, so the job keeps room for the waits plus the push, the
     # opener and the comment that follow.
     timeout-minutes: 30
+    # #1557: `actions: read` lets the plan step decide whether the newest tag's
+    # absent Release is a broken chain or a publish this same run dispatched. The
+    # evidence is the `release.yml` run list, which this explicit block denies
+    # unless it is named. Read only; the tag job owns the writes.
     permissions:
       contents: write
       pull-requests: read
       checks: read
       issues: write
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -176,6 +181,19 @@ jobs:
           # unless `docs/releases/abandoned.json` records the decision.
           gh api --paginate "repos/${REPO}/releases?per_page=100" \
             | jq -s 'flatten | map(select(.draft == false) | .tag_name)' > "$RUNNER_TEMP/published-tags.json"
+          # #1557: the `tag` job of this same run writes the newest tag and
+          # dispatches `release.yml` at it, so this step can read that tag before
+          # its Release exists. The dispatch ref is the tag, so the run's head
+          # branch names the tag it publishes. The planner uses the list to tell
+          # "publishing" from the broken chain its refusal exists for. Advisory by
+          # direction: an unreadable list can only keep that refusal, never turn
+          # it off, so a read failure is recorded (the plan summary names it) and
+          # the night still plans.
+          if ! gh api "repos/${REPO}/actions/workflows/release.yml/runs?per_page=30" \
+            | jq '[.workflow_runs[] | {tag: (.head_branch // ""), status: (.status // ""), createdAt: (.created_at // "")}]' > "$RUNNER_TEMP/publish-runs.json"; then
+            printf '[]\n' > "$RUNNER_TEMP/publish-runs.json"
+            : > "$RUNNER_TEMP/publish-runs-unreadable"
+          fi
           jq -r '.abandoned[]?.tag' docs/releases/abandoned.json > "$RUNNER_TEMP/abandoned-tags.txt" 2>/dev/null || : > "$RUNNER_TEMP/abandoned-tags.txt"
           # Tags whose changes already shipped in a published release stay in the
           # ledger as evidence, but the next release must not claim to carry them
@@ -202,7 +220,7 @@ jobs:
           # silenced every night. `plannerInput` reads only the accepted candidate;
           # a rejected one becomes a notice below.
           node --input-type=module -e '
-            import { readFileSync, writeFileSync, appendFileSync } from "node:fs"
+            import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
             import { planRelease } from "./scripts/release-plan.mjs"
             import { plannerInput } from "./scripts/lib/release-state.mjs"
             import { latestBoundary } from "./scripts/lib/release-trigger.mjs"
@@ -213,9 +231,18 @@ jobs:
             // runner instant, which a host 28 minutes ahead (#758) can read as
             // the slot for the previous week and release it twice.
             const publishedTags = JSON.parse(readFileSync(TMP + "/published-tags.json", "utf8"))
+            // #1557: the tag job in this same run may have just dispatched the
+            // publish for the newest tag. The list is admitted only as an
+            // in-flight run inside the planner's window; a finished run that
+            // left no Release keeps the refusal.
+            const publishRuns = JSON.parse(readFileSync(TMP + "/publish-runs.json", "utf8"))
+            if (existsSync(TMP + "/publish-runs-unreadable")) {
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, "> Notice: the publish-run list could not be read, so an absent Release was judged as before (`unreleased-tag`), not as a publish in flight (#1557).\n\n")
+            }
             const abandonedTags = readFileSync(TMP + "/abandoned-tags.txt", "utf8").split("\n").map((tag) => tag.trim()).filter((tag) => tag !== "")
             const supersededTags = readFileSync(TMP + "/superseded-tags.txt", "utf8").split("\n").map((tag) => tag.trim()).filter((tag) => tag !== "")
-            const input = { ...plannerInput(state), publishedTags, abandonedTags, supersededTags, releaseAt: latestBoundary(new Date().toISOString()) ?? "" }
+            const now = new Date().toISOString()
+            const input = { ...plannerInput(state), publishedTags, abandonedTags, supersededTags, publishRuns, now, releaseAt: latestBoundary(now) ?? "" }
             const result = planRelease(input)
             const plan = {
               shouldRelease: result.shouldRelease,

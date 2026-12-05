@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MIN_FEATURES, MIN_PRS, planRelease } from '../scripts/release-plan.mjs'
+import { MIN_FEATURES, MIN_PRS, PUBLISH_IN_FLIGHT_MS, planRelease } from '../scripts/release-plan.mjs'
 import type { ReleasePlanInput, ReleasePlanPr } from '../scripts/release-plan.mjs'
 
 function merged(number: number, title: string, labels: string[] = [], mergedAt = '2026-11-07T00:00:00Z'): ReleasePlanPr {
@@ -309,4 +309,91 @@ test('the plan is pure: the same input twice gives the same output and the input
   const second = planRelease(source)
   assert.deepEqual(first, second)
   assert.equal(JSON.stringify(source), snapshot)
+})
+
+// #1557: on a release merge the same workflow run writes the tag in the `tag`
+// job and dispatches `release.yml` at it. The plan job then reads the tag list
+// seconds later, before the GitHub Release exists, and reported `unreleased-tag`
+// for the publish its own run had just started. Measured on v0.6.2 (run
+// 47415400357): tag written 20:07:54Z, plan red 20:08:07Z, Release published
+// 20:12:39Z — 76 minutes of false red until a scheduled run re-evaluated the
+// same head. A publish run that is still in flight is the evidence the chain is
+// not broken; the tag's own age is not, because a tag pushed and never
+// published looks exactly the same.
+const V062_SHAPE: Partial<ReleasePlanInput> = {
+  lastTag: 'v0.6.2',
+  packageVersion: '0.6.2',
+  existingTags: ['v0.6.1', 'v0.6.2'],
+  publishedTags: ['v0.6.1'],
+  abandonedTags: [],
+  prs: [],
+}
+
+test('a tag whose publish run is in flight reads as publishing, not as a broken chain', () => {
+  const plan = planRelease(input({
+    ...V062_SHAPE,
+    now: '2026-12-04T20:08:07Z',
+    publishRuns: [{ tag: 'v0.6.2', status: 'in_progress', createdAt: '2026-12-04T20:07:54Z' }],
+  }))
+  assert.equal(plan.shouldRelease, false, 'the slot is publishing, so it must not plan a second release')
+  assert.match(
+    plan.reason,
+    /^publishing-tag: v0\.6\.2 has no GitHub Release yet; its publish run is in_progress \(created 2026-12-04T20:07:54Z\)/,
+    'the plan is green and names the publish it is waiting on',
+  )
+  assert.doesNotMatch(plan.reason, /^unreleased-tag/, 'the false refusal is gone from the plan job it went red in')
+})
+
+test('a queued publish run is in flight too', () => {
+  const plan = planRelease(input({
+    ...V062_SHAPE,
+    now: '2026-12-04T20:08:07Z',
+    publishRuns: [{ tag: 'v0.6.2', status: 'queued', createdAt: '2026-12-04T20:07:56Z' }],
+  }))
+  assert.match(plan.reason, /^publishing-tag: v0\.6\.2 /)
+})
+
+test('a genuinely broken chain keeps the red: no run, an old one, a finished one, or another tag', () => {
+  const now = '2026-12-04T20:08:07Z'
+  const cases: Array<{ why: string; publishRuns?: Array<{ tag: string; status: string; createdAt: string }> }> = [
+    { why: 'no publish run was ever dispatched' },
+    { why: 'empty run list', publishRuns: [] },
+    {
+      why: 'the only run is older than the in-flight window',
+      publishRuns: [{ tag: 'v0.6.2', status: 'in_progress', createdAt: '2026-12-04T19:40:00Z' }],
+    },
+    {
+      why: 'the run already finished without a Release, which is the failed publish the guard exists for',
+      publishRuns: [{ tag: 'v0.6.2', status: 'completed', createdAt: '2026-12-04T20:07:54Z' }],
+    },
+    {
+      why: 'the run publishes another tag',
+      publishRuns: [{ tag: 'v0.6.1', status: 'in_progress', createdAt: '2026-12-04T20:07:54Z' }],
+    },
+  ]
+  for (const row of cases) {
+    const plan = planRelease(input({ ...V062_SHAPE, now, ...(row.publishRuns === undefined ? {} : { publishRuns: row.publishRuns }) }))
+    assert.equal(plan.shouldRelease, false, row.why)
+    assert.match(plan.reason, /^unreleased-tag: v0\.6\.2 has no GitHub Release/, `${row.why}: the guard still fires`)
+  }
+})
+
+test('without a clock the in-flight window cannot be judged, so the red stays', () => {
+  const plan = planRelease(input({
+    ...V062_SHAPE,
+    publishRuns: [{ tag: 'v0.6.2', status: 'in_progress', createdAt: '2026-12-04T20:07:54Z' }],
+  }))
+  assert.match(plan.reason, /^unreleased-tag: v0\.6\.2 /, 'a caller that omits now gets the old, conservative answer')
+})
+
+test('the in-flight window is fifteen minutes and both edges are exact', () => {
+  const createdAt = '2026-12-04T20:07:54Z'
+  const inside = new Date(Date.parse(createdAt) + PUBLISH_IN_FLIGHT_MS).toISOString()
+  const outside = new Date(Date.parse(createdAt) + PUBLISH_IN_FLIGHT_MS + 1).toISOString()
+  const at = (now: string): string => planRelease(input({
+    ...V062_SHAPE, now,
+    publishRuns: [{ tag: 'v0.6.2', status: 'in_progress', createdAt }],
+  })).reason
+  assert.match(at(inside), /^publishing-tag: /, 'the last millisecond of the window still counts')
+  assert.match(at(outside), /^unreleased-tag: /, 'one millisecond past it is a stuck run, not a healthy publish')
 })

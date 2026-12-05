@@ -161,12 +161,30 @@ test('permissions are declared per job, and there is no file-level block to wide
     'pull-requests': 'read',
     checks: 'read',
     issues: 'write',
+    // #1557: the plan step reads the `release.yml` run list to tell a publish in
+    // flight from a broken chain. Read only; the tag job still owns the write.
+    actions: 'read',
   })
   assert.deepEqual(permissionBlock(job('tag')), {
     contents: 'write',
     'pull-requests': 'read',
     actions: 'write',
   })
+})
+
+test('#1557: the plan job is given the publish runs of its own workflow run', () => {
+  // The defect: the tag job writes the tag and dispatches `release.yml` in the
+  // same run, so the plan job read an absent Release for the newest tag and went
+  // red with `unreleased-tag` for its own publish (v0.6.2, 76 minutes of red).
+  // The evidence lives in the run list, so the collect step must fetch it, the
+  // plan step must read it, and the planner must receive it with a clock.
+  const collect = between('      - name: Collect the state', '      - name: Plan')
+  assert.match(collect, /actions\/workflows\/release\.yml\/runs/, 'the collect step asks for the release runs')
+  assert.match(collect, /publish-runs\.json/, 'the answer is recorded where the plan step can read it')
+  assert.match(collect, /publish-runs-unreadable/, 'an unreadable list is recorded, not silently treated as "no publish"')
+  const plan = between('      - name: Plan', '      - name: Decide')
+  assert.match(plan, /publish-runs\.json/, 'the plan step reads the list')
+  assert.match(plan, /publishRuns, now,/, 'and hands the planner the runs plus the instant that gives them an age')
 })
 
 test('the team token is the only stored secret, and it is not the reviewer token', () => {

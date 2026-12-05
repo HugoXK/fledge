@@ -35,6 +35,23 @@ export interface ReleasePlanInput {
   /** The nightly run time (ISO). With the last tag's commit time it decides
    * whether this is a patch release in the same ISO week or a new minor. */
   releaseAt?: string
+  /** The `release.yml` runs the tag job dispatches, newest first. A run carries
+   * the tag in `tag` (the dispatch ref, so the run's head branch). Only an
+   * in-flight run created inside `PUBLISH_IN_FLIGHT_MS` of `now` explains an
+   * absent Release; see #1557. */
+  publishRuns?: ReleasePlanPublishRun[]
+  /** The instant the plan is computed, for the in-flight window. Without it the
+   * planner cannot judge a run's age and keeps the `unreleased-tag` refusal. */
+  now?: string
+}
+
+export interface ReleasePlanPublishRun {
+  /** Tag the run publishes: the ref `release.yml` was dispatched at. */
+  tag: string
+  /** A workflow run status: `queued`, `in_progress`, `completed`, …. */
+  status: string
+  /** ISO creation time of the run. */
+  createdAt: string
 }
 
 export interface ReleasePlanResult {
@@ -51,5 +68,7 @@ export interface ReleasePlanResult {
 
 export declare const MIN_PRS = 10
 export declare const MIN_FEATURES = 5
+/** How old a still-running publish may be and still count as in flight. */
+export declare const PUBLISH_IN_FLIGHT_MS: number
 
 export declare function planRelease(input: ReleasePlanInput): ReleasePlanResult
