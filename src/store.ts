@@ -103,7 +103,7 @@ export interface WorkerStore extends LeaseHeartbeatStore {
 /** The job lifecycle a route reads: rows, pages, decisions, and the dispatch facts the dashboard renders. */
 export interface JobsStore {
   activeJobForRepo(repoId: string): JobRow | undefined
-  cleanupOrphans(): { retries: number; followups: number; jobEvents: number; instances: number; }
+  cleanupOrphans(): { retries: number; followups: number; refusals: number; jobEvents: number; instances: number; }
   countAgentNotesForJob(jobId: string): number
   countJobsForRepo(repoId: string): number
   countJobsForUser(userId: string, filter?: { repo?: string; status?: string; kind?: string; priority?: string; }): number
