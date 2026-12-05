@@ -596,6 +596,11 @@ detail differs from what the previous pass recorded, kept in the
 `ownership_refusal:<job id>:<pull request url>` setting. The pass still returns the
 refusal every time, and `manualMerge` answers with the `code`, `detail` and
 `fallback` the gate decided, so a deduplicated record never turns a red gate green.
+The record is reclaimed, not kept by age (#1568): `cleanupOrphans()` deletes every
+`ownership_refusal:` row whose job id — the first segment after the prefix, since
+the url brings colons of its own — no longer exists in `jobs`, and reports the
+count as `refusals` in its answer. A live job's record stays, because it is the
+same-tip deduplication for the next pass.
 `job.merge_skipped` and `merge.reconciled` keep their per-pass cadence: they are
 the evidence the reconciler is still running.
 
