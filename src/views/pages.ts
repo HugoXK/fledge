@@ -18,6 +18,7 @@ import { RELATION_KINDS, relationKindLabel, type RelationKind } from '../lib/rel
 import { DECISION_KINDS, DEFAULT_DECISION, decisionKindLabel } from '../lib/taskDecision.js'
 import { DISCOVERY_INTERVALS, intervalLabel } from '../lib/intervals.js'
 import { escapeHtml, layout, money, quotaMoney, type PageNotification, type Viewer } from './layout.js'
+import { purgeRowsHtml } from './purgeRows.js'
 import { appearanceCard } from './appearanceCard.js'
 import { badge, deliveryStatusLabel, failureActionLabel, instanceReason, permissionLabel, readinessBadge, repoRoleLabel, roleLabel, statusLabel, triggerLabel } from './statusText.js'
 import { jobStrategyBlock, type JobStrategyView } from './strategy.js'
@@ -5506,35 +5507,23 @@ export function adminDeleteUserPage(input: {
   locale: Locale
   viewer: Viewer
   user: UserRow
-  counts: { repos: number; jobs: number; running: number; queued: number; instances: number; tokens: number; installations: number; errorReports: number; feedbackTriage: number }
+  counts: Record<string, number>
+  jobBreakdown: { running: number; queued: number }
   blocked: 'self' | 'last_superadmin' | null
   notice?: string
   error?: string
 }): string {
-  const { config, locale, viewer, user, counts, blocked, notice, error } = input
+  const { config, locale, viewer, user, counts, jobBreakdown, blocked, notice, error } = input
   const t = translator(locale)
   const blockedText = blocked === 'self'
     ? t('不能删除自己的账号。请让另一个超级管理员操作。', 'You cannot delete your own account. Ask another superadmin to do it.')
     : blocked === 'last_superadmin'
       ? t('这是最后一个超级管理员账号；删除后平台将无人可以管理。', 'This is the last superadmin account; deleting it would leave the platform unmanaged.')
       : ''
-  const countRow = (label: string, value: number): string => `<tr><td data-label="${escapeHtml(t('项目', 'Item'))}">${escapeHtml(label)}</td><td data-label="${escapeHtml(t('数量', 'Count'))}"><strong>${value}</strong></td></tr>`
-  const rows = [
-    countRow(t('仓库', 'Repositories'), counts.repos),
-    countRow(t('任务（全部）', 'Jobs (all)'), counts.jobs),
-    countRow(t('运行中的任务', 'Running jobs'), counts.running),
-    countRow(t('排队中的任务', 'Queued jobs'), counts.queued),
-    countRow(t('FlyBot 实例', 'FlyBot instances'), counts.instances),
-    countRow(t('API token', 'API tokens'), counts.tokens),
-    // #841: the row is Fledge's own record; the confirm makes no GitHub call.
-    countRow(t('GitHub 安装记录', 'GitHub installation records'), counts.installations),
-    // #846: these two rows outlive the account on their own — the foreign key
-    // clears their `user_id` instead of deleting them — so the preview names them
-    // rather than promising a teardown it does not perform.
-    countRow(t('错误报告', 'Error reports'), counts.errorReports),
-    countRow(t('反馈分诊记录', 'Feedback triage records'), counts.feedbackTriage),
-  ].join('')
-  const empty = counts.repos + counts.jobs + counts.instances + counts.tokens + counts.installations + counts.errorReports + counts.feedbackTriage === 0
+  // #1287: one row per key of the purge's map, in the label map's order; the
+  // row set cannot shrink without the purge's map changing with it.
+  const rows = purgeRowsHtml(counts, jobBreakdown, t)
+  const empty = Object.values(counts).every((value) => value === 0)
   const form = blocked === null
     ? `<form method="post" action="/admin/users/${escapeHtml(user.id)}/delete" class="form">
         ${csrf(viewer)}
@@ -5551,8 +5540,8 @@ export function adminDeleteUserPage(input: {
       <div class="banner warn" id="backup-window">${escapeHtml(t(`备份会保留这个账号最近的 ${config.backup.keepEncrypted} 份本地加密副本（份数由 BACKUP_KEEP_ENCRYPTED 决定）；本次删除不会擦除备份。`, `Backups keep the most recent ${config.backup.keepEncrypted} local encrypted copies of this account (the count is set by BACKUP_KEEP_ENCRYPTED); this deletion does not erase backups.`))}</div>
       <h2>${escapeHtml(t('将要移除的内容', 'What will be removed'))}</h2>
       <div class="table-scroll"><table class="table-cards"><thead><tr><th>${escapeHtml(t('项目', 'Item'))}</th><th>${escapeHtml(t('数量', 'Count'))}</th></tr></thead><tbody>${rows}</tbody></table></div>
-      ${counts.installations === 0 ? '' : `<p class="muted">${escapeHtml(t('上表中的 GitHub 安装记录只是 Fledge 自己的行。这里不会卸载 GitHub App：安装在账号或组织上仍然保持，保留仓库访问权限，并继续向本部署发送 webhook。如需移除，请在 GitHub 的 Settings → Applications → Installed GitHub Apps 中操作。', 'The GitHub installation records above are Fledge\'s own rows. This does not uninstall the GitHub App: the installation stays installed on the account or organization, keeps its repository access and keeps sending its webhooks to this deployment. Remove it on GitHub under Settings → Applications → Installed GitHub Apps.'))}</p>`}
-      ${empty ? `<p class="fine">${escapeHtml(t('这个账号没有仓库、任务、实例、token、安装记录、错误报告或反馈分诊记录；确认只会删除账号行和凭据。', 'This account has no repositories, jobs, instances, tokens, installation records, error reports or feedback triage records; confirming removes only the account row and its credentials.'))}</p>` : ''}
+      ${(counts.github_installations ?? 0) === 0 ? '' : `<p class="muted">${escapeHtml(t('上表中的 GitHub 安装记录只是 Fledge 自己的行。这里不会卸载 GitHub App：安装在账号或组织上仍然保持，保留仓库访问权限，并继续向本部署发送 webhook。如需移除，请在 GitHub 的 Settings → Applications → Installed GitHub Apps 中操作。', 'The GitHub installation records above are Fledge\'s own rows. This does not uninstall the GitHub App: the installation stays installed on the account or organization, keeps its repository access and keeps sending its webhooks to this deployment. Remove it on GitHub under Settings → Applications → Installed GitHub Apps.'))}</p>`}
+      ${empty ? `<p class="fine">${escapeHtml(t('这个账号没有可删除的关联数据；确认只会删除账号行和凭据。', 'This account has no related rows to remove; confirming removes only the account row and its credentials.'))}</p>` : ''}
       <p class="muted">${escapeHtml(t('确认会先取消任务、停止并移除实例、撤销 token，然后用与试用清理相同的事务删除账号行和关联数据，最后写入一条不含登录名、邮箱、token 或用户 ID 的记录，其中包含花费汇总。任何步骤失败都会记录失败的步骤名，账号保持可见，再次提交同一确认即可重试。', 'Confirm first cancels jobs, stops and removes instances and revokes tokens, then erases the account row and its related data with the same transaction the trial purge uses, and finally writes one record with no login, email, token or user id that carries the spend aggregate. A failed step is recorded by name, the account stays visible, and submitting the same confirmation again retries it.'))}</p>
       ${form}
     </section>`
