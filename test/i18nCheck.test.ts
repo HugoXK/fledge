@@ -227,6 +227,24 @@ test('a dot inside a regex is not the property dot', async () => {
   assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
 })
 
+test('a private member name is a property read, not a keyword', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { class C { #delete = 4; value() { return this.#delete / 2 } } return new C().value() })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('code between the dot and a keyword still opens a regex', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { const a = { b: 1 }; a.b; return /}/.test("}") })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
 test('a string containing a comment marker does not hide a real regex', async () => {
   const body = 'export const card = (): string => `<p>Hello ${(() => { const s = "x.//y"; return /}/.test(s) })()} Welcome</p>`\n'
   const root = fixture(view(body))

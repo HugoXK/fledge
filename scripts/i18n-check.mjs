@@ -190,12 +190,15 @@ export function templateChunks(text) {
       // and comments may sit between the dot and the name (`obj. delete`,
       // `obj./* c */delete`, `obj.// note\ndelete`).
       const exprFrame = stack[stack.length - 1]
+      // A private member name is written `this.#delete`: the `#` is part of the
+      // name, not code between the dot and it (review 6204083351 B1).
+      const nameStart = text[start - 1] === '#' ? start - 1 : start
       if (
         exprFrame &&
         exprFrame.kind === 'expr' &&
         exprFrame.lastDot >= 0 &&
-        exprFrame.lastDot < start &&
-        isCommentGap(text.slice(exprFrame.lastDot + 1, start))
+        exprFrame.lastDot < nameStart &&
+        isCommentGap(text.slice(exprFrame.lastDot + 1, nameStart))
       ) {
         return false
       }
