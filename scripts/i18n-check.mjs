@@ -185,44 +185,77 @@ export function templateChunks(text) {
     }
     return -1
   }
-  const regexAllowed = () => {
-    let cursor = index - 1
+  // The last significant character before `from`, stepping over whitespace and
+  // the comments recorded above. -1 when nothing precedes it.
+  const previousIndex = (from) => {
+    let cursor = from - 1
     while (cursor >= 0) {
       const commentStart = commentStartingAt(cursor)
       if (commentStart >= 0) {
         cursor = commentStart - 1
         continue
       }
-      if (!/\s/.test(text[cursor])) break
+      if (!/\s/.test(text[cursor])) return cursor
       cursor--
     }
+    return -1
+  }
+  // `obj.delete / 2` reads a property; the word is a member name, never a
+  // keyword, and the slash is division (review 6203449770 B3). Whitespace and
+  // comments may sit between the dot and the name (`obj. delete`,
+  // `obj./* c */delete`, `obj.// note\ndelete`). A private member name is written
+  // `this.#delete`: the `#` is part of the name, not code between the dot and it
+  // (review 6204083351 B1).
+  const isMemberName = (nameStart) => {
+    const exprFrame = stack[stack.length - 1]
+    const start = nameStart > 0 && text[nameStart - 1] === '#' ? nameStart - 1 : nameStart
+    return Boolean(
+      exprFrame &&
+      exprFrame.kind === 'expr' &&
+      exprFrame.lastDot >= 0 &&
+      exprFrame.lastDot < start &&
+      isCommentGap(text.slice(exprFrame.lastDot + 1, start)),
+    )
+  }
+  // True when the token ending at `cursor` can end an expression, so a `/` after
+  // it divides instead of opening a regex. A keyword (`return`, `delete`,
+  // `typeof`) cannot, unless it names a property.
+  const endsExpression = (cursor) => {
+    if (cursor < 0) return false
+    const char = text[cursor]
+    if (char === ')' || char === ']' || char === '"' || char === "'" || char === '`') return true
+    if (/[0-9]/.test(char)) return true
+    if (!/[A-Za-z_$]/.test(char)) return false
+    let start = cursor
+    while (start >= 0 && /[\w$]/.test(text[start])) start--
+    start += 1
+    if (!REGEX_KEYWORDS.has(text.slice(start, cursor + 1))) return true
+    return isMemberName(start)
+  }
+  const regexAllowed = () => {
+    const cursor = previousIndex(index)
     if (cursor < 0) return true
-    if ('(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])) return true
+    const char = text[cursor]
+    // #1605: `n!`, `i++` and `i--` end an expression, so a `/` after one divides.
+    // Looking through the comment at the token *before* the operator tells a
+    // postfix operator from the same character used as a prefix (`!/x/`,
+    // `++i / 2`). Without this, the comment jump landed on the operator, the
+    // slash read as a regex and the rest of the line — including its template
+    // literal — vanished, so an untranslated string passed.
+    if (char === '!') return !endsExpression(previousIndex(cursor))
+    if ((char === '+' || char === '-') && text[cursor - 1] === char) {
+      return !endsExpression(previousIndex(cursor - 1))
+    }
+    if ('(,=:[!&|?{};+-*%<>~^'.includes(char)) return true
     // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
     // the slash reads as division, the regex's `}` closes the hole early and the
     // rest of the literal is scanned as source (review 6203289824 B2).
-    if (/[A-Za-z_$]/.test(text[cursor])) {
-      const end = cursor + 1
-      while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
-      const start = cursor + 1
-      // `obj.delete / 2` reads a property; the word is a member name, never a
-      // keyword, and the slash is division (review 6203449770 B3). Whitespace
-      // and comments may sit between the dot and the name (`obj. delete`,
-      // `obj./* c */delete`, `obj.// note\ndelete`).
-      const exprFrame = stack[stack.length - 1]
-      // A private member name is written `this.#delete`: the `#` is part of the
-      // name, not code between the dot and it (review 6204083351 B1).
-      const nameStart = text[start - 1] === '#' ? start - 1 : start
-      if (
-        exprFrame &&
-        exprFrame.kind === 'expr' &&
-        exprFrame.lastDot >= 0 &&
-        exprFrame.lastDot < nameStart &&
-        isCommentGap(text.slice(exprFrame.lastDot + 1, nameStart))
-      ) {
-        return false
-      }
-      return REGEX_KEYWORDS.has(text.slice(start, end))
+    if (/[A-Za-z_$]/.test(char)) {
+      let start = cursor
+      while (start >= 0 && /[\w$]/.test(text[start])) start--
+      start += 1
+      if (isMemberName(start)) return false
+      return REGEX_KEYWORDS.has(text.slice(start, cursor + 1))
     }
     return false
   }

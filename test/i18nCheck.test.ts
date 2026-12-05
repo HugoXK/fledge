@@ -275,6 +275,62 @@ test('a keyword inside a block comment is not the token before the slash', async
   assert.match(details, /text node "Welcome"/)
 })
 
+test('a non-null assertion before a comment is division, not a regex', async () => {
+  // #1605: the comment jump lands on the postfix `!`, which is also a regex
+  // prefix, so the slash used to swallow the rest of the line and hide `Welcome`.
+  const body = 'export const card = (): string => `<p>Hello ${(() => { const n: number | undefined = 4; return n! /* keep */ / 2 })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(report.findings.length, 2, details.join('\n'))
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('a postfix increment before a comment is division, not a regex', async () => {
+  const body = 'export const card = (i: number): string => `<p>Hello ${() => i++ /* keep */ / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(report.findings.length, 2, details.join('\n'))
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('a postfix decrement before a comment is division, not a regex', async () => {
+  const body = 'export const card = (i: number): string => `<p>Hello ${() => i-- /* keep */ / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(report.findings.length, 2, details.join('\n'))
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('a postfix increment before a line comment is division, not a regex', async () => {
+  const body = [
+    'export const card = (i: number): string => `<p>Hello ${() => i++ // keep',
+    ' / 2} Welcome</p>`',
+    '',
+  ].join('\n')
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(report.findings.length, 2, details.join('\n'))
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('a property named delete before a comment is still division', async () => {
+  const body = 'export const card = (obj: { delete: number }): string => `<p>Hello ${obj.delete /* c */ / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(report.findings.length, 2, details.join('\n'))
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
 test('code between the dot and a keyword still opens a regex', async () => {
   const body = 'export const card = (): string => `<p>Hello ${(() => { const a = { b: 1 }; a.b; return /}/.test("}") })()} Welcome</p>`\n'
   const root = fixture(view(body))
