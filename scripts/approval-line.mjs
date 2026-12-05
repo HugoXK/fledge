@@ -7,7 +7,7 @@
 import { appendFileSync, readFileSync } from 'node:fs'
 
 import { apiClient, pullRequestNumber, readEvent } from './lib/gate-env.mjs'
-import { classifyChangedFiles, evaluateApprovalFromClient, relayIdentities, resolveTipAuthor } from './lib/approval-line.mjs'
+import { classifyChangedFiles, evaluateApprovalFromClient, relayIdentities, refusesUnattributedTip, resolveTipAuthor } from './lib/approval-line.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const REPO = process.env.GITHUB_REPOSITORY ?? ''
@@ -108,18 +108,21 @@ try {
   const detail = error instanceof Error ? error.message : String(error)
   fail('api-error', `could not read the tip commit ${headSha}: ${detail}`)
 }
-// Only a linked login, or the configured reviewer address, is an identity;
-// `commit.author.name` and any other email are pusher-controlled (#1555 B1).
+// Only a linked login, the configured reviewer address, or a curated author
+// seat is an identity; any other name and email are pusher-controlled
+// (#1555 B1).
 const tipAuthor = resolveTipAuthor(commit, {
   requiredPass: policyDoc?.requiredPass,
   requiredPassEmail: policyDoc?.requiredPassEmail,
+  authors: policyDoc?.authors,
+  writers: policyDoc?.writers,
 })
-// Fail closed on an unattributed tip. GitHub could not link the commit to an
-// account, so the author is exactly the field a pusher controls; accepting a
-// reviewer comment there would let a reviewer approve a commit it wrote under
-// an unlinked name (#1555 B1).
-if (tipAuthor === '') {
-  fail('api-error', `the tip commit ${headSha} has no linked author; refusing to guess who authored it`)
+// A T3 tip that matches none of those has no identity to compare against, so
+// the check refuses rather than letting a reviewer approve work it wrote under
+// a name nobody admitted (#1555 B1). Below T3 the tier requires no line at all,
+// so an unattributed tip is not a refusal there (B2).
+if (refusesUnattributedTip(tier, tipAuthor)) {
+  fail('api-error', `the tip commit ${headSha} has no admitted author; refusing to guess who authored it`)
 }
 
 const outcome = await evaluateApprovalFromClient({

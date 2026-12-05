@@ -63,8 +63,11 @@ export declare function matchApprovalLine(input: ApprovalInput): ApprovalOutcome
  */
 export declare function resolveTipAuthor(
   commit: unknown,
-  policy?: { requiredPass?: string; requiredPassEmail?: string },
+  policy?: { requiredPass?: string; requiredPassEmail?: string; authors?: unknown; writers?: unknown },
 ): string
+
+/** True when a T3 tip has no identity the policy admits. */
+export declare function refusesUnattributedTip(tier: string, tipAuthor: unknown): boolean
 
 export declare function relayIdentities(text: string | null | undefined):
   | { ok: true; relay: string[] }

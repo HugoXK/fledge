@@ -655,10 +655,14 @@ decision). A line counts only when it sits in a comment whose author is in the
 base policy's relay list (`relay`, or `writers` while no `relay` key exists) and
 is **not** the tip commit's author — the `author.login` of the commit the head
 sha names; when no account is linked, `commit.author.email` is read only if it
-equals the policy's `requiredPassEmail`, and `commit.author.name` is never read,
-because a name and any other address are pusher-controlled (`#1555` seat 2 B1).
-A comment whose `updated_at` differs from `created_at` is refused, because an
-approval is written once, not edited into place. Tiers below T3 pass without a line; the
+equals the policy's `requiredPassEmail`, or the name is one of the admitted
+`authors` from the base policy (the curated Dev seats, whose `.invalid` addresses
+GitHub cannot link). At T3 a tip that matches none of those has no identity to
+compare, so the check refuses with `api-error` rather than letting a reviewer
+approve work it wrote under an unadmitted name; below T3 the tier requires no
+line and an unattributed tip still passes. A comment whose `updated_at` differs
+from `created_at` is refused, because an approval is written once, not edited
+into place. Tiers below T3 pass without a line; the
 tier is computed from the diff by the base copy of `scripts/lib/risk.mjs`, never
 read from a label. It is `classify()`, the same call the CI gate makes, over the
 `+`/`-` lines alone: the escalations-only half never applies the T3

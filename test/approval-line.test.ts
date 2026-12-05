@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { matchApprovalLine, evaluateApprovalFromClient, resolveTipAuthor, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
+import { matchApprovalLine, evaluateApprovalFromClient, resolveTipAuthor, refusesUnattributedTip, APPROVAL_REFUSALS } from '../scripts/lib/approval-line.mjs'
 
 // #1503: the shared guard greps the PR body and every comment concatenated, so a
 // comment that merely mentions the phrase and a different comment that carries
@@ -519,19 +519,68 @@ test('AC10: tip attribution trusts a linked login or the configured reviewer ema
   assert.equal(resolveTipAuthor({ author: null, commit: { author: { name: 'HugoXK-bot' } } }, policy), '')
 })
 
-test('AC10: an unattributed tip fails closed instead of disabling self-approval', () => {
-  const policy = { requiredPass: 'HugoXK-bot', requiredPassEmail: 'hugo2001xk@gmail.com' }
+test('AC10: an admitted author seat is an identity, an unadmitted name is not', () => {
+  const policy = {
+    requiredPass: 'HugoXK-bot',
+    requiredPassEmail: 'hugo2001xk@gmail.com',
+    authors: ['HugoXK', 'HugoXK-bot', 'Fledge Platform Dev-1'],
+  }
+  assert.equal(
+    resolveTipAuthor(
+      { author: null, commit: { author: { email: 'dev-1@fledge.invalid', name: 'Fledge Platform Dev-1' } } },
+      policy,
+    ),
+    'Fledge Platform Dev-1',
+  )
+  assert.equal(
+    resolveTipAuthor({ author: null, commit: { author: { email: 'x@y', name: 'Someone Else' } } }, policy),
+    '',
+  )
+  // A base branch that predates the split admits the same names through
+  // `writers`.
+  assert.equal(
+    resolveTipAuthor(
+      { author: null, commit: { author: { email: 'dev-1@fledge.invalid', name: 'HugoXK' } } },
+      { writers: ['HugoXK'] },
+    ),
+    'HugoXK',
+  )
+})
+
+test('AC10: a T3 tip with no admitted identity fails closed before the matcher', () => {
+  const policy = {
+    requiredPass: 'HugoXK-bot',
+    requiredPassEmail: 'hugo2001xk@gmail.com',
+    authors: ['HugoXK', 'HugoXK-bot', 'Fledge Platform Dev-1'],
+  }
   const forged = resolveTipAuthor(
-    { author: null, commit: { author: { email: 'nobody@example.invalid', name: 'HugoXK-bot' } } },
+    { author: null, commit: { author: { email: 'nobody@example.invalid', name: 'An Unadmitted Name' } } },
     policy,
   )
   assert.equal(forged, '')
+  // A forged relay name resolves to the relay, and the matcher then refuses it
+  // as its own author, so the review cannot bless the tip either way.
+  const forgedRelay = resolveTipAuthor(
+    { author: null, commit: { author: { email: 'nobody@example.invalid', name: 'HugoXK-bot' } } },
+    policy,
+  )
+  assert.equal(forgedRelay, 'HugoXK-bot')
+  const relaySelf = judge({ tipAuthor: forgedRelay, comments: [comment('HugoXK-bot', approval(HEAD))] })
+  assert.equal(relaySelf.ok, false)
+  assert.equal(relaySelf.code, APPROVAL_REFUSALS.PR_AUTHOR)
   // The matcher alone cannot tell who wrote an unlinked commit, so the CLI must
   // refuse before it judges the comments; a reviewer could otherwise author the
   // tip under a name GitHub did not link and approve it.
+  assert.equal(refusesUnattributedTip('T3', forged), true)
+  assert.equal(refusesUnattributedTip('T3', 'Fledge Platform Dev-1'), false)
+  assert.equal(refusesUnattributedTip('T2', forged), false)
+  assert.equal(refusesUnattributedTip('T3', undefined), true)
   const cli = readFileSync(join(import.meta.dirname, '..', 'scripts', 'approval-line.mjs'), 'utf8')
-  assert.ok(cli.includes("if (tipAuthor === '')"), 'an unattributed tip must refuse, not reach the matcher')
-  assert.ok(cli.includes('has no linked author'), 'the refusal must name the missing attribution')
+  assert.ok(
+    cli.includes('refusesUnattributedTip(tier, tipAuthor)'),
+    'an unattributed T3 tip must refuse, not reach the matcher',
+  )
+  assert.ok(cli.includes('has no admitted author'), 'the refusal must name the missing attribution')
 
   const linked = resolveTipAuthor({ author: { login: 'HugoXK-bot' } }, policy)
   const self = judge({ tipAuthor: linked, comments: [comment('HugoXK-bot', approval(HEAD))] })

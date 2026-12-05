@@ -156,7 +156,36 @@ export function resolveTipAuthor(commit, policy = {}) {
   const email =
     typeof commit?.commit?.author?.email === 'string' ? commit.commit.author.email.trim().toLowerCase() : ''
   if (expected !== '' && reviewer !== '' && email === expected) return reviewer
+  // A Dev tip commits under an unlinked address, so GitHub returns no login.
+  // The admitted seats are the curated `authors` list from the base policy: a
+  // name from that list is that seat, and a name outside it is refused. The
+  // list is the same one that admits the pull request's author, so this adds no
+  // identity the policy had not already published; a relay name that returned
+  // is refused as `pr-author` by the matcher anyway.
+  const name =
+    typeof commit?.commit?.author?.name === 'string' ? commit.commit.author.name.trim() : ''
+  const admitted = Array.isArray(policy?.authors)
+    ? policy.authors
+    : Array.isArray(policy?.writers)
+      ? policy.writers
+      : []
+  const names = admitted
+    .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
+    .filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+  if (name !== '' && names.includes(name)) return name
   return ''
+}
+
+/**
+ * Whether an unattributed tip must stop the check. The refusal is a T3 rule:
+ * below T3 the tier does not require a line, and the promise is that such a tip
+ * passes without one (#1555 review B2).
+ * @param {string} tier
+ * @param {unknown} tipAuthor
+ * @returns {boolean}
+ */
+export function refusesUnattributedTip(tier, tipAuthor) {
+  return tier === APPROVAL_TIER && (typeof tipAuthor !== 'string' || tipAuthor.trim() === '')
 }
 
 function lines(text) {
