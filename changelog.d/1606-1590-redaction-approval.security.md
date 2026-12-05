@@ -1,1 +1,0 @@
-Empty-username DSNs and `Authorization: token ...` headers are now redacted from logs and callbacks, and the owner-approval gate refuses impossible calendar dates such as 2026-02-31 instead of accepting them as a real instant.
