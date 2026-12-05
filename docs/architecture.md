@@ -304,6 +304,16 @@ an event name its id in brackets — `events[<id>].meta`, the shape #1384 emits 
 and the envelope's top-level order is the declared one: `schema`, `job`,
 `unknown`, `events` (#1431).
 
+The replay page, `/repos/<id>/jobs/<jobId>/replay` (#1595), draws that same
+document: it calls `replayDocument(job, store.listJobEvents(job.id,
+REPLAY_EVENT_READ))` and adds no second assembler and no field of its own. The
+export remains the contract; the page is a read surface with no state-changing
+control. It renders the `unknown` rows by name and reason, states the 200-event
+truncation above the table, and escapes every value, including free-form event
+`meta`; a non-terminal job redirects to the job page with a notice instead of a
+`409` page. The route takes the same `ownedRepo` gate as the export, so a job
+from another repository is the same `404` as a missing one.
+
 Page messages are not per-page markup. `notificationStack` in
 `src/views/layout.ts` renders every `notice`/`error` a route hands the layout as
 one `section.banner-stack` with a single `aria-live="polite"` region inside it,
