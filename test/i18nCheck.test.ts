@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { checkI18n, loadAllowlist, emptyAllowlist } from '../scripts/i18n-check.mjs'
+import { checkI18n, loadAllowlist, emptyAllowlist, templateChunks } from '../scripts/i18n-check.mjs'
 import type { I18nFinding, I18nReport } from '../scripts/i18n-check.mjs'
 
 const run = promisify(execFile)
@@ -34,6 +34,12 @@ function first(report: I18nReport): I18nFinding {
 }
 
 const view = (body: string): Record<string, string> => ({ 'src/views/sample.ts': body })
+
+// The literal chunks the scanner finds, in file order. A regression that hides a
+// template literal shows up here as a missing chunk, before any rule runs (#1605).
+const discovered = (body: string): string[] =>
+  templateChunks(body).map((chunk) => body.slice(chunk.start, chunk.end))
+
 
 test('an empty English argument fails, and only on that rule', async () => {
   const root = fixture(view("export const card = (t: Translate): string => `<button>${t('保存', '')}</button>`\n"))
@@ -375,4 +381,52 @@ test('the CLI prints one machine line per finding and exits 1', async () => {
       return true
     },
   )
+})
+
+// #1605: the scan back from a slash stepped over a comment and landed on the
+// postfix operator before it (`n!`, `i++`, `i--`), which it read as a prefix, so
+// the slash opened a "regex" and swallowed the rest of the line. The template
+// literal on that line was never discovered. The shape below puts the operator in
+// a `${…}` hole and counts the chunks: `Hello` before the hole and `Welcome` after
+// it must both survive, and the fixture carries a second hole after them so the
+// template state is exercised after the slash.
+test('a comment between a postfix operator and the slash cannot hide a template', async (t) => {
+  const shapes: Array<[string, string]> = [
+    ['n!! with a block comment', 'const n: number | undefined = 4; return n!! /* keep */ / 2'],
+    ['i++ with a block comment', 'return i++ /* keep */ / 2'],
+    ['i-- with a block comment', 'return i-- /* keep */ / 2'],
+    ['i++ with a line comment', 'return i++ // keep\n / 2'],
+    ['i++ with no comment', 'return i++ / 2'],
+    ['division after a block comment', 'const a = 8, b = 4, d = 2; let x = 0; x = a / b /* c */ / d; return x'],
+    ['division after a line comment', 'return i // c\n / 2'],
+  ]
+  for (const [name, body] of shapes) {
+    await t.test(name, async () => {
+      const source = `export const card = (i: number): string => \`<p>Hello \${(() => { ${body} })()} Welcome \${i}</p>\`\n`
+      assert.deepEqual(discovered(source), ['<p>Hello ', ' Welcome ', '</p>'], `${name}: discovered ${JSON.stringify(discovered(source))}`)
+      const report = await checkI18n({ root: fixture(view(source)), allowlist: emptyAllowlist() })
+      const details = report.findings.map((finding) => finding.detail).join('\n')
+      assert.match(details, /text node "Hello"/, `${name}: Hello was hidden`)
+      assert.match(details, /text node "Welcome"/, `${name}: Welcome was hidden`)
+    })
+  }
+})
+
+// The same operator fix must not turn a real regex into division: `/}/` and a
+// regex holding a backtick desync the hole if they are scanned as code, and a
+// prefix `!` must still allow the regex that follows it.
+test('a real regex after a comment still opens a regex', async (t) => {
+  for (const prefix of ['', '!']) {
+    for (const literal of ['/re/', '/}/', '/`/']) {
+      const name = `${prefix === '' ? 'plain' : 'prefix !'} ${literal}`
+      await t.test(name, async () => {
+        const source = `export const card = (): string => \`<p>Hello \${(() => { const s = 're'; return ${prefix}/* c */ ${literal}.test(s) })()} Welcome</p>\`\n`
+        assert.deepEqual(discovered(source), ['<p>Hello ', ' Welcome</p>'], `${name}: discovered ${JSON.stringify(discovered(source))}`)
+        const report = await checkI18n({ root: fixture(view(source)), allowlist: emptyAllowlist() })
+        const details = report.findings.map((finding) => finding.detail).join('\n')
+        assert.match(details, /text node "Hello"/, `${name}: Hello was hidden`)
+        assert.match(details, /text node "Welcome"/, `${name}: Welcome was hidden`)
+      })
+    }
+  }
 })

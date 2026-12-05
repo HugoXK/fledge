@@ -185,44 +185,79 @@ export function templateChunks(text) {
     }
     return -1
   }
-  const regexAllowed = () => {
-    let cursor = index - 1
+  // The last significant character before `from`: whitespace and the comments
+  // recorded above are not tokens, so a comment between a token and the slash
+  // never changes the decision (#1591, #1605). -1 when nothing precedes it.
+  const previousSignificant = (from) => {
+    let cursor = from - 1
     while (cursor >= 0) {
       const commentStart = commentStartingAt(cursor)
       if (commentStart >= 0) {
         cursor = commentStart - 1
         continue
       }
-      if (!/\s/.test(text[cursor])) break
+      if (!/\s/.test(text[cursor])) return cursor
       cursor--
     }
+    return -1
+  }
+  // `obj.delete / 2` reads a property; the word is a member name, never a
+  // keyword, and the slash is division (review 6203449770 B3). Whitespace and
+  // comments may sit between the dot and the name (`obj. delete`,
+  // `obj./* c */delete`, `obj.// note\ndelete`). A private member name is written
+  // `this.#delete`: the `#` is part of the name, not code between the dot and it
+  // (review 6204083351 B1).
+  const isMemberName = (start) => {
+    const exprFrame = stack[stack.length - 1]
+    const nameStart = text[start - 1] === '#' ? start - 1 : start
+    return Boolean(
+      exprFrame &&
+      exprFrame.kind === 'expr' &&
+      exprFrame.lastDot >= 0 &&
+      exprFrame.lastDot < nameStart &&
+      isCommentGap(text.slice(exprFrame.lastDot + 1, nameStart)),
+    )
+  }
+  // True when the significant token ending at `position` can end an expression,
+  // so a slash after it divides. A postfix `!`, `++` or `--` is resolved through
+  // the token before it: `n!!` and `i++` end an expression, while `!/x/` and
+  // `return !/x/` leave the slash free to open a regex.
+  const endsExpression = (position) => {
+    if (position < 0) return false
+    const char = text[position]
+    if (char === '!') return endsExpression(previousSignificant(position))
+    if ((char === '+' || char === '-') && text[position - 1] === char) {
+      return endsExpression(previousSignificant(position - 1))
+    }
+    if (char === ')' || char === ']' || char === '"' || char === "'" || char === '`') return true
+    if (/[0-9]/.test(char)) return true
+    if (!/[A-Za-z_$]/.test(char)) return false
+    let start = position
+    while (start >= 0 && /[\w$]/.test(text[start])) start--
+    start += 1
+    // A property name reads as a value even when it spells a keyword.
+    if (isMemberName(start)) return true
+    return !REGEX_KEYWORDS.has(text.slice(start, position + 1))
+  }
+  const regexAllowed = () => {
+    const cursor = previousSignificant(index)
     if (cursor < 0) return true
-    if ('(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])) return true
+    const char = text[cursor]
+    // #1605: a comment between the operator and the slash used to leave the scan
+    // on the postfix operator, which read as a prefix and turned the division
+    // into a regex that swallowed the rest of the line. The token before the
+    // operator decides: `n!` / `i++` / `i--` are postfix, `!/x/` is not.
+    if ((char === '!' || char === '+' || char === '-') && endsExpression(cursor)) return false
+    if ('(,=:[!&|?{};+-*%<>~^'.includes(char)) return true
     // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
     // the slash reads as division, the regex's `}` closes the hole early and the
     // rest of the literal is scanned as source (review 6203289824 B2).
-    if (/[A-Za-z_$]/.test(text[cursor])) {
-      const end = cursor + 1
-      while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
-      const start = cursor + 1
-      // `obj.delete / 2` reads a property; the word is a member name, never a
-      // keyword, and the slash is division (review 6203449770 B3). Whitespace
-      // and comments may sit between the dot and the name (`obj. delete`,
-      // `obj./* c */delete`, `obj.// note\ndelete`).
-      const exprFrame = stack[stack.length - 1]
-      // A private member name is written `this.#delete`: the `#` is part of the
-      // name, not code between the dot and it (review 6204083351 B1).
-      const nameStart = text[start - 1] === '#' ? start - 1 : start
-      if (
-        exprFrame &&
-        exprFrame.kind === 'expr' &&
-        exprFrame.lastDot >= 0 &&
-        exprFrame.lastDot < nameStart &&
-        isCommentGap(text.slice(exprFrame.lastDot + 1, nameStart))
-      ) {
-        return false
-      }
-      return REGEX_KEYWORDS.has(text.slice(start, end))
+    if (/[A-Za-z_$]/.test(char)) {
+      let start = cursor
+      while (start >= 0 && /[\w$]/.test(text[start])) start--
+      start += 1
+      if (isMemberName(start)) return false
+      return REGEX_KEYWORDS.has(text.slice(start, cursor + 1))
     }
     return false
   }
