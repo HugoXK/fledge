@@ -168,6 +168,42 @@ export function templateChunks(text) {
           before = open - 1
           continue
         }
+        // `obj.// note\ndelete / 2` is the same property read across a line
+        // comment (review 6203627713 B5). Find a `//` earlier on this line that
+        // is not inside a string, and step in front of it. Scanning the line
+        // forward keeps `"x.//y"` from being read as a comment and hiding a real
+        // regex on the next line.
+        const lineStart = text.lastIndexOf('\n', before) + 1
+        let quote = null
+        let commentStart = -1
+        for (let cursor = lineStart; cursor < before; cursor++) {
+          const current = text[cursor]
+          if (quote) {
+            if (current === '\\') cursor++
+            else if (current === quote) quote = null
+            continue
+          }
+          // A backtick here is usually the outer template that contains the
+          // hole, not a string: treating it as a quote hid every `//` after it
+          // and put the false negative back. Single and double quotes cannot
+          // span the line, so they are safe to skip.
+          if (current === "'" || current === '"') {
+            quote = current
+            continue
+          }
+          if (current === '/' && text[cursor + 1] === '/') {
+            commentStart = cursor
+            break
+          }
+          if (current === '/' && text[cursor + 1] === '*') {
+            const close = text.indexOf('*/', cursor + 2)
+            if (close >= 0 && close < before) cursor = close + 1
+          }
+        }
+        if (commentStart >= 0) {
+          before = commentStart - 1
+          continue
+        }
         break
       }
       if (before >= 0 && text[before] === '.') return false

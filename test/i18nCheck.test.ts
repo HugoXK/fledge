@@ -184,6 +184,30 @@ test('whitespace or a comment after a dot still makes the word a property', asyn
   assert.equal(details.filter((detail) => /"Welcome"/.test(detail)).length, 3)
 })
 
+test('a line comment after a dot still makes the word a property', async () => {
+  const body = [
+    'export const d = (obj: { delete: number }): string => `<p>Hello ${obj.// note',
+    'delete / 2} Welcome</p>`',
+    'export const e = (obj: { delete: number }): string => `<p>Hello ${obj.//',
+    'delete / 2} Welcome</p>`',
+    '',
+  ].join('\n')
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(details.filter((detail) => /"Hello"/.test(detail)).length, 2)
+  assert.equal(details.filter((detail) => /"Welcome"/.test(detail)).length, 2)
+})
+
+test('a string containing a comment marker does not hide a real regex', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { const s = "x.//y"; return /}/.test(s) })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
 test('an identifier named of is division, not a regex', async () => {
   const body = 'export const card = (of: number): string => `<p>Hello ${of / 2} Welcome</p>`\n'
   const root = fixture(view(body))
