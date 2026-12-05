@@ -47,7 +47,7 @@ export interface ApprovalInput {
   body: string | null
   comments: ApprovalComment[]
   relay: string[]
-  prAuthor: string
+  tipAuthor: string
 }
 
 export type ApprovalOutcome =
@@ -71,5 +71,5 @@ export declare function evaluateApprovalFromClient(options: {
   headSha: string
   tier: string
   relay: string[]
-  prAuthor: string
+  tipAuthor: string
 }): Promise<ApprovalOutcome>

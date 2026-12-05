@@ -3,9 +3,11 @@
 // `teams/bin/auto-merge.sh:33-39` greps the pull request body plus every comment
 // as one blob: `grep -F 'Owner approval' | grep -qF "$sha"` is satisfied by one
 // comment that mentions the phrase and another that carries the head sha, which
-// is how #1500 merged. This module reads the body and each comment line by line
-// and refuses anything that is not a single, current, unedited approval line by
-// an identity the base policy trusts.
+// is how #1500 merged. This module reads each comment line by line and refuses
+// anything that is not a single, current, unedited approval line by an identity
+// the base policy trusts. The pull request body is never an approval corpus: it
+// is written by whoever opened the pull request, so a body line cannot be a
+// signature (#1555, amendment 2 of the shape-A decision).
 //
 // The matcher is pure: the workflow fetches the body, the comments and the tier
 // and passes them in, so every refusal is testable without an API.
@@ -142,7 +144,7 @@ function lines(text) {
  *   body: string | null,
  *   comments: Array<{ author: string, createdAt?: string, updatedAt?: string, body: string }>,
  *   relay: string[],
- *   prAuthor: string,
+ *   tipAuthor: string,
  * }} input
  * @returns {{ ok: true, required: boolean, line: string | null, author?: string, where?: string }
  *   | { ok: false, code: string, reason: string }}
@@ -158,8 +160,13 @@ export function matchApprovalLine(input) {
   const comments = Array.isArray(input.comments) ? input.comments : []
   const relay = Array.isArray(input.relay) ? input.relay : []
   const head = typeof input.headSha === 'string' ? input.headSha.toLowerCase() : ''
+  const tipAuthor = typeof input.tipAuthor === 'string' ? input.tipAuthor : ''
 
-  const bodyEntries = [{ body: input.body, author: null, createdAt: null, updatedAt: null, where: 'body' }]
+  // The approval corpus is the comments, and only the comments (#1555, amendment 2
+  // of the shape-A decision): the body is written by whoever opened the pull
+  // request, so it can never carry a signature. The body is not read for an
+  // approval line and not read for the split-across check either — a perfect
+  // grammar in the body yields `no-line` no matter who opened the pull request.
   const commentEntries = comments.map((entry, index) => ({
     body: typeof entry.body === 'string' ? entry.body : '',
     author: entry.author,
@@ -172,7 +179,7 @@ export function matchApprovalLine(input) {
   let phraseElsewhere = false
   let shaElsewhere = false
 
-  for (const entry of [...bodyEntries, ...commentEntries]) {
+  for (const entry of commentEntries) {
     for (const line of lines(entry.body)) {
       if (!PHRASE.test(line)) {
         if (SHA.test(line)) shaElsewhere = true
@@ -201,23 +208,18 @@ export function matchApprovalLine(input) {
         continue
       }
       // The account that wrote the words must be the identity the line names: a
-      // login in the text is a declaration, and the account is the signature. A
-      // comment's account is `entry.author`; a body has no comment account, so
-      // its only account is the pull request's own author. A body line is
-      // therefore accepted only when the opener is a relay identity and the line
-      // names that same opener — a Dev typing the grammar into the body is
-      // refused here, not trusted as a relay that wrote nothing.
-      const signer = entry.where === 'body' ? input.prAuthor : entry.author
-      if (!sameLogin(signer, who)) {
+      // login in the text is a declaration, and the comment's own account is the
+      // signature. A line naming someone else is an impersonation, whatever the
+      // relay list says.
+      if (!sameLogin(entry.author, who)) {
         refusals.add(APPROVAL_REFUSALS.IMPERSONATED)
-        if (sameLogin(who, input.prAuthor)) refusals.add(APPROVAL_REFUSALS.PR_AUTHOR)
+        if (sameLogin(who, tipAuthor)) refusals.add(APPROVAL_REFUSALS.PR_AUTHOR)
         continue
       }
-      // The requester is the one identity guaranteed to be able to write the
-      // phrase next to the sha, so it is refused before the relay list is read.
-      // The body route has already bound `who` to the opener above, so this
-      // refusal is the comment rule: a comment author never approves its own tip.
-      if (entry.where !== 'body' && sameLogin(who, input.prAuthor)) {
+      // The tip's author is the identity the policy binds the approval to, not
+      // the pull request opener: a Dev can open the pull request and still be the
+      // author of the tip, so `tipAuthor` alone decides self-approval.
+      if (sameLogin(who, tipAuthor)) {
         refusals.add(APPROVAL_REFUSALS.PR_AUTHOR)
         continue
       }
@@ -225,7 +227,7 @@ export function matchApprovalLine(input) {
         refusals.add(APPROVAL_REFUSALS.NOT_RELAY)
         continue
       }
-      if (entry.where !== 'body' && entry.updatedAt !== entry.createdAt) {
+      if (entry.updatedAt !== entry.createdAt) {
         refusals.add(APPROVAL_REFUSALS.EDITED_COMMENT)
         continue
       }
@@ -238,7 +240,7 @@ export function matchApprovalLine(input) {
     return {
       ok: false,
       code: APPROVAL_REFUSALS.NO_LINE,
-      reason: `no line in the body or the comments reads "Owner approval <sha> — by <identity> <instant> <reason>" at ${head.slice(0, 8)}`,
+      reason: `no comment reads "Owner approval <sha> — by <identity> <instant> <reason>" at ${head.slice(0, 8)}`,
     }
   }
   const code = worst([...refusals])
@@ -254,9 +256,9 @@ function reasonFor(code, head) {
     case APPROVAL_REFUSALS.EDITED_COMMENT:
       return 'the approving comment was edited after it was posted'
     case APPROVAL_REFUSALS.IMPERSONATED:
-      return 'the approval line names an identity that did not write the body or comment carrying it'
+      return 'the approval line names an identity other than the account that wrote the comment carrying it'
     case APPROVAL_REFUSALS.PR_AUTHOR:
-      return 'the approving comment was written by the pull request author'
+      return 'the approving comment was written by the tip commit author'
     case APPROVAL_REFUSALS.NOT_RELAY:
       return 'the approving identity is not in the base policy relay list'
     case APPROVAL_REFUSALS.BAD_TIMESTAMP:
@@ -280,7 +282,7 @@ function reasonFor(code, head) {
  *   headSha: string,
  *   tier: string,
  *   relay: string[],
- *   prAuthor: string,
+ *   tipAuthor: string,
  * }} options
  */
 export async function evaluateApprovalFromClient(options) {
@@ -326,6 +328,6 @@ export async function evaluateApprovalFromClient(options) {
     body: pull.body,
     comments: page.items,
     relay: options.relay,
-    prAuthor: options.prAuthor,
+    tipAuthor: options.tipAuthor,
   })
 }

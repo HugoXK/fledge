@@ -31,7 +31,7 @@ function judge(overrides: Record<string, unknown> = {}) {
     body: '',
     comments: [],
     relay: RELAY,
-    prAuthor: 'Fledge Platform Dev-1',
+    tipAuthor: 'Fledge Platform Dev-1',
     ...overrides,
   })
 }
@@ -40,12 +40,12 @@ test('AC1: a tip with no approval line refuses with no-line', () => {
   const result = judge({ body: 'Fixes #1500\n\nusual body, nothing about approval.' })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
-  assert.match(result.reason, /no line/i)
+  assert.match(result.reason, /no line|no comment/i)
 })
 
 test('AC2: a quoted template is a placeholder, never an approval', () => {
   const quoted = 'Owner approval <head sha> — by <relay> <ISO-8601 UTC timestamp> <reason>'
-  const result = judge({ body: `the template reads:\n${quoted}` })
+  const result = judge({ comments: [comment('HugoXK-bot', `the template reads:\n${quoted}`)] })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.PLACEHOLDER_LINE)
   assert.match(result.reason, /placeholder|template/i)
@@ -81,11 +81,12 @@ test('AC4: a line-anchored, sha-matched, timestamped line passes', () => {
 
 test('AC4: the retrospective variant is a legal line', () => {
   const line = `Owner approval (retrospective) ${HEAD} — by HugoXK ${WHOLE} written after the fact`
-  // A body line is signed by the opener, so this one is written by the pull
-  // request HugoXK opened (B1): the retrospective variant is otherwise unchanged.
-  const result = judge({ prAuthor: 'HugoXK', body: line })
+  // A comment by the identity it names, on a tip authored by a Dev: the
+  // retrospective variant is otherwise unchanged.
+  const result = judge({ comments: [comment('HugoXK', line)] })
   assert.equal(result.ok, true)
   assert.equal(result.author, 'HugoXK')
+  assert.equal(result.where, 'comment 1')
 })
 
 test('AC5: each of AC1-AC4 is a separate case in this file', () => {
@@ -103,11 +104,11 @@ test('AC6: a comment edited after posting is not an approval', () => {
   assert.equal(result.code, APPROVAL_REFUSALS.EDITED_COMMENT)
 })
 
-test('AC6: the PR author cannot approve its own tip', () => {
-  // A PR opened with the owner token is authored by HugoXK, who is also a relay
-  // identity: membership of the relay list must not let the author approve itself.
+test('AC6: the tip author cannot approve its own tip', () => {
+  // The tip commit is authored by HugoXK, who is also a relay identity:
+  // membership of the relay list must not let the tip author approve itself.
   const line = approval(HEAD, 'HugoXK')
-  const result = judge({ prAuthor: 'HugoXK', comments: [comment('HugoXK', line)] })
+  const result = judge({ tipAuthor: 'HugoXK', comments: [comment('HugoXK', line)] })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.PR_AUTHOR)
 })
@@ -124,7 +125,7 @@ test('B3: a comment that names an identity other than its own author refuses as 
   // name the owner and satisfy a T3 tip it did not open, which is the rule
   // docs/autonomous-dev.md promises and `entry.author` now enforces.
   const result = judge({
-    prAuthor: 'dependabot[bot]',
+    tipAuthor: 'dependabot[bot]',
     comments: [comment('outsider', approval(HEAD, 'HugoXK'))],
   })
   assert.equal(result.ok, false)
@@ -133,54 +134,89 @@ test('B3: a comment that names an identity other than its own author refuses as 
 
 test('B3: the same line authored by the identity it names still passes', () => {
   const result = judge({
-    prAuthor: 'dependabot[bot]',
+    tipAuthor: 'dependabot[bot]',
     comments: [comment('HugoXK', approval(HEAD, 'HugoXK'))],
   })
   assert.equal(result.ok, true)
   assert.equal(result.author, 'HugoXK')
 })
 
-test('B1: a Dev-authored body line naming the relay is refused as impersonated', () => {
-  // #1555: the body route skipped both identity checks, so a Dev could type the
-  // grammar into the PR body and satisfy a T3 tip with no relay identity writing
-  // anything. A body's only account is its opener, so this line is the Dev
-  // declaring the owner, not the owner approving.
-  const result = judge({ prAuthor: 'Fledge Platform Dev-1', body: approval(HEAD, 'HugoXK') })
+test('B1: a Dev-authored body line naming the relay is never an approval', () => {
+  // #1555, amendment 2: the body left the approval corpus entirely. A Dev can
+  // type the grammar into its own pull request and it still is not a signature.
+  const result = judge({ tipAuthor: 'Fledge Platform Dev-1', body: approval(HEAD, 'HugoXK') })
   assert.equal(result.ok, false)
-  assert.equal(result.code, APPROVAL_REFUSALS.IMPERSONATED)
-  assert.match(result.reason, /did not write/i)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
 })
 
-test('B1: a Dev-authored body line naming the Dev is refused as not-relay', () => {
-  // The declared identity is a login (`\S+`), so the opener's own login here is
-  // `fledge-dev-1`: still outside the relay list, so it refuses as not-relay.
+test('B1: a body line naming its own Dev author is never an approval', () => {
   const result = judge({
-    prAuthor: 'fledge-dev-1',
+    tipAuthor: 'fledge-dev-1',
     body: approval(HEAD, 'fledge-dev-1'),
   })
   assert.equal(result.ok, false)
-  assert.equal(result.code, APPROVAL_REFUSALS.NOT_RELAY)
-  assert.match(result.reason, /relay/i)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
 })
 
-test('B1: a body line on a pull request the relay identity itself opened still approves', () => {
-  // The body route survives only where it is a real signature: the opener is in
-  // the relay list and the line names that same opener.
-  const result = judge({ prAuthor: 'HugoXK', body: approval(HEAD, 'HugoXK') })
-  assert.equal(result.ok, true)
-  assert.equal(result.where, 'body')
-  assert.equal(result.author, 'HugoXK')
-})
-
-test('B1: a body line cannot name a relay other than the opener', () => {
-  const result = judge({ prAuthor: 'HugoXK', body: approval(HEAD, 'HugoXK-bot') })
+test('B1: an owner body line on a Dev-authored tip is no-line, not an approval', () => {
+  // The opener may have been HugoXK; the tip author is the Dev. Neither identity
+  // can sign in the body, and the policy binds the approval to the tip author.
+  const result = judge({ tipAuthor: 'Fledge Platform Dev-1', body: approval(HEAD, 'HugoXK') })
   assert.equal(result.ok, false)
-  assert.equal(result.code, APPROVAL_REFUSALS.IMPERSONATED)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
 })
 
-test('B3: the opener declaring itself is pr-author, the stronger statement', () => {
+test('B1: an owner body line on an owner-authored tip is no-line too', () => {
+  // No opener, not even the owner, can sign in the body: only comments are an
+  // approval corpus.
+  const result = judge({ tipAuthor: 'HugoXK', body: approval(HEAD, 'HugoXK') })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
+})
+
+test('B1: a body line naming another relay is no-line, not impersonated', () => {
+  const result = judge({ tipAuthor: 'HugoXK', body: approval(HEAD, 'HugoXK-bot') })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
+})
+
+test('B1: a body line does not influence the split-across check either', () => {
+  // Phrase in the body, head sha in a comment: if body content reached the
+  // corpus this would be split-across-comments. The body is not read, so it is
+  // simply no-line.
   const result = judge({
-    prAuthor: 'HugoXK',
+    tipAuthor: 'HugoXK',
+    body: 'Owner approval belongs in a comment',
+    comments: [comment('HugoXK-bot', `the tip under review is ${HEAD}`)],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
+})
+
+test('B1: an owner comment on a Dev-authored tip approves', () => {
+  // The policy binds the approval to the tip author: the owner may approve a
+  // tip a Dev authored, even when the owner opened the pull request.
+  const result = judge({
+    tipAuthor: 'Fledge Platform Dev-1',
+    comments: [comment('HugoXK', approval(HEAD, 'HugoXK'))],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.author, 'HugoXK')
+  assert.equal(result.where, 'comment 1')
+})
+
+test('B1: an owner comment on an owner-authored tip is pr-author', () => {
+  const result = judge({
+    tipAuthor: 'HugoXK',
+    comments: [comment('HugoXK', approval(HEAD, 'HugoXK'))],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.PR_AUTHOR)
+})
+
+test('B3: a comment declaring the tip author is pr-author, the stronger statement', () => {
+  const result = judge({
+    tipAuthor: 'HugoXK',
     comments: [comment('outsider', approval(HEAD, 'HugoXK'))],
   })
   assert.equal(result.ok, false)
@@ -189,7 +225,7 @@ test('B3: the opener declaring itself is pr-author, the stronger statement', () 
 
 test('B3: a comment whose author does not resolve fails closed as impersonated', () => {
   const result = judge({
-    prAuthor: 'dependabot[bot]',
+    tipAuthor: 'dependabot[bot]',
     comments: [comment('', approval(HEAD, 'HugoXK'))],
   })
   assert.equal(result.ok, false)
@@ -234,7 +270,7 @@ test('AC7: a rejecting client runs the check to refuse, not to pass', async () =
     listComments: async () => ({ items: [], truncated: false }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, prAuthor: 'x',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x',
   })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.API_ERROR)
@@ -246,7 +282,7 @@ test('AC7: a truncated comment page refuses instead of judging what it saw', asy
     listComments: async () => ({ items: [{ author: 'HugoXK-bot', createdAt: WHOLE, updatedAt: WHOLE, body: approval(HEAD) }], truncated: true }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, prAuthor: 'x',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x',
   })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.TRUNCATED_COMMENTS)
@@ -258,7 +294,7 @@ test('AC7: an unreadable body refuses rather than passing', async () => {
     listComments: async () => ({ items: [], truncated: false }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, prAuthor: 'x',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x',
   })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.UNREADABLE_BODY)
@@ -313,15 +349,16 @@ test('AC11: the refusal codes are exported and named in the docs', () => {
   }
 })
 
-test('the body and the comments are read as lines, not as one document', () => {
-  // A valid line in the relay-opened PR body passes even when a later comment
-  // quotes a template.
+test('a body line cannot stand in for a comment, even beside a real comment', () => {
+  // The body is not read: this perfect body line is ignored and the only
+  // candidate is the comment's quoted template, which is a placeholder.
   const result = judge({
-    prAuthor: 'HugoXK',
+    tipAuthor: 'HugoXK',
     body: approval(HEAD, 'HugoXK'),
     comments: [comment('HugoXK-bot', 'Owner approval <sha> — by <who> <time> <why>')],
   })
-  assert.equal(result.ok, true)
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.PLACEHOLDER_LINE)
 })
 
 test('an empty comment list is not an error, it is a refusal', () => {
@@ -373,6 +410,14 @@ test('#1514: the CLI classifies with classify(), not the escalations-only half',
   const cli = readFileSync(join(import.meta.dirname, '..', 'scripts', 'approval-line.mjs'), 'utf8')
   assert.ok(cli.includes('classifyChangedFiles'), 'the CLI must classify the changed lines')
   assert.ok(!cli.includes('tierForChanges'), 'the escalations-only half never applies the T3 diff patterns')
+})
+
+test('B1: the CLI binds the approval identity to the tip commit, not the opener', () => {
+  const cli = readFileSync(join(import.meta.dirname, '..', 'scripts', 'approval-line.mjs'), 'utf8')
+  assert.ok(cli.includes('/commits/${headSha}'), 'the CLI must read the commit the head sha names')
+  assert.ok(cli.includes('commit?.author?.login'), 'the tip identity starts at the commit author login')
+  assert.ok(cli.includes('tipAuthor'), 'the tip identity must reach the matcher')
+  assert.ok(!cli.includes('pulled.user'), 'the pull request opener must never decide an approval')
 })
 
 // The bootstrap branch is a shell, not a YAML string: the guard only counts if

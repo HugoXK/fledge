@@ -649,13 +649,14 @@ Owner approval <40-hex head sha> — by <relay identity> <ISO-8601 instant endin
 
 `Owner approval (retrospective)` is the one accepted prefix variant. The sha must
 equal the head case-insensitively, and the timestamp must parse to a real
-instant. A line counts only when it sits in a comment whose author is in the
+instant. Only comments are an approval corpus; the pull request body never is,
+whatever identity opened the pull request (`#1555`, amendment 2 of the shape-A
+decision). A line counts only when it sits in a comment whose author is in the
 base policy's relay list (`relay`, or `writers` while no `relay` key exists) and
-is **not** the pull request author, or in the body of a pull request that relay
-identity itself opened (`#1555`: the body has no comment account, so the opener
-is its signature and a Dev-authored body line is not an approval); a comment
-whose `updated_at` differs from `created_at` is refused, because an approval is
-written once, not edited into place. Tiers below T3 pass without a line; the
+is **not** the tip commit's author — the `author.login` of the commit the head
+sha names, or its email when no login is linked; a comment whose `updated_at`
+differs from `created_at` is refused, because an approval is written once, not
+edited into place. Tiers below T3 pass without a line; the
 tier is computed from the diff by the base copy of `scripts/lib/risk.mjs`, never
 read from a label. It is `classify()`, the same call the CI gate makes, over the
 `+`/`-` lines alone: the escalations-only half never applies the T3
@@ -682,27 +683,27 @@ request; `approval-line` must not join `main`'s required contexts until the
 approver-model card lands. From the next pull request on, the matcher comes from
 `main`, where no author can edit it.
 
-The identity a line declares must be the account that wrote it: a login in the
-text is a declaration, and the writing account is the signature, so a line
-naming `HugoXK` inside a comment written by `HugoXK-bot` refuses as
-`impersonated` rather than passing as the owner. A pull request body has no
-comment account, so its only account is the pull request's own author: a body
-line is accepted only when that opener is a relay identity and the line names
-that same opener. A body line on a pull request opened by anyone else — a Dev, a
-bot — refuses as `impersonated` when it names another identity and `not-relay`
-when it names its own author, so typing the grammar into the body is never a
-signature no relay wrote.
+The identity a line declares must be the account that wrote the comment: a login
+in the text is a declaration, and the comment's author is the signature, so a
+line naming `HugoXK` inside a comment written by `HugoXK-bot` refuses as
+`impersonated` rather than passing as the owner. Self-approval is decided against
+the tip commit's author, not the pull request opener: a comment whose author is
+that tip author refuses as `pr-author` even when the account is in the relay
+list, while the same account may approve a tip a different identity authored. A
+body has no comment account, so a body line is never an approval regardless of
+who opened the pull request — the matcher does not read the body for the
+approval corpus or for the split-across check.
 
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 
 | Code | Means |
 |---|---|
-| `no-line` | no line in the body or the comments reads as an approval |
+| `no-line` | no comment reads as an approval (the body is never a corpus) |
 | `placeholder-line` | the only candidate is a quoted template (`<`, `>`, `hex`, `UTC`) |
 | `wrong-sha` | a well-formed approval line names a sha other than the head |
 | `edited-comment` | the approving comment was edited after it was posted |
-| `pr-author` | the approving comment was written by the pull request author |
-| `impersonated` | the approving line names an identity other than the account that wrote it (a comment's author, or the body's opener) |
+| `pr-author` | the approving comment was written by the tip commit's author |
+| `impersonated` | the approving line names an identity other than the comment's author |
 | `not-relay` | the approving identity is not in the base policy relay list |
 | `bad-timestamp` | the line carries no timestamp that parses to a real instant |
 | `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |

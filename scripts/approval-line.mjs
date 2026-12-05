@@ -87,18 +87,37 @@ try {
 const classified = classifyChangedFiles(files)
 if (!classified.ok) fail(classified.code, classified.reason)
 const tier = classified.tier
+
+// The policy binds the approval to the tip commit's author, not to whoever
+// opened the pull request: on this repository an owner can open a pull request
+// whose tip a Dev authored. Read the commit the pull request names and fail
+// closed if the read or the identity is missing.
+const headSha = typeof pulled.head?.sha === 'string' ? pulled.head.sha : ''
+if (headSha === '') fail('api-error', 'the pull request names no head commit')
+let commit
+try {
+  commit = await api(`/repos/${REPO}/commits/${headSha}`)
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error)
+  fail('api-error', `could not read the tip commit ${headSha}: ${detail}`)
+}
+const tipAuthor = commit?.author?.login ?? commit?.commit?.author?.email ?? commit?.commit?.author?.name ?? ''
+if (typeof tipAuthor !== 'string' || tipAuthor.trim() === '') {
+  fail('api-error', `the tip commit ${headSha} names no author`)
+}
+
 const outcome = await evaluateApprovalFromClient({
   client: {
-    readPull: async () => ({ body: pulled.body ?? null, headSha: pulled.head?.sha ?? '' }),
+    readPull: async () => ({ body: pulled.body ?? null, headSha }),
     listComments: async () => ({ items: comments, truncated }),
   },
   owner,
   repo: name,
   number: prNumber,
-  headSha: pulled.head?.sha ?? '',
+  headSha,
   tier,
   relay: relay.relay,
-  prAuthor: pulled.user?.login ?? '',
+  tipAuthor,
 })
 
 if (outcome.ok) {
