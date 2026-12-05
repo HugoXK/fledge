@@ -124,6 +124,154 @@ test('an attribute value cut by a hole still has its literal part scanned', asyn
   assert.match(first(report).detail, /^attribute title "Close"/)
 })
 
+test('a text node cut by a hole that nests a template is caught on both sides', async () => {
+  const body = 'export const card = (ok: boolean): string => `<p>Hello ${ok ? `yes` : `no`} Welcome back</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal', 'hardcoded-literal'])
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome back"/)
+  assert.doesNotMatch(details, /"(?:yes|no)"/)
+})
+
+test('an attribute value cut by a hole that nests a template still has its literal part scanned', async () => {
+  const body = 'export const card = (ok: boolean): string => `<span title="Close ${ok ? `yes` : `no`}">·</span>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal'])
+  assert.match(first(report).detail, /^attribute title "Close"/)
+})
+
+test('markup inside a nested template is scanned, not dropped', async () => {
+  const body = "export const card = (ok: boolean): string => `<p>${ok ? `<b>Saved</b>` : `<i>no</i>`}</p>`\n"
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Saved"/)
+  assert.match(details, /text node "no"/)
+})
+
+test('markup inside a nested attribute template is scanned, not dropped', async () => {
+  const body = 'export const card = (ok: boolean): string => `<span title="${ok ? `<b>Close</b>` : `<i>open</i>`}">x</span>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Close"/)
+  assert.match(details, /text node "open"/)
+})
+
+test('a property named like a keyword is division, not a regex', async () => {
+  const body = 'export const card = (obj: { delete: number }): string => `<p>Hello ${obj.delete / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
+test('whitespace or a comment after a dot still makes the word a property', async () => {
+  const body = [
+    'export const a = (obj: { delete: number }): string => `<p>Hello ${obj. delete / 2} Welcome</p>`',
+    'export const b = (obj: { delete: number }): string => `<p>Hello ${obj . delete / 2} Welcome</p>`',
+    'export const c = (obj: { delete: number }): string => `<p>Hello ${obj./* c */delete / 2} Welcome</p>`',
+    '',
+  ].join('\n')
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(details.filter((detail) => /"Hello"/.test(detail)).length, 3)
+  assert.equal(details.filter((detail) => /"Welcome"/.test(detail)).length, 3)
+})
+
+test('a line comment after a dot still makes the word a property', async () => {
+  const body = [
+    'export const d = (obj: { delete: number }): string => `<p>Hello ${obj.// note',
+    'delete / 2} Welcome</p>`',
+    'export const e = (obj: { delete: number }): string => `<p>Hello ${obj.//',
+    'delete / 2} Welcome</p>`',
+    '',
+  ].join('\n')
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(details.filter((detail) => /"Hello"/.test(detail)).length, 2)
+  assert.equal(details.filter((detail) => /"Welcome"/.test(detail)).length, 2)
+})
+
+test('template text before the hole is not a line comment inside it', async () => {
+  const body = 'export const card = (a: string, obj: { delete: number }): string => `<p>Hello ${a} http://x ${obj.delete / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /http:\/\/x/.test(detail)), details.join('\n'))
+})
+
+test('a dot inside a nested template is not the property dot', async () => {
+  const body = 'export const card = (obj: { delete: number }): string => `<p>Hello ${`x.//`} ${obj.delete / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('a dot inside a regex is not the property dot', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { const r = /[.//]/; return /}/.test(String(r)) })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('a private member name is a property read, not a keyword', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { class C { #delete = 4; value() { return this.#delete / 2 } } return new C().value() })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('code between the dot and a keyword still opens a regex', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { const a = { b: 1 }; a.b; return /}/.test("}") })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+test('a string containing a comment marker does not hide a real regex', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { const s = "x.//y"; return /}/.test(s) })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
+test('an identifier named of is division, not a regex', async () => {
+  const body = 'export const card = (of: number): string => `<p>Hello ${of / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
+test('a } inside a regex in a hole does not desync the scanner', async () => {
+  const body = 'export const card = (x: unknown): string => `<p>Hello ${typeof /}/ === "object" ? `yes` : `no`} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
 test('a value inside a hole is not read as a text node', async () => {
   const root = fixture(view("export const card = (t: Translate): string => `<p>${t('保存', 'Save')}</p>`\n"))
   const report = await checkI18n({ root, allowlist: emptyAllowlist() })

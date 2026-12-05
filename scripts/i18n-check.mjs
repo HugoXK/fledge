@@ -96,7 +96,10 @@ function lineAt(text, offset) {
 /// Every template-literal text chunk in a file, with its absolute offset. A chunk
 /// is the literal part between two `${…}` holes, so in a view it is exactly the
 /// markup a user sees — which is what makes a text node readable without parsing
-/// HTML out of TypeScript.
+/// HTML out of TypeScript. A template literal nested inside a hole is not part of
+/// the outer markup, so it forms its own group: the outer literal still joins across
+/// one HOLE marker, and the nested literal's text is scanned on its own (a nested
+/// `<b>Saved</b>` is user-facing copy, not expression noise).
 export function templateChunks(text) {
   const chunks = []
   const stack = []
@@ -133,11 +136,99 @@ export function templateChunks(text) {
     }
     index = cursor + 1
   }
+  // `of` is deliberately absent: it is contextual, so `(of: number) => of / 2`
+  // is a legal division and treating it as a regex prefix hides the text node.
+  const REGEX_KEYWORDS = new Set([
+    'typeof', 'instanceof', 'in', 'return', 'case', 'delete', 'void',
+    'new', 'throw', 'yield', 'await', 'else', 'do',
+  ])
+  // A member name follows a dot through whitespace and comments only; anything
+  // else between them is code. `lastDot` is recorded by the main loop, which
+  // already skips comments, strings, regex literals and template text, so a dot
+  // inside any of those is never a candidate (review 6203830951 T1).
+  // True when `gap` is only whitespace and comments — the text allowed between
+  // a property dot and its member name. This is a hand-written scan on purpose:
+  // the obvious regex nests a `*` inside a `*`, and CodeQL rightly reports that
+  // as js/redos on this line (run 47535319997).
+  const isCommentGap = (gap) => {
+    let i = 0
+    while (i < gap.length) {
+      if (/\s/.test(gap[i])) {
+        i++
+        continue
+      }
+      if (gap[i] === '/' && gap[i + 1] === '/') {
+        const newline = gap.indexOf('\n', i + 2)
+        if (newline < 0) return true
+        i = newline + 1
+        continue
+      }
+      if (gap[i] === '/' && gap[i + 1] === '*') {
+        const close = gap.indexOf('*/', i + 2)
+        if (close < 0) return false
+        i = close + 2
+        continue
+      }
+      return false
+    }
+    return true
+  }
   const regexAllowed = () => {
     let cursor = index - 1
     while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
     if (cursor < 0) return true
-    return '(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])
+    if ('(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])) return true
+    // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
+    // the slash reads as division, the regex's `}` closes the hole early and the
+    // rest of the literal is scanned as source (review 6203289824 B2).
+    if (/[A-Za-z_$]/.test(text[cursor])) {
+      const end = cursor + 1
+      while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
+      const start = cursor + 1
+      // `obj.delete / 2` reads a property; the word is a member name, never a
+      // keyword, and the slash is division (review 6203449770 B3). Whitespace
+      // and comments may sit between the dot and the name (`obj. delete`,
+      // `obj./* c */delete`, `obj.// note\ndelete`).
+      const exprFrame = stack[stack.length - 1]
+      // A private member name is written `this.#delete`: the `#` is part of the
+      // name, not code between the dot and it (review 6204083351 B1).
+      const nameStart = text[start - 1] === '#' ? start - 1 : start
+      if (
+        exprFrame &&
+        exprFrame.kind === 'expr' &&
+        exprFrame.lastDot >= 0 &&
+        exprFrame.lastDot < nameStart &&
+        isCommentGap(text.slice(exprFrame.lastDot + 1, nameStart))
+      ) {
+        return false
+      }
+      return REGEX_KEYWORDS.has(text.slice(start, end))
+    }
+    return false
+  }
+  // A template literal opened inside a `${…}` hole is source, not part of the outer
+  // markup, but its literal text can still be user-facing (`<b>Saved</b>`). It gets
+  // its own group: the outer literal keeps one HOLE marker at the cut, and the nested
+  // group is masked and scanned independently. A continuation after a hole inherits
+  // the group of the template it continues.
+  let nextGroup = 0
+  const pushTemplate = (start, translated, group) => {
+    stack.push({
+      kind: 'template',
+      start,
+      translated,
+      nested: stack.some((entry) => entry.kind === 'expr'),
+      group: group === undefined ? nextGroup++ : group,
+    })
+  }
+  const pushChunk = (frame, end, cut) => {
+    chunks.push({
+      start: frame.start,
+      end,
+      cut,
+      translated: frame.translated === true,
+      group: frame.group,
+    })
   }
   // A template literal can be the argument of `t(…, …)` — the bilingual sentence is
   // written as two template literals so a value can sit inside both. Those chunks
@@ -170,7 +261,7 @@ export function templateChunks(text) {
         continue
       }
       if (char === '`') {
-        stack.push({ kind: 'template', start: index + 1, translated: insideTCall(index) })
+        pushTemplate(index + 1, insideTCall(index))
         index++
         continue
       }
@@ -197,15 +288,22 @@ export function templateChunks(text) {
         continue
       }
       if (char === '`') {
-        chunks.push({ start: frame.start, end: index, cut: false, translated: frame.translated === true })
+        pushChunk(frame, index, false)
         stack.pop()
         index++
         continue
       }
       if (char === '$' && text[index + 1] === '{') {
-        chunks.push({ start: frame.start, end: index, cut: true, translated: frame.translated === true })
+        pushChunk(frame, index, true)
         stack.pop()
-        stack.push({ kind: 'expr', depth: 1, translated: frame.translated === true })
+        stack.push({
+          kind: 'expr',
+          depth: 1,
+          translated: frame.translated === true,
+          group: frame.group,
+          start: index + 2,
+          lastDot: -1,
+        })
         index += 2
         continue
       }
@@ -217,7 +315,7 @@ export function templateChunks(text) {
       continue
     }
     if (char === '`') {
-      stack.push({ kind: 'template', start: index + 1, translated: insideTCall(index) })
+      pushTemplate(index + 1, insideTCall(index))
       index++
       continue
     }
@@ -235,14 +333,16 @@ export function templateChunks(text) {
       skipRegex()
       continue
     }
+    if (char === '.') frame.lastDot = index
     if (char === '{') frame.depth++
     else if (char === '}') {
       frame.depth--
       if (frame.depth === 0) {
         // The hole closed: what follows is template text again, up to the next
-        // `${` or the closing backtick.
+        // `${` or the closing backtick. It is the same literal, so it keeps the
+        // frame's group even when the larger template is nested in a hole.
         stack.pop()
-        stack.push({ kind: 'template', start: index + 1, translated: frame.translated === true })
+        pushTemplate(index + 1, frame.translated === true, frame.group)
       }
     }
     index++
@@ -265,6 +365,10 @@ const CALL = /\bt\(\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*(['"])((?:\\.|(?!\3)[
 // string and a `<` in a later one can never read as a single text node.
 const BARRIER = '\uE000'
 const TEXT_NODE = />([^\uE000<>]*)</g
+// Quoted attribute values are the shape a view writes and the one this scanner
+// guarantees. An attribute supplied as a whole template expression
+// (`title=${`Close ${x}`}`) is not covered: the value is a `${…}` hole, so it is
+// masked with the hole, and the generated HTML is unquoted. No view uses that shape.
 const ATTRIBUTE = /\b(aria-label|title|placeholder)\s*=\s*"([^\uE000"]*)"/g
 
 function findingsInCall(relPath, text, call, allowlist, findings) {
@@ -317,36 +421,46 @@ function literalParts(value) {
 }
 
 function findingsInMarkup(relPath, text, chunks, allowlist, findings) {
-  const body = maskedMarkup(text, chunks)
-  for (const match of body.matchAll(TEXT_NODE)) {
-    for (const part of literalParts(match[1])) {
-      const candidate = part.text.trim()
-      if (candidate === '' || !userFacing(candidate)) continue
-      // A tag that ends inside a hole (`<p class="muted" data-key="${…}">`) leaves the
-      // attribute syntax in front of the hole, and it reads as text to a scanner that
-      // only knows `>` and `<`. Attribute values have their own rule above.
-      if (candidate.includes('="')) continue
-      if (allowlist['hardcoded-literal'].includes(candidate)) continue
-      findings.push({
-        file: relPath,
-        line: lineAt(text, match.index + 1 + part.offset),
-        rule: 'hardcoded-literal',
-        detail: `text node ${JSON.stringify(candidate)} is not inside t(…, …)`,
-      })
-    }
+  // Chunks are grouped by the template literal they came from. The root literal and
+  // each template nested in one of its holes are masked independently, so a nested
+  // literal cannot break the outer HOLE marker and its own markup is still read.
+  const groups = new Map()
+  for (const chunk of chunks) {
+    if (!groups.has(chunk.group)) groups.set(chunk.group, [])
+    groups.get(chunk.group).push(chunk)
   }
-  for (const match of body.matchAll(ATTRIBUTE)) {
-    const kind = match[1]
-    for (const part of literalParts(match[2])) {
-      const candidate = part.text.trim()
-      if (candidate === '' || !userFacing(candidate)) continue
-      if (allowlist['hardcoded-literal'].includes(candidate)) continue
-      findings.push({
-        file: relPath,
-        line: lineAt(text, match.index),
-        rule: 'hardcoded-literal',
-        detail: `attribute ${kind} ${JSON.stringify(candidate)} is not inside t(…, …)`,
-      })
+  for (const group of groups.values()) {
+    const body = maskedMarkup(text, group)
+    for (const match of body.matchAll(TEXT_NODE)) {
+      for (const part of literalParts(match[1])) {
+        const candidate = part.text.trim()
+        if (candidate === '' || !userFacing(candidate)) continue
+        // A tag that ends inside a hole (`<p class="muted" data-key="${…}">`) leaves the
+        // attribute syntax in front of the hole, and it reads as text to a scanner that
+        // only knows `>` and `<`. Attribute values have their own rule above.
+        if (candidate.includes('="')) continue
+        if (allowlist['hardcoded-literal'].includes(candidate)) continue
+        findings.push({
+          file: relPath,
+          line: lineAt(text, match.index + 1 + part.offset),
+          rule: 'hardcoded-literal',
+          detail: `text node ${JSON.stringify(candidate)} is not inside t(…, …)`,
+        })
+      }
+    }
+    for (const match of body.matchAll(ATTRIBUTE)) {
+      const kind = match[1]
+      for (const part of literalParts(match[2])) {
+        const candidate = part.text.trim()
+        if (candidate === '' || !userFacing(candidate)) continue
+        if (allowlist['hardcoded-literal'].includes(candidate)) continue
+        findings.push({
+          file: relPath,
+          line: lineAt(text, match.index),
+          rule: 'hardcoded-literal',
+          detail: `attribute ${kind} ${JSON.stringify(candidate)} is not inside t(…, …)`,
+        })
+      }
     }
   }
 }
