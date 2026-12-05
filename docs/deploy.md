@@ -2365,7 +2365,11 @@ receipt shape below the prose names what was refused:
 - a row count that cannot be taken: a `--evidence` path that does not exist or
   is not JSON, or JSON that is neither an array nor an object with a `rows`
   array. The build refuses with `cannot count rows of <path>` instead of signing
-  a guessed `1`.
+  a guessed `1`. `--evidence` follows the rules-path rule: a path that climbs
+  out of `--root` with `..`, or resolves outside it through a symlink, is
+  refused as `evidence-outside-root`, and a directory at that path is refused as
+  not a regular file rather than surfacing `EISDIR`. A row count is only
+  evidence while the tree holds the file it was counted from.
 
 `--root <dir>` checks a tree other than the working directory, and `--verify`
 never reads a key.

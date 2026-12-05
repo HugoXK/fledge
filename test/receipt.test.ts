@@ -392,3 +392,52 @@ test('#1566 verify refuses a linked dist/ instead of answering ok on files outsi
   symlinkSync(join(root, 'elsewhere'), join(root, 'dist'))
   assert.throws(() => verifyReceipt({ root, receipt }), /dist\/ at .* is a symlink/)
 })
+
+test('#1572 a --evidence symlink that resolves outside root is refused by name, not signed', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'fledge-evidence-outside-'))
+  writeFileSync(join(outside, 'evidence.json'), '[{"id":"forged","decision":"promote"}]\n')
+  process.on('exit', () => rmSync(outside, { recursive: true, force: true }))
+  const root = mkdtempSync(join(tmpdir(), 'fledge-evidence-'))
+  process.on('exit', () => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'dist'), { recursive: true })
+  writeFileSync(join(root, 'dist', 'main.js'), 'console.log("main")\n')
+  writeFileSync(join(root, 'rules.json'), '{"rules":[]}\n')
+  symlinkSync(join(outside, 'evidence.json'), join(root, 'evidence.json'))
+  git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 't'); git(root, 'tag', 'v0.0.1')
+  assert.throws(
+    () => buildReceipt({ root, tag: 'v0.0.1', rulesPath: join(root, 'rules.json'), evidencePath: join(root, 'evidence.json') }),
+    /--evidence '.*' resolves outside .* \(evidence-outside-root\)/,
+  )
+})
+
+test('#1572 a --evidence path that climbs out with .. is refused by name', () => {
+  const root = tree()
+  assert.throws(
+    () => buildReceipt({ root, tag: 'v0.6.1', rulesPath: join(root, 'rules.json'), evidencePath: '../outside.json' }),
+    /--evidence '\.\.\/outside\.json' climbs out of .* \(evidence-outside-root\)/,
+  )
+})
+
+test('#1572 a directory at --evidence is refused by name, not EISDIR', () => {
+  const root = tree()
+  mkdirSync(join(root, 'evidence-dir'))
+  assert.throws(
+    () => buildReceipt({ root, tag: 'v0.6.1', rulesPath: join(root, 'rules.json'), evidencePath: join(root, 'evidence-dir') }),
+    /--evidence '.*evidence-dir' is not a regular file, so its rows cannot be counted/,
+  )
+})
+
+test('#1572 a legitimate --evidence inside root still counts rows and digests the file', () => {
+  const root = tree()
+  const text = '[{"id":"p1","decision":"promote"}]\n'
+  const receipt = buildReceipt({ root, tag: 'v0.6.1', rulesPath: join(root, 'rules.json'), evidencePath: join(root, 'evidence.json') })
+  assert.deepEqual(receipt.evidence, { rows: 1, sha256: digest(text) })
+})
+
+test('#1572 a missing --evidence keeps its own refusal, so the new check does not shadow it', () => {
+  const root = tree()
+  assert.throws(
+    () => buildReceipt({ root, tag: 'v0.6.1', rulesPath: join(root, 'rules.json'), evidencePath: join(root, 'absent.json') }),
+    /no evidence file at /,
+  )
+})
