@@ -661,6 +661,116 @@ built for a run that never publishes, plus an ordering assumption nobody checked
 function is what a test drives, with `checkRunPayload` and the `judgedBase` it
 carries, without a token and without a check-run write.
 
+### The approval line (#1503)
+
+The shared guard (`teams/bin/auto-merge.sh:33-39`) greps the pull request body and
+every comment **concatenated**, so one comment that mentions the phrase and
+another that carries the head sha satisfy it. `#1500` merged that way. The
+`approval-line` check is a second net inside this repository: it refuses the same
+tip even when the shared guard is fooled, without editing anything under
+`teams/bin/`.
+
+It publishes exactly one check run, `approval-line`, from
+`.github/workflows/approval-line.yml`, on `pull_request` (`opened`,
+`synchronize`, `reopened`, `ready_for_review`) and on `merge_group`. It does not
+listen for `edited`: `test/prLintWorkflow.test.ts:125` keeps that trigger for
+`pr-lint` alone, so a body edit cannot restart other checks; a line removed after
+a green run is caught on the next push.
+The workflow checks out the **base** commit and runs `scripts/approval-line.mjs`,
+so the matcher, the relay list and the tier rules are the base copies: a pull
+request cannot stub its own evaluator, the same rule the gate-integrity table
+above states.
+
+The line is read one line at a time, never as a blob, and it is exactly:
+
+```
+Owner approval <40-hex head sha> — by <relay identity> <ISO-8601 instant ending in Z> <one-line reason>
+```
+
+`Owner approval (retrospective)` is the one accepted prefix variant. The sha must
+equal the head case-insensitively, and the timestamp must parse to a real
+instant. Only comments are an approval corpus; the pull request body never is,
+whatever identity opened the pull request (`#1555`, amendment 2 of the shape-A
+decision). A line counts only when it sits in a comment whose author is in the
+base policy's relay list (`relay`, or `writers` while no `relay` key exists) and
+is **not** the tip commit's author — the `author.login` of the commit the head
+sha names; when no account is linked, `commit.author.email` is read only if it
+equals the policy's `requiredPassEmail`, or the name is one of the admitted
+`authors` from the base policy (the curated Dev seats, whose `.invalid` addresses
+GitHub cannot link). At T3 a tip that matches none of those has no identity to
+compare, so the check refuses with `api-error` rather than letting a reviewer
+approve work it wrote under an unadmitted name; below T3 the tier requires no
+line and an unattributed tip still passes. A comment whose `updated_at` differs
+from `created_at` is refused, because an approval is written once, not edited
+into place. Tiers below T3 pass without a line; the
+tier is computed from the diff by the base copy of `scripts/lib/risk.mjs`, never
+read from a label. It is `classify()`, the same call the CI gate makes, over the
+`+`/`-` lines alone: the escalations-only half never applies the T3
+`diffPatterns`, so using it would let a T3-by-pattern tip (an added test that
+imports `node:child_process`, the `#1554` shape) clear itself. Context lines are
+stripped because a patch carries three of them and an untouched line is not a
+change. A changed file the API returned without a patch — a binary, or a diff too
+large to inline — refuses with `no-patch` and the path instead of falling
+through to T1/T2.
+
+The pull request that introduces the check cannot decide it: the workflow reads
+the base commit, and that base predates `scripts/approval-line.mjs`. That one run
+prints the bootstrap notice and exits 0, once:
+
+| base carries `scripts/approval-line.mjs` | this pull request's run must |
+|---|---|
+| **no** (the pull request installing the check, and only that one) | print the bootstrap notice, `exit 0` |
+| **yes** (every run after the check merges) | decide, and `exit 1` on a bad approval line |
+
+A required context that can never be green on the pull request installing it is a
+trap, so the installing run is the single deliberate skip instead of a red. As
+landed, this check is green at a T3 tip with no approval line, once, on this pull
+request; `approval-line` must not join `main`'s required contexts until the
+approver-model card lands. From the next pull request on, the matcher comes from
+`main`, where no author can edit it.
+
+The identity a line declares must be the account that wrote the comment: a login
+in the text is a declaration, and the comment's author is the signature, so a
+line naming `HugoXK` inside a comment written by `HugoXK-bot` refuses as
+`impersonated` rather than passing as the owner. Self-approval is decided against
+the tip commit's author, not the pull request opener: a comment whose author is
+that tip author refuses as `pr-author` even when the account is in the relay
+list, while the same account may approve a tip a different identity authored. A
+body has no comment account, so a body line is never an approval regardless of
+who opened the pull request — the matcher does not read the body for the
+approval corpus or for the split-across check.
+
+Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
+
+| Code | Means |
+|---|---|
+| `no-line` | no comment reads as an approval (the body is never a corpus) |
+| `placeholder-line` | the only candidate is a quoted template (`<`, `>`, `hex`, `UTC`) |
+| `wrong-sha` | a well-formed approval line names a sha other than the head |
+| `edited-comment` | the approving comment was edited after it was posted |
+| `pr-author` | the approving comment was written by the tip commit's author |
+| `impersonated` | the approving line names an identity other than the comment's author |
+| `not-relay` | the approving identity is not in the base policy relay list |
+| `bad-timestamp` | the line carries no timestamp that parses to a real instant |
+| `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |
+| `api-error` | a GitHub call failed, or a T3 tip has no admitted author, so the evidence could not be read |
+| `truncated-comments` | the comment list was cut short, so the check judged nothing |
+| `unreadable-body` | the pull request body could not be read |
+| `unreadable-policy` | the base review policy is empty, not JSON, or names no relay |
+| `no-patch` | a changed file arrived without a patch, so its lines could not be classified |
+
+The workflow adds one code of its own, before the matcher runs:
+
+| Code | Means |
+|---|---|
+| `bootstrap-no-matcher` | the base ref predates the matcher, so the run cannot judge anything; this is the one skip, and only the installing pull request sees it |
+
+Every one of the matcher's codes is a refusal, never a pass: a check that cannot
+see the evidence does not clear the tip. Publishing the check is **not** the same as
+making GitHub enforce it — `approval-line` joins `main`'s required contexts only
+in a separate security/Owner step, and a failing run at the tip already makes
+`gh pr checks` nonzero, which `bin/check-verdict.sh` turns into a refusal.
+
 ### Where a published `ci-ok` lands, measured (2026-12-02)
 
 A record of what was observed, with the ids to re-check it. No mechanism is

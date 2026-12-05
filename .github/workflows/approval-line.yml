@@ -1,0 +1,69 @@
+name: Approval line
+
+# #1503: the repo-side net over the shared guard's concatenated greps.
+#
+# `teams/bin/auto-merge.sh:33-39` greps the body plus every comment as one blob,
+# so #1500 merged on a request comment that quoted the template. This workflow
+# publishes one check run, `approval-line`, that refuses a T3 tip without a
+# single, current, unedited approval line by a relay identity.
+#
+# Like `review-gate`, it never checks out the pull request head: the policy, the
+# matcher and the tier rules come from the base ref, so a pull request that stubs
+# `scripts/lib/approval-line.mjs` cannot judge its own tip.
+#
+# Publishing the check is not the same as making GitHub enforce it: `approval-line`
+# joins `main`'s required contexts only in a separate security/Owner step.
+
+on:
+  pull_request:
+    # No `edited`: test/prLintWorkflow.test.ts:125 keeps that trigger for pr-lint
+    # alone, so a body edit cannot restart other checks. A line removed after a
+    # green run is caught on the next push, which is what voids a PASS anyway.
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: approval-line-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  approval-line:
+    name: approval-line
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.repository.default_branch }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Refuse a T3 tip whose approval line is not one line
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The workflow checks the base commit out, and the pull request that
+          # introduces this matcher has a base that predates it: that one run
+          # cannot decide anything. It is the only run allowed to skip, and it
+          # says so — a required context that can never be green on the pull
+          # request installing it is a trap (#1555, Lead ruling 7423508498).
+          # Every later pull request reads the matcher from main, where an author
+          # cannot edit it, which is the point of the base-ref checkout; there the
+          # guard falls through and a bad approval line exits 1.
+          if [ ! -f scripts/approval-line.mjs ] || [ ! -f scripts/lib/approval-line.mjs ]; then
+            echo "approval-line: SKIP — bootstrap-no-matcher: the base ref does not carry the matcher yet"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf 'approval-line: SKIP (bootstrap)\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+          node scripts/approval-line.mjs
