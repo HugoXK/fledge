@@ -232,19 +232,42 @@ export function templateChunks(text) {
     if (!REGEX_KEYWORDS.has(text.slice(start, cursor + 1))) return true
     return isMemberName(start)
   }
+  // A run of postfix `!`, `++` and `--` ends an expression when the token before
+  // the run does. Comments and whitespace may sit between the run and the slash
+  // (#1605), but a line break or a control-header `)` starts a new statement, so
+  // the `!` there is the prefix operator instead of a non-null assertion.
+  const postfixEndsExpression = (position) => {
+    let cursor = position
+    while (cursor >= 0) {
+      const char = text[cursor]
+      if (char === '!') {
+        let start = cursor
+        while (start > 0 && text[start - 1] === '!') start--
+        const before = previousIndex(start)
+        if (before < 0) return false
+        if (text.slice(before + 1, start).includes('\n')) return false
+        if (text[before] === ')' && controlEnds.has(before)) return false
+        cursor = before
+        continue
+      }
+      if ((char === '+' || char === '-') && text[cursor - 1] === char) {
+        cursor = previousIndex(cursor - 1)
+        continue
+      }
+      break
+    }
+    return endsExpression(cursor)
+  }
   const regexAllowed = () => {
     const cursor = previousIndex(index)
     if (cursor < 0) return true
     const char = text[cursor]
     // #1605: `n!`, `i++` and `i--` end an expression, so a `/` after one divides.
-    // Looking through the comment at the token *before* the operator tells a
-    // postfix operator from the same character used as a prefix (`!/x/`,
-    // `++i / 2`). Without this, the comment jump landed on the operator, the
-    // slash read as a regex and the rest of the line — including its template
-    // literal — vanished, so an untranslated string passed.
-    if (char === '!') return !endsExpression(previousIndex(cursor))
+    // A comment between the run and the slash cannot change that. The run is
+    // consumed as a whole (`n!!`, `n!!!`), and a prefix `!` stays a regex prefix.
+    if (char === '!') return !postfixEndsExpression(cursor)
     if ((char === '+' || char === '-') && text[cursor - 1] === char) {
-      return !endsExpression(previousIndex(cursor - 1))
+      return !postfixEndsExpression(cursor)
     }
     if ('(,=:[!&|?{};+-*%<>~^'.includes(char)) return true
     // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
@@ -258,6 +281,28 @@ export function templateChunks(text) {
       return REGEX_KEYWORDS.has(text.slice(start, cursor + 1))
     }
     return false
+  }
+  // A `)` that closes an `if`/`for`/`while`/`switch`/`catch`/`with` header ends a
+  // statement head, so a `!` after it is a prefix operator even when no space
+  // separates them (#1605 review 6205310353). The forward loop skips strings,
+  // regexes, comments and template text, so only code parentheses are tracked.
+  const CONTROL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with'])
+  const controlParens = []
+  const controlEnds = new Set()
+  const trackParen = (char) => {
+    if (char === '(') {
+      const before = previousIndex(index)
+      let control = false
+      if (before >= 0 && /[A-Za-z_$]/.test(text[before])) {
+        let start = before
+        while (start >= 0 && /[\w$]/.test(text[start])) start--
+        start += 1
+        control = CONTROL_KEYWORDS.has(text.slice(start, before + 1)) && !isMemberName(start)
+      }
+      controlParens.push(control)
+      return
+    }
+    if (char === ')' && controlParens.pop() === true) controlEnds.add(index)
   }
   // A template literal opened inside a `${…}` hole is source, not part of the outer
   // markup, but its literal text can still be user-facing (`<b>Saved</b>`). It gets
@@ -336,6 +381,7 @@ export function templateChunks(text) {
         skipRegex()
         continue
       }
+      trackParen(char)
       index++
       continue
     }
@@ -394,6 +440,7 @@ export function templateChunks(text) {
       skipRegex()
       continue
     }
+    trackParen(char)
     if (char === '.') frame.lastDot = index
     if (char === '{') frame.depth++
     else if (char === '}') {

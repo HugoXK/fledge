@@ -35,6 +35,12 @@ function first(report: I18nReport): I18nFinding {
 
 const view = (body: string): Record<string, string> => ({ 'src/views/sample.ts': body })
 
+// A view with user-facing text on both sides of a hole that runs `body`, so a
+// hidden template shows up as a missing `Hello` or `Welcome` finding (#1605).
+const holeView = (body: string): string =>
+  `export const card = (i: number): string => \`<p>Hello \${(() => { ${body} })()} Welcome \${i}</p>\`\n`
+
+
 test('an empty English argument fails, and only on that rule', async () => {
   const root = fixture(view("export const card = (t: Translate): string => `<button>${t('保存', '')}</button>`\n"))
   const report = await checkI18n({ root, allowlist: emptyAllowlist() })
@@ -329,6 +335,58 @@ test('a property named delete before a comment is still division', async () => {
   assert.equal(report.findings.length, 2, details.join('\n'))
   assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
   assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+})
+
+// #1605 review 6205310353: the card's `n!!` fixture was still hidden, because the
+// scan stopped at the first `!` and read the second one as a prefix. A run of
+// postfix operators ends an expression, so the slash after the run divides.
+test('a run of postfix operators before the slash is division', async (t) => {
+  const shapes: Array<[string, string]> = [
+    ['n!! with a block comment', 'const n: number | undefined = 4; return n!! /* keep */ / 2'],
+    ['n!!! with a block comment', 'const n: number | undefined = 4; return n!!! /* keep */ / 2'],
+    ['n!!!! without a comment', 'const n: number | undefined = 4; return n!!!! / 2'],
+    ['x!! divided by y', 'const x: number | undefined = 8; const y = 2; return x!! /* c */ / y'],
+    ['n! with a block comment', 'const n: number | undefined = 4; return n! /* keep */ / 2'],
+    ['n! with no comment', 'const n: number | undefined = 4; return n! / 2'],
+    // TypeScript accepts whitespace before a postfix assertion (`n ! / 2`, tsc
+    // rc 0), so the spaced shape is pinned as division too, not as a regex.
+    ['n ! spaced', 'const n: number | undefined = 4; return n ! / 2'],
+  ]
+  for (const [name, body] of shapes) {
+    await t.test(name, async () => {
+      const report = await checkI18n({ root: fixture(view(holeView(body))), allowlist: emptyAllowlist() })
+      const details = report.findings.map((finding) => finding.detail).join('\n')
+      assert.equal(report.findings.length, 2, `${name}: ${details}`)
+      assert.ok(details.includes('text node "Hello"'), `${name}: ${details}`)
+      assert.ok(details.includes('text node "Welcome"'), `${name}: ${details}`)
+    })
+  }
+})
+
+// #1605 review 6205310353: a prefix `!` at statement position was read as a
+// postfix assertion, so a regex containing a quote, brace, backtick or `\/`
+// started a string and swallowed the rest of the line.
+test('a prefix at statement position still opens its regex', async (t) => {
+  const shapes: Array<[string, string]> = [
+    ["if (s) !/'/", "const s = 'x'; if (s) !/'/.test(s); return 1"],
+    ["if (s) !/}/", "const s = 'x'; if (s) !/}/.test(s); return 1"],
+    ['if (s) !/`/', "const s = 'x'; if (s) !/`/.test(s); return 1"],
+    ['if (s) !/\\//', "const s = 'x'; if (s) !/\\//.test(s); return 1"],
+    ["if (s)!/'/' with no space", "const s = 'x'; if (s)!/'/.test(s); return 1"],
+    ["f() then a newline", "const s = 'x'; const f = (): number => 1; f()\n!/'/.test(s); return 1"],
+    ["a[0] then a newline", "const s = 'x'; const a = [1]; a[0]\n!/'/.test(s); return 1"],
+    ["an identifier then a newline", "const s = 'x'; const n = 1; n\n!/'/.test(s); return 1"],
+    ["a number literal then a newline", "const s = 'x'; 1\n!/'/.test(s); return 1"],
+  ]
+  for (const [name, body] of shapes) {
+    await t.test(name, async () => {
+      const report = await checkI18n({ root: fixture(view(holeView(body))), allowlist: emptyAllowlist() })
+      const details = report.findings.map((finding) => finding.detail).join('\n')
+      assert.equal(report.findings.length, 2, `${name}: ${details}`)
+      assert.ok(details.includes('text node "Hello"'), `${name}: ${details}`)
+      assert.ok(details.includes('text node "Welcome"'), `${name}: ${details}`)
+    })
+  }
 })
 
 test('code between the dot and a keyword still opens a regex', async () => {
