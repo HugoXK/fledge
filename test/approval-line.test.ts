@@ -81,7 +81,9 @@ test('AC4: a line-anchored, sha-matched, timestamped line passes', () => {
 
 test('AC4: the retrospective variant is a legal line', () => {
   const line = `Owner approval (retrospective) ${HEAD} — by HugoXK ${WHOLE} written after the fact`
-  const result = judge({ body: line })
+  // A body line is signed by the opener, so this one is written by the pull
+  // request HugoXK opened (B1): the retrospective variant is otherwise unchanged.
+  const result = judge({ prAuthor: 'HugoXK', body: line })
   assert.equal(result.ok, true)
   assert.equal(result.author, 'HugoXK')
 })
@@ -138,10 +140,42 @@ test('B3: the same line authored by the identity it names still passes', () => {
   assert.equal(result.author, 'HugoXK')
 })
 
-test('B3: the body route stays exempt, because a body has no comment account', () => {
-  const result = judge({ prAuthor: 'dependabot[bot]', body: approval(HEAD, 'HugoXK') })
+test('B1: a Dev-authored body line naming the relay is refused as impersonated', () => {
+  // #1555: the body route skipped both identity checks, so a Dev could type the
+  // grammar into the PR body and satisfy a T3 tip with no relay identity writing
+  // anything. A body's only account is its opener, so this line is the Dev
+  // declaring the owner, not the owner approving.
+  const result = judge({ prAuthor: 'Fledge Platform Dev-1', body: approval(HEAD, 'HugoXK') })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.IMPERSONATED)
+  assert.match(result.reason, /did not write/i)
+})
+
+test('B1: a Dev-authored body line naming the Dev is refused as not-relay', () => {
+  // The declared identity is a login (`\S+`), so the opener's own login here is
+  // `fledge-dev-1`: still outside the relay list, so it refuses as not-relay.
+  const result = judge({
+    prAuthor: 'fledge-dev-1',
+    body: approval(HEAD, 'fledge-dev-1'),
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NOT_RELAY)
+  assert.match(result.reason, /relay/i)
+})
+
+test('B1: a body line on a pull request the relay identity itself opened still approves', () => {
+  // The body route survives only where it is a real signature: the opener is in
+  // the relay list and the line names that same opener.
+  const result = judge({ prAuthor: 'HugoXK', body: approval(HEAD, 'HugoXK') })
   assert.equal(result.ok, true)
   assert.equal(result.where, 'body')
+  assert.equal(result.author, 'HugoXK')
+})
+
+test('B1: a body line cannot name a relay other than the opener', () => {
+  const result = judge({ prAuthor: 'HugoXK', body: approval(HEAD, 'HugoXK-bot') })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.IMPERSONATED)
 })
 
 test('B3: the opener declaring itself is pr-author, the stronger statement', () => {
@@ -280,9 +314,11 @@ test('AC11: the refusal codes are exported and named in the docs', () => {
 })
 
 test('the body and the comments are read as lines, not as one document', () => {
-  // A valid line in the PR body passes even when a later comment quotes a template.
+  // A valid line in the relay-opened PR body passes even when a later comment
+  // quotes a template.
   const result = judge({
-    body: approval(HEAD),
+    prAuthor: 'HugoXK',
+    body: approval(HEAD, 'HugoXK'),
     comments: [comment('HugoXK-bot', 'Owner approval <sha> — by <who> <time> <why>')],
   })
   assert.equal(result.ok, true)

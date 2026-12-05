@@ -649,13 +649,15 @@ Owner approval <40-hex head sha> — by <relay identity> <ISO-8601 instant endin
 
 `Owner approval (retrospective)` is the one accepted prefix variant. The sha must
 equal the head case-insensitively, and the timestamp must parse to a real
-instant. A line counts only when it sits in the PR body or in a comment whose
-author is in the base policy's relay list (`relay`, or `writers` while no
-`relay` key exists) and is **not** the pull request author; a comment whose
-`updated_at` differs from `created_at` is refused, because an approval is written
-once, not edited into place. Tiers below T3 pass without a line; the tier is
-computed from the diff by the base copy of `scripts/lib/risk.mjs`, never read
-from a label. It is `classify()`, the same call the CI gate makes, over the
+instant. A line counts only when it sits in a comment whose author is in the
+base policy's relay list (`relay`, or `writers` while no `relay` key exists) and
+is **not** the pull request author, or in the body of a pull request that relay
+identity itself opened (`#1555`: the body has no comment account, so the opener
+is its signature and a Dev-authored body line is not an approval); a comment
+whose `updated_at` differs from `created_at` is refused, because an approval is
+written once, not edited into place. Tiers below T3 pass without a line; the
+tier is computed from the diff by the base copy of `scripts/lib/risk.mjs`, never
+read from a label. It is `classify()`, the same call the CI gate makes, over the
 `+`/`-` lines alone: the escalations-only half never applies the T3
 `diffPatterns`, so using it would let a T3-by-pattern tip (an added test that
 imports `node:child_process`, the `#1554` shape) clear itself. Context lines are
@@ -680,13 +682,16 @@ request; `approval-line` must not join `main`'s required contexts until the
 approver-model card lands. From the next pull request on, the matcher comes from
 `main`, where no author can edit it.
 
-The identity a comment line declares must be that comment's own account: a login
-in the text is a declaration, and the comment's author is the signature, so a line
+The identity a line declares must be the account that wrote it: a login in the
+text is a declaration, and the writing account is the signature, so a line
 naming `HugoXK` inside a comment written by `HugoXK-bot` refuses as
-`impersonated` rather than passing as the owner. The pull request body is exempt
-from that comparison — a body has no comment account — and that exemption is the
-approver-model decision (a body line by an identity the base policy trusts), not
-a hole in the comment rule.
+`impersonated` rather than passing as the owner. A pull request body has no
+comment account, so its only account is the pull request's own author: a body
+line is accepted only when that opener is a relay identity and the line names
+that same opener. A body line on a pull request opened by anyone else — a Dev, a
+bot — refuses as `impersonated` when it names another identity and `not-relay`
+when it names its own author, so typing the grammar into the body is never a
+signature no relay wrote.
 
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 
@@ -697,7 +702,7 @@ Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 | `wrong-sha` | a well-formed approval line names a sha other than the head |
 | `edited-comment` | the approving comment was edited after it was posted |
 | `pr-author` | the approving comment was written by the pull request author |
-| `impersonated` | the approving comment names an identity other than its own author |
+| `impersonated` | the approving line names an identity other than the account that wrote it (a comment's author, or the body's opener) |
 | `not-relay` | the approving identity is not in the base policy relay list |
 | `bad-timestamp` | the line carries no timestamp that parses to a real instant |
 | `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |

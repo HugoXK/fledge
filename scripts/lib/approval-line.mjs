@@ -200,16 +200,23 @@ export function matchApprovalLine(input) {
         refusals.add(APPROVAL_REFUSALS.WRONG_SHA)
         continue
       }
-      // The comment's own account must be the identity the line names: a login in
-      // the text is a declaration, and `entry.author` is the signature. The body
-      // route has no account, so it stays exempt (AC6).
-      if (entry.where !== 'body' && !sameLogin(entry.author, who)) {
+      // The account that wrote the words must be the identity the line names: a
+      // login in the text is a declaration, and the account is the signature. A
+      // comment's account is `entry.author`; a body has no comment account, so
+      // its only account is the pull request's own author. A body line is
+      // therefore accepted only when the opener is a relay identity and the line
+      // names that same opener — a Dev typing the grammar into the body is
+      // refused here, not trusted as a relay that wrote nothing.
+      const signer = entry.where === 'body' ? input.prAuthor : entry.author
+      if (!sameLogin(signer, who)) {
         refusals.add(APPROVAL_REFUSALS.IMPERSONATED)
         if (sameLogin(who, input.prAuthor)) refusals.add(APPROVAL_REFUSALS.PR_AUTHOR)
         continue
       }
       // The requester is the one identity guaranteed to be able to write the
       // phrase next to the sha, so it is refused before the relay list is read.
+      // The body route has already bound `who` to the opener above, so this
+      // refusal is the comment rule: a comment author never approves its own tip.
       if (entry.where !== 'body' && sameLogin(who, input.prAuthor)) {
         refusals.add(APPROVAL_REFUSALS.PR_AUTHOR)
         continue
@@ -247,7 +254,7 @@ function reasonFor(code, head) {
     case APPROVAL_REFUSALS.EDITED_COMMENT:
       return 'the approving comment was edited after it was posted'
     case APPROVAL_REFUSALS.IMPERSONATED:
-      return 'the approval line names an identity that did not write the comment carrying it'
+      return 'the approval line names an identity that did not write the body or comment carrying it'
     case APPROVAL_REFUSALS.PR_AUTHOR:
       return 'the approving comment was written by the pull request author'
     case APPROVAL_REFUSALS.NOT_RELAY:
