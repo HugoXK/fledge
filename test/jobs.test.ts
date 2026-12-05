@@ -4449,3 +4449,25 @@ test('a job that violates its sealed instruction contract is refused the merge',
     await github.close()
   }
 })
+
+test('a stopped service issues no lease renewal against a closed store', async (t) => {
+  // #1585: a dispatch starts a lease heartbeat. A test that finishes the job
+  // with a raw store update and closes the store leaves that timer running, and
+  // its next tick used to query the closed handle and surface as asynchronous
+  // activity after the test ended. Mock timers make that tick deterministic
+  // instead of depending on a >60 s run.
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'capture', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'leak-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_leak', userId: user.id, owner: 'o', name: 'leak', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const enqueued = await jobs.enqueue(repo, 'manual')
+    assert.equal(enqueued.ok, true)
+    store.updateJob(enqueued.job!.id, { status: 'succeeded', finished_at: new Date().toISOString() })
+  } finally {
+    store.close()
+  }
+  assert.doesNotThrow(() => t.mock.timers.tick(5 * 60_000), 'the lease heartbeat must not query a closed store')
+})
