@@ -146,7 +146,33 @@ export function templateChunks(text) {
   // else between them is code. `lastDot` is recorded by the main loop, which
   // already skips comments, strings, regex literals and template text, so a dot
   // inside any of those is never a candidate (review 6203830951 T1).
-  const COMMENT_GAP = /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/
+  // True when `gap` is only whitespace and comments — the text allowed between
+  // a property dot and its member name. This is a hand-written scan on purpose:
+  // the obvious regex nests a `*` inside a `*`, and CodeQL rightly reports that
+  // as js/redos on this line (run 47535319997).
+  const isCommentGap = (gap) => {
+    let i = 0
+    while (i < gap.length) {
+      if (/\s/.test(gap[i])) {
+        i++
+        continue
+      }
+      if (gap[i] === '/' && gap[i + 1] === '/') {
+        const newline = gap.indexOf('\n', i + 2)
+        if (newline < 0) return true
+        i = newline + 1
+        continue
+      }
+      if (gap[i] === '/' && gap[i + 1] === '*') {
+        const close = gap.indexOf('*/', i + 2)
+        if (close < 0) return false
+        i = close + 2
+        continue
+      }
+      return false
+    }
+    return true
+  }
   const regexAllowed = () => {
     let cursor = index - 1
     while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
@@ -169,7 +195,7 @@ export function templateChunks(text) {
         exprFrame.kind === 'expr' &&
         exprFrame.lastDot >= 0 &&
         exprFrame.lastDot < start &&
-        COMMENT_GAP.test(text.slice(exprFrame.lastDot + 1, start))
+        isCommentGap(text.slice(exprFrame.lastDot + 1, start))
       ) {
         return false
       }
