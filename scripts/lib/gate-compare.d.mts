@@ -24,6 +24,10 @@ export interface GateCompareResult {
 
 export declare const GATE_COMPARE_FILE: string
 export declare const GATE_COMPARE_ALLOWED_KEYS: readonly ['timeout-minutes']
+export declare const GATE_COMPARE_STRENGTHENING_SHELLS: readonly [
+  'bash',
+  'bash --noprofile --norc -eo pipefail {0}',
+]
 export declare const REQUIRED_EVALUATOR: string
 export declare const AGGREGATE_JOB: string
 export declare const AGGREGATE_JOBS: readonly string[]

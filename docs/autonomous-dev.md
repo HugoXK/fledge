@@ -848,9 +848,21 @@ block is a refusal too. Inside `jobs:` every key of every required job must
 match, and `name:` is *not* allowlisted: it is the value the publisher matches
 against the required list, so a required display name belongs to exactly one job,
 and a second job claiming it is refused as a collision (a matrix-shaped name such
-as `test (${{ matrix.node }})` is reserved by its literal prefix). Only
-`timeout-minutes:` is allowlisted, because it cannot flip a conclusion. `steps:`
-is the one key that may grow, and only at its end: the base steps must stay a
+as `test (${{ matrix.node }})` is reserved by its literal prefix). The one
+allowlisted job key is `timeout-minutes:`, because it cannot flip a conclusion.
+A step may also gain or change `shell:`, but only to one of two byte-exact
+values: the literal `bash` and `bash --noprofile --norc -eo pipefail {0}`
+(#1323). Both select a shell that fails the step on the first failing command of
+a pipeline — `bash` is the runner's `--noprofile --norc -eo pipefail {0}` — so
+the change can only strengthen a step. The value is compared byte for byte,
+never by prefix or substring: a template with a command appended (`... || true`,
+`...; exit 0`), a weaker shell (`sh`, `true {0}`, `bash -e {0}`), a quoted or
+differently spelled value is refused. Every other key of that step — `name:`,
+`run:`, `if:`, `with:`, `env:`, `uses:`, `working-directory:` — must stay
+byte-identical, and the step keeps its position. The residual is stated, not
+hidden: the allowlist names the two values as strengthening-only; the comparator
+does not prove what the shell does at run time. `steps:` is the one key that may
+grow, and only at its end: the base steps must stay a
 prefix of the head's list — unchanged, in the same order and at the same
 position — so a step added after the last base step is allowed, while a step
 removed, changed, reordered or inserted before or between base steps is refused
@@ -861,9 +873,12 @@ explicit: the comparator cannot allow an arbitrary pre-step, because it cannot
 judge what a new first step does before the gate, so a genuinely needed pre-step
 has to come from the base tree itself, not from the head being compared. The
 aggregate is checked separately rather than as a required job, and it is pinned
-the same way: every key the base tree sets has to match (only `timeout-minutes:`
-is allowlisted), its steps have to stay a prefix, and the evaluator step and the
-`path: base` checkout have to survive in place. That order is the point — a step
+the same way: every key the base tree sets has to match (only
+`timeout-minutes:` is allowlisted; the step-level `shell:` allowance above does
+not reach this job), its steps have to match the base exactly — none added,
+removed, reordered or rewritten, so a `shell:` change on the evaluator step is
+refused like any other one — and the evaluator step and the `path: base`
+checkout have to survive in place. That order is the point — a step
 inserted between the checkout and the evaluator could rewrite the evaluator it is
 about to run, so pinning the command string alone is not enough. A step added
 after the last base step cannot change what the base steps read, but it can
