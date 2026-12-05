@@ -233,7 +233,7 @@ jobs:
             const publishedTags = JSON.parse(readFileSync(TMP + "/published-tags.json", "utf8"))
             // #1557: the tag job in this same run may have just dispatched the
             // publish for the newest tag. The list is admitted only as an
-            // in-flight run inside the planner's window; a finished run that
+            // in-flight run inside the planner time window; a finished run that
             // left no Release keeps the refusal.
             const publishRuns = JSON.parse(readFileSync(TMP + "/publish-runs.json", "utf8"))
             if (existsSync(TMP + "/publish-runs-unreadable")) {
