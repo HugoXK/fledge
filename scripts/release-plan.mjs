@@ -12,6 +12,35 @@ import { nextReleaseVersion } from './lib/release-version.mjs'
 
 export const MIN_PRS = 10
 export const MIN_FEATURES = 5
+// #1557: how recently a publish run must have been created to still be the
+// release this run is watching. Long enough for a queued run to start, short
+// enough that a run hung overnight cannot turn the broken-chain guard off.
+export const PUBLISH_IN_FLIGHT_MS = 15 * 60 * 1000
+
+// The statuses a workflow run reports while it has not finished. `release.yml`
+// is dispatched with `--ref <tag>`, so a run's head branch is the tag it
+// publishes; only a run for this tag, still in one of these states and created
+// inside the window, explains an absent Release. A finished run that produced no
+// Release is the failed publish the planner's refusal exists for.
+const PUBLISH_IN_FLIGHT = new Set(['queued', 'in_progress', 'requested', 'waiting', 'pending'])
+
+function inFlightPublish(runs, tag, now) {
+  if (!Array.isArray(runs) || typeof tag !== 'string' || tag === '') return null
+  // The planner has no clock. A caller that does not say when "now" is cannot
+  // judge the run's age, so it gets the conservative answer: no in-flight
+  // publish, and the tag keeps its refusal.
+  const at = Date.parse(typeof now === 'string' ? now : '')
+  if (Number.isNaN(at)) return null
+  for (const run of runs) {
+    if (String(run?.tag ?? '') !== tag) continue
+    if (!PUBLISH_IN_FLIGHT.has(String(run?.status ?? ''))) continue
+    const createdAt = String(run?.createdAt ?? '')
+    const created = Date.parse(createdAt)
+    if (Number.isNaN(created) || at - created > PUBLISH_IN_FLIGHT_MS) continue
+    return { status: String(run.status), createdAt }
+  }
+  return null
+}
 
 // "feat: x", "feat(ui): x", "feature: x", "feature(scope): x". A conventional
 // `feat!:` is deliberately not matched: the rule names those two prefixes, and
@@ -85,6 +114,8 @@ export function planRelease(input) {
     crossCheck,
     lastTagCommittedAt,
     releaseAt,
+    publishRuns,
+    now,
   } = input ?? {}
 
   // The planner is told how many fragments exist, not what they are called. The
@@ -123,6 +154,14 @@ export function planRelease(input) {
   })
   const nextVersion = next.version
 
+  // #1557: the tag job of this same workflow run writes the tag and dispatches
+  // `release.yml` at it, so the plan job reads the tag list before the Release
+  // exists. An absent Release is only a broken chain when nothing is publishing
+  // that tag; a run still in flight is the publish, not the defect.
+  const lastTagUnreleased =
+    typeof lastTag === 'string' && lastTag !== '' && published !== null && !published.has(lastTag) && !abandoned.has(lastTag)
+  const publish = lastTagUnreleased ? inFlightPublish(publishRuns, lastTag, now) : null
+
   const tokens = []
   if (nextVersion === '') tokens.push('invalid-version')
   else if (lastTag !== `v${packageVersion}`) tokens.push('version-tag-mismatch')
@@ -131,8 +170,12 @@ export function planRelease(input) {
   // vanished from the release feed. The tag is either published or recorded as
   // abandoned in `docs/releases/abandoned.json`; anything else fails closed and
   // names the tag, so the gap is a decision rather than an accident.
-  else if (typeof lastTag === 'string' && lastTag !== '' && published !== null && !published.has(lastTag) && !abandoned.has(lastTag)) {
-    tokens.push(`unreleased-tag: ${lastTag} has no GitHub Release; publish it or record it abandoned in docs/releases/abandoned.json`)
+  else if (lastTagUnreleased) {
+    if (publish === null) {
+      tokens.push(`unreleased-tag: ${lastTag} has no GitHub Release; publish it or record it abandoned in docs/releases/abandoned.json`)
+    } else {
+      tokens.push(`publishing-tag: ${lastTag} has no GitHub Release yet; its publish run is ${publish.status} (created ${publish.createdAt})`)
+    }
   }
   else if (tags.includes(`v${nextVersion}`)) tokens.push('tag-exists')
   else if (openReleasePr === true) tokens.push('open-release-pr')
