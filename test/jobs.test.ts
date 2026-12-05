@@ -4,7 +4,7 @@ import { Store, formatReviewOutcomeDetail, parseReviewOverrideDetail } from '../
 import type { JobRow, RepoRow, WorkItemRow } from '../src/db.js'
 import { InstanceManager } from '../src/flybot/instances.js'
 import { PLAYBOOK_VERSION, playbookFingerprint } from '../src/flybot/playbook.js'
-import { Jobs } from '../src/jobs/service.js'
+import { Jobs, type FollowUpRequest, type FollowUpResult } from '../src/jobs/service.js'
 import { buildCarryOver, buildRunDigest, classifyOutput, decideNextJob, failureStreak, isMetaTitle, lastDurationMs } from '../src/jobs/continuity.js'
 import type { CarryOverLinkState, CarryOverReader, SchedulerState } from '../src/jobs/continuity.js'
 import type { Runner, RunnerContext } from '../src/jobs/runner.js'
@@ -4470,4 +4470,135 @@ test('a stopped service issues no lease renewal against a closed store', async (
     store.close()
   }
   assert.doesNotThrow(() => t.mock.timers.tick(5 * 60_000), 'the lease heartbeat must not query a closed store')
+})
+
+// #1603: `releasePendingFollowupsLocked` deleted a parked row before replaying
+// it, so every refusal except JOB_ACTIVE lost the reviewer's request. The outcome
+// now decides the row: success deletes it, a permanent refusal deletes it with an
+// audit row, and everything else — a retryable refusal or a throw — restores it.
+const parkedFollowUp = (overrides: Partial<FollowUpRequest> = {}): FollowUpRequest => ({
+  prUrl: 'https://github.com/o/pr/pull/1',
+  branch: 'fledge/fix',
+  reason: 'review requested changes',
+  headSha: 'abc',
+  ...overrides,
+})
+
+function releaseHarness(login: string): { store: Store; jobs: Jobs; repo: RepoRow; user: { id: string } } {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const runner: Runner = { name: 'capture', async run() { return { status: 'running' } } }
+  const jobs = new Jobs(store, config, runner, new MemoryMailer())
+  const user = makeUser(store, { login, status: 'approved' })
+  const repo = store.createRepo({ id: `repo_${login}`, userId: user.id, owner: 'o', name: 'pr', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+  return { store, jobs, repo, user }
+}
+
+test('#1603 AC 1: JOB_ACTIVE still restores the row for the next pass', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-active')
+  try {
+    const key = `pending_followup:${repo.id}:active`
+    const value = JSON.stringify(parkedFollowUp())
+    store.setSetting(key, value)
+    const calls: FollowUpRequest[] = []
+    jobs.followUp = async (_repo, input) => {
+      calls.push(input)
+      return { ok: false, error: 'busy', code: 'JOB_ACTIVE' } as FollowUpResult
+    }
+    await jobs.tick()
+    assert.equal(store.getSetting(key), value, 'a busy repository keeps the request')
+    await jobs.tick()
+    assert.equal(calls.length, 2, 'the next pass replays the parked request')
+    assert.equal(store.getSetting(key), value)
+  } finally {
+    store.close()
+  }
+})
+
+test('#1603 AC 2: a retryable refusal keeps the row byte-identical and the next pass replays it', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-retryable')
+  try {
+    const key = `pending_followup:${repo.id}:retryable`
+    const value = JSON.stringify(parkedFollowUp())
+    store.setSetting(key, value)
+    const calls: FollowUpRequest[] = []
+    jobs.followUp = async (_repo, input) => {
+      calls.push(input)
+      return { ok: false, error: 'no budget', code: 'budget-exceeded' } as unknown as FollowUpResult
+    }
+    await jobs.tick()
+    assert.equal(store.getSetting(key), value, 'a retryable refusal is not a silent drop')
+    assert.equal(store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped').length, 0, 'a retryable refusal records no drop')
+    await jobs.tick()
+    assert.equal(calls.length, 2, 'the next release pass calls followUp again')
+    assert.deepEqual(calls[1], calls[0], 'the replay carries the same input')
+    assert.equal(store.getSetting(key), value)
+  } finally {
+    store.close()
+  }
+})
+
+test('#1603 AC 3: a permanent refusal deletes the row and records one audit row naming the code', async () => {
+  for (const code of ['BRANCH_INVALID', 'DUPLICATE_FOLLOWUP', 'REVISION_BUDGET'] as const) {
+    const { store, jobs, repo, user } = releaseHarness(`followup-${code.toLowerCase()}`)
+    try {
+      const key = `pending_followup:${repo.id}:permanent`
+      store.setSetting(key, JSON.stringify(parkedFollowUp()))
+      jobs.followUp = async () => ({ ok: false, error: 'permanent', code }) as FollowUpResult
+      await jobs.tick()
+      assert.equal(store.getSetting(key), undefined, `${code} drops the row`)
+      const dropped = store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped' && row.user_id === user.id)
+      assert.equal(dropped.length, 1, `${code} records exactly one audit row`)
+      assert.ok((dropped[0]?.detail ?? '').includes(code), `${code} is named in the detail: ${dropped[0]?.detail ?? ''}`)
+      assert.ok((dropped[0]?.detail ?? '').includes(repo.id), 'the audit row names the repository')
+    } finally {
+      store.close()
+    }
+  }
+})
+
+test('#1603 AC 4: a throwing followUp keeps its row, records nothing and the loop reaches the next row', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-throws')
+  try {
+    const first = `pending_followup:${repo.id}:a-throws`
+    const second = `pending_followup:${repo.id}:b-queues`
+    const firstValue = JSON.stringify(parkedFollowUp({ prUrl: 'https://github.com/o/pr/pull/5' }))
+    const secondValue = JSON.stringify(parkedFollowUp({ prUrl: 'https://github.com/o/pr/pull/6' }))
+    store.setSetting(first, firstValue)
+    store.setSetting(second, secondValue)
+    const calls: string[] = []
+    jobs.followUp = async (_repo, input) => {
+      calls.push(input.prUrl)
+      if (input.prUrl.endsWith('/5')) throw new Error('boom')
+      return { ok: true } as FollowUpResult
+    }
+    await jobs.tick()
+    assert.deepEqual(calls, ['https://github.com/o/pr/pull/5', 'https://github.com/o/pr/pull/6'], 'the loop continues past the throw')
+    assert.equal(store.getSetting(first), firstValue, 'a throw keeps the row')
+    assert.equal(store.getSetting(second), undefined, 'the next row still queues and is removed')
+    assert.equal(store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped').length, 0, 'a throw records no drop')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1603 AC 5: an unparseable row and a row for a missing repository are still dropped', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-dropped')
+  try {
+    const badJson = `pending_followup:${repo.id}:bad-json`
+    const missingRepo = 'pending_followup:repo_missing:1'
+    store.setSetting(badJson, 'not json')
+    store.setSetting(missingRepo, JSON.stringify(parkedFollowUp()))
+    const calls: FollowUpRequest[] = []
+    jobs.followUp = async (_repo, input) => {
+      calls.push(input)
+      return { ok: true } as FollowUpResult
+    }
+    await jobs.tick()
+    assert.equal(store.getSetting(badJson), undefined, 'an unparseable row can never succeed, so it is dropped')
+    assert.equal(store.getSetting(missingRepo), undefined, 'a row for a missing repository is dropped')
+    assert.equal(calls.length, 0, 'neither row reaches followUp')
+  } finally {
+    store.close()
+  }
 })
