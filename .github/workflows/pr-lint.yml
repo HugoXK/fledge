@@ -8,10 +8,13 @@ name: pr-lint
 # `review-gate` itself on a body edit, which is exactly the check that must not
 # move for a reason that is not a review. So the lint owns its own workflow and
 # its own activity types, and every other workflow here keeps the default three.
+# #1511: `risk:*` is advisory and this lint is what refuses a label that
+# disagrees with the diff, so a label write must repaint the check that reads it;
+# otherwise a wrong label written after the last push stays green.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
 
 # Default-deny, as in every other workflow here: the lint reads the body and the
 # diff through the API and writes nothing but its own check run.
