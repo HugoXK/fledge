@@ -67,6 +67,20 @@ test('at phone widths the header is a fixed height, not a wrapped block', () => 
   assert.match(phone, /\.top\[data-nav-open="true"\]\s+\.nav\s*\{[^}]*display:\s*flex/, 'the toggle must reveal the same navigation it hides')
 })
 
+test('the phone header row has no room for the palette trigger', () => {
+  // #950 spent the 359px band's slack to keep the 320px reflow width: brand,
+  // theme, language, account and the 44px toggle already consume the row. The
+  // palette trigger (#1237) is a sixth 44px target, and the matrix measured the
+  // row at 416px inside a 360px viewport until it left this band. Ctrl+K still
+  // opens the palette, so the surface is unchanged for a keyboard reader.
+  const css = cssText()
+  assert.match(
+    css,
+    /@media \(max-width: 640px\)[\s\S]*?\.palette-slot\s*\{\s*display:\s*none/,
+    'the palette trigger must leave the phone header row; it overflows the 320px reflow width',
+  )
+})
+
 test('the toggle script keeps aria-expanded, Escape and the sticky offset honest', () => {
   const script = jsText()
   // A guard, not the evidence: these assertions pin tokens, and a token is not

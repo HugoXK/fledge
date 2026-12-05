@@ -412,6 +412,66 @@ function parseShare(argv: readonly string[]): ShareRequest | null {
 }
 
 /**
+ * #1237: the palette's keyboard contract, in the harness the card names. A stub
+ * DOM can fire a `keydown`, but only a real browser owns the native `<dialog>`
+ * (open state, focus return) and the link click Enter triggers. Two widths, both
+ * above the 641px band where the trigger is rendered: 1280 is the wide header,
+ * 768 the compact one. Below 641px the trigger leaves the row (#950's 320px
+ * budget) and only the shortcut remains; `test/layout.test.ts` covers that shape.
+ */
+async function checkPaletteKeys(page: import('playwright').Page, locale: string, width: number): Promise<void> {
+  const prefix = `${locale} width=${String(width)} scheme=- /dashboard`
+  const query = locale === 'zh' ? '收件箱' : 'inbox'
+  // The native dialog opens and closes on its own events, so each state is
+  // awaited instead of read once: a same-tick read would race the close event
+  // that hands focus back.
+  const dialogIn = async (open: boolean): Promise<boolean> => page.waitForFunction((want: boolean) => {
+    const dialog = document.getElementById('command-palette')
+    return dialog instanceof HTMLDialogElement && dialog.open === want
+  }, open, { timeout: 3000 }).then(() => true).catch(() => false)
+
+  await page.goto(`${base}/lang/${locale}?next=${encodeURIComponent('/dashboard')}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.palette-trigger', { state: 'visible' })
+  await page.keyboard.press('Control+k')
+  if (!await dialogIn(true)) {
+    failures.push(`${prefix}: Ctrl+K did not open the command palette`)
+    return
+  }
+
+  await page.keyboard.type(query)
+  const shown = await page.evaluate(() => Array.from(
+    document.querySelectorAll('#command-palette-list [data-command-option]'),
+  ).filter((row) => !(row as HTMLElement).hidden).map((row) => row.getAttribute('data-command-label') ?? ''))
+  if (shown.length !== 1) {
+    failures.push(`${prefix}: the filter "${query}" left ${String(shown.length)} rows visible: ${shown.join(' | ')}`)
+    return
+  }
+
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => location.hash === '#inbox', undefined, { timeout: 5000 }).catch(() => null)
+  const landed = await page.evaluate(() => location.pathname + location.hash)
+  if (landed !== '/dashboard#inbox') failures.push(`${prefix}: Enter landed on ${landed}, not /dashboard#inbox`)
+
+  await page.goto(`${base}/dashboard`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.palette-trigger', { state: 'visible' })
+  await page.keyboard.press('Control+k')
+  if (!await dialogIn(true)) {
+    failures.push(`${prefix}: the second Ctrl+K did not reopen the command palette`)
+    return
+  }
+  await page.keyboard.press('Escape')
+  if (!await dialogIn(false)) failures.push(`${prefix}: Escape did not close the command palette`)
+  const focused = await page.waitForFunction(() => {
+    const active = document.activeElement as HTMLElement | null
+    return active !== null && active.classList.contains('palette-trigger')
+  }, undefined, { timeout: 3000 }).then(() => true).catch(() => false)
+  if (!focused) {
+    const name = await page.evaluate(() => (document.activeElement as HTMLElement | null)?.className ?? '(none)')
+    failures.push(`${prefix}: Escape left focus on "${String(name)}", not the palette trigger`)
+  }
+}
+
+/**
  * One share per core, capped at the workload size. Measured on the 4-core
  * runner: four shares cut the matrix from 54-66s to 31s, and eight shares (two
  * per core) were slower at 35s, because a share is CPU-bound in the browser
@@ -474,6 +534,9 @@ async function runCell(
     await page.setViewportSize({ width: cell.width, height: viewportHeight(cell.width) })
     if (cell.kind === 'gate') await checkGatePage(page, cell.locale, cell.width, cell.scheme, cell.path)
     else await checkPage(page, cell.locale, cell.width, cell.path)
+    if (cell.kind === 'sweep' && cell.path === '/dashboard' && (cell.width === 768 || cell.width === 1280)) {
+      await checkPaletteKeys(page, cell.locale, cell.width)
+    }
   } catch (error) {
     failures.push(`${prefix}: ${error instanceof Error ? error.message : String(error)}`)
   }

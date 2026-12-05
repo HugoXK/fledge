@@ -1564,6 +1564,11 @@ html:not([data-js]) .info-tip:hover::after, html:not([data-js]) .info-tip:focus:
 .palette-empty { margin: 8px 0 0; }
 .palette-list li[data-command-option][hidden], .palette-empty[hidden] { display: none; }
 @media (max-width: 640px) {
+  /* The phone row is already at its 320px budget (issue 950): brand, theme,
+     language, account and the 44px menu toggle fill it, and a sixth 44px target
+     put the row at 416px inside a 360px viewport (visual matrix). The trigger
+     leaves this band; Ctrl/Cmd+K still opens the palette, the dialog unchanged. */
+  .palette-slot { display: none; }
   .palette-trigger span { display: none; }
   .command-palette { width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 14px; }
 }
