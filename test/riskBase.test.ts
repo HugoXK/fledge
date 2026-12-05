@@ -129,6 +129,16 @@ test('#1576 a leading ./ does not change the tier of an in-tree path', () => {
   assert.equal(riskModule.tierForFiles(['scripts//receipt.mjs'], rules).tier, 'T3', 'a doubled separator is the same file')
 })
 
+// A directory may be named with its trailing slash. The rules spell the rule
+// `scripts/**`, which the bare directory `scripts` does not match, so stripping
+// the slash turned a T3 directory into the unknown-path T2. The slash is part of
+// the spelling of the same directory, not a different one.
+test('#1576 a trailing-slash directory still matches its dir/** rule', () => {
+  const rules = riskModule.loadRules()
+  assert.equal(riskModule.tierForFiles(['scripts/'], rules).tier, 'T3', 'scripts/ is the directory scripts/** names')
+  assert.equal(riskModule.tierForFiles(['./scripts/'], rules).tier, 'T3', 'the leading ./ is stripped before the rule')
+})
+
 test('#1576 the fix does not broaden what counts as known', () => {
   const rules = riskModule.loadRules()
   // A path no rule names keeps the documented fallback and still names itself.

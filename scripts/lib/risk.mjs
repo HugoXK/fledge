@@ -52,23 +52,23 @@ const TIERS = ['T3', 'T2', 'T1', 'T0']
 const TIER_RANK = new Map(TIERS.map((tier, index) => [tier, index]))
 
 // #1576: the rules spell a path `scripts/**`, and a caller may hand the same
-// file in as `./scripts/x.mjs`, `scripts//x.mjs` or `scripts/x.mjs/`. Neither a
-// `.` segment nor a doubled separator names a different file, so the matcher
-// reads the normalized spelling while the report keeps the caller's (`basis`
-// printed `./scripts/receipt.mjs` and read like a matched rule, when the tier it
-// reported was the `unknownPathTier` fallback). A path no rule names still falls
-// through: normalization only removes spellings of the same path, it never
-// invents a match.
+// file in as `./scripts/x.mjs` or `scripts//x.mjs`. Neither a `.` segment nor a
+// doubled separator names a different file, so the matcher reads the normalized
+// spelling while the report keeps the caller's (`basis` printed
+// `./scripts/receipt.mjs` and read like a matched rule, when the tier it reported
+// was the `unknownPathTier` fallback). A trailing slash is kept: it names the
+// directory `scripts/**` matches, and stripping it made `scripts/` the
+// unknown-path T2. A path no rule names still falls through: normalization only
+// removes spellings of the same path, it never invents a match.
 function normalizePath(file) {
   let out = String(file)
   while (out.startsWith('./')) out = out.slice(2)
   out = out.replace(/\/{2,}/g, '/')
-  if (out.length > 1 && out.endsWith('/')) out = out.slice(0, -1)
   return out
 }
 
 function tierOfFile(file, rules) {
-  const subject = normalizePath(file)
+  const subject = file
   for (const tier of TIERS) {
     const config = rules.tiers?.[tier]
     if (config === undefined) continue
@@ -84,7 +84,7 @@ function tierOfFile(file, rules) {
 // keeps its per-tier listing; only the decision stops coming from the first one.
 export function tierForFiles(files, rules = loadRules()) {
   if (files.length === 0) return { tier: rules.unknownPathTier ?? 'T2', basis: 'no files', files: [] }
-  const perFile = files.map((file) => ({ file, tier: tierOfFile(file, rules) }))
+  const perFile = files.map((file) => ({ file, tier: tierOfFile(normalizePath(file), rules) }))
   let winner = perFile[0]
   for (const entry of perFile.slice(1)) {
     if ((TIER_RANK.get(entry.tier) ?? TIERS.length) < (TIER_RANK.get(winner.tier) ?? TIERS.length)) winner = entry
@@ -107,7 +107,9 @@ export function patchesByFile(diffText) {
   for (const line of String(diffText).split('\n')) {
     const header = UNIFIED_LINE.exec(line)
     if (header !== null) {
-      current = header[2]
+      // Key by the same normalized spelling the file list is matched under, so
+      // a header and a file-list entry that spell the path differently still meet.
+      current = normalizePath(header[2])
       patches.set(current, [])
       continue
     }
@@ -139,15 +141,16 @@ function stricter(a, b) {
  * may be inferred from lines nobody read.
  */
 export function tierForChanges(changes, rules = loadRules()) {
-  const result = tierForFiles(changes.map((change) => change.path), rules)
+  const normalized = changes.map((change) => ({ change, path: normalizePath(change.path) }))
+  const result = tierForFiles(normalized.map((entry) => entry.path), rules)
   let tier = result.tier
   let basis = result.basis
-  for (const change of changes) {
+  for (const { change, path } of normalized) {
     if (change.patch === undefined || change.patch === null) continue
     const { removed, added } = linesOfPatch(change.patch)
     for (const rule of rules.escalations ?? []) {
       const to = String(rule.to ?? 'T2')
-      if (!(rule.paths ?? []).some((pattern) => matches(change.path, pattern))) continue
+      if (!(rule.paths ?? []).some((pattern) => matches(path, pattern))) continue
       const hitRemoved = (rule.removed ?? []).find((pattern) => removed.some((line) => new RegExp(pattern).test(line)))
       const hitAdded = (rule.added ?? []).find((pattern) => added.some((line) => new RegExp(pattern).test(line)))
       const hit = hitRemoved ?? hitAdded
@@ -164,7 +167,7 @@ export function tierForChanges(changes, rules = loadRules()) {
 
 export function classify(files, diffText = '', rules = loadRules()) {
   const patches = patchesByFile(diffText)
-  const result = tierForChanges(files.map((file) => ({ path: file, patch: patches.get(file)?.join('\n') })), rules)
+  const result = tierForChanges(files.map((file) => ({ path: file, patch: patches.get(normalizePath(file))?.join('\n') })), rules)
   if (result.tier !== 'T3') {
     const t3 = rules.tiers?.T3
     const hit = (t3?.diffPatterns ?? []).find((pattern) => new RegExp(pattern).test(diffText))
