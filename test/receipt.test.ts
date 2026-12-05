@@ -339,3 +339,56 @@ test('#1544 a rules.path outside --root is refused by name, through .. and throu
   assert.equal(byDot.status, 2, byDot.stdout)
   assert.match(byDot.stderr, /rules-outside-root/)
 })
+
+// #1566: `dist/` is what the tag commits to, so a link there signs — and
+// verifies — a directory the tree does not hold.
+function linkedTree(target: (root: string) => string) {
+  const root = mkdtempSync(join(tmpdir(), 'fledge-receipt-link-'))
+  mkdirSync(join(root, 'dist'), { recursive: true })
+  writeFileSync(join(root, 'dist', 'main.js'), 'console.log("main")\n')
+  writeFileSync(join(root, 'rules.json'), '{"rules":[]}\n')
+  writeFileSync(join(root, 'evidence.json'), '[]\n')
+  const target_ = target(root)
+  if (target_ !== join(root, 'dist')) {
+    rmSync(join(root, 'dist'), { recursive: true, force: true })
+    symlinkSync(target_, join(root, 'dist'))
+  }
+  git(root, 'init', '-q')
+  git(root, 'add', '-A')
+  git(root, 'commit', '-qm', 'tree under test')
+  git(root, 'tag', 'v0.0.1')
+  process.on('exit', () => rmSync(root, { recursive: true, force: true }))
+  return root
+}
+
+function buildLinked(root: string) {
+  return buildReceipt({ root, tag: 'v0.0.1', evidencePath: join(root, 'evidence.json'), rulesPath: join(root, 'rules.json') })
+}
+
+test('#1566 a dist/ symlink to an outside directory is refused by name, not walked', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'fledge-receipt-outside-'))
+  writeFileSync(join(outside, 'secret.txt'), 'outside content\n')
+  process.on('exit', () => rmSync(outside, { recursive: true, force: true }))
+  const root = linkedTree(() => outside)
+  assert.throws(() => buildLinked(root), /dist\/ at .* is a symlink/)
+})
+
+test('#1566 a dist/ symlink back inside root is still refused: the rule is a real directory', () => {
+  const root = linkedTree((dir) => {
+    mkdirSync(join(dir, 'built'), { recursive: true })
+    writeFileSync(join(dir, 'built', 'main.js'), 'console.log("main")\n')
+    return join(dir, 'built')
+  })
+  assert.throws(() => buildLinked(root), /dist\/ at .* is a symlink/)
+})
+
+test('#1566 verify refuses a linked dist/ instead of answering ok on files outside the tree', () => {
+  const root = linkedTree((dir) => join(dir, 'dist'))
+  const receipt = buildLinked(root)
+  assert.deepEqual(verifyReceipt({ root, receipt }), { ok: true, mismatches: [] })
+  mkdirSync(join(root, 'elsewhere'), { recursive: true })
+  writeFileSync(join(root, 'elsewhere', 'main.js'), 'console.log("main")\n')
+  rmSync(join(root, 'dist'), { recursive: true, force: true })
+  symlinkSync(join(root, 'elsewhere'), join(root, 'dist'))
+  assert.throws(() => verifyReceipt({ root, receipt }), /dist\/ at .* is a symlink/)
+})

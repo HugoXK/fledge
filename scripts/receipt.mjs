@@ -10,7 +10,7 @@
 // The verifier reads the tree, never a secret: it recomputes every digest from
 // `dist/` and names each field that disagrees as `mismatch <field>`, so a
 // tampered artifact cannot ride along on an otherwise valid receipt.
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
@@ -99,6 +99,23 @@ function resolveRulesFile(root, rulesPath) {
   return file
 }
 
+// #1566: the artifacts are what the tag commits to, so `dist` must be a real
+// directory inside `--root`. `buildManifest` gates on `statSync`, which follows a
+// link, and `listDistFiles` walks whatever that resolves to, so a `dist` symlink
+// signed — and verified — a directory the tree does not hold.
+function resolveDistRoot(root) {
+  const distDir = join(root, 'dist')
+  // A missing `dist` keeps its own refusal, from the walker and the manifest.
+  if (!existsSync(distDir)) return distDir
+  if (lstatSync(distDir).isSymbolicLink()) {
+    throw new ReceiptError(`dist/ at ${distDir} is a symlink, so the receipt would sign a directory the tree does not hold (dist-not-a-directory)`)
+  }
+  if (!resolvesInside(root, distDir)) {
+    throw new ReceiptError(`dist/ at ${distDir} resolves outside ${root}, so the receipt would sign files the tree does not hold (dist-outside-root)`)
+  }
+  return distDir
+}
+
 export function buildReceipt(input) {
   const root = input.root ?? process.cwd()
   if (!input.tag) throw new ReceiptError('--tag is required to build a receipt')
@@ -106,7 +123,7 @@ export function buildReceipt(input) {
 
   let artifacts
   try {
-    artifacts = buildManifest(join(root, 'dist'), commit).files
+    artifacts = buildManifest(resolveDistRoot(root), commit).files
   } catch (error) {
     if (error instanceof DistManifestError) throw new ReceiptError(`no artifacts to bind: ${error.message}`)
     throw error
@@ -160,7 +177,7 @@ export function verifyReceipt(input) {
     throw new ReceiptError(`artifacts in the receipt is not an object: got ${describe(expected)}, so the receipt cannot be verified`)
   }
 
-  const distRoot = join(root, 'dist')
+  const distRoot = resolveDistRoot(root)
   const actual = new Map()
   // #1536 B2: a missing tree is a refusal with the path in it, not an ENOENT
   // from deep inside the walker.
