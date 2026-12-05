@@ -154,7 +154,7 @@ function commandPalette(locale: Locale, viewer: Viewer, path: string, preview: b
   const entries = paletteEntries(viewer, path, preview)
   const suffix = t('个动作', 'actions')
   const items = entries
-    .map((entry) => `<li role="option" data-command-label="${escapeHtml(`${entry.zh} ${entry.en}`)}" data-command-option><a href="${escapeHtml(entry.href)}">${escapeHtml(t(entry.zh, entry.en))}</a></li>`)
+    .map((entry) => `<li role="option" id="command-option-${escapeHtml(entry.id)}" data-command-label="${escapeHtml(`${entry.zh} ${entry.en}`)}" data-command-option><a href="${escapeHtml(entry.href)}">${escapeHtml(t(entry.zh, entry.en))}</a></li>`)
     .join('')
   return {
     slot: '<span class="palette-slot" data-palette-slot></span>',
@@ -163,7 +163,7 @@ function commandPalette(locale: Locale, viewer: Viewer, path: string, preview: b
       <h2 id="command-palette-title">${escapeHtml(t('搜索动作', 'Search actions'))}</h2>
       <button class="link" type="button" data-close-dialog aria-label="${escapeHtml(t('关闭', 'Close'))}">${icon('close', 16)}</button>
     </div>
-    <input class="palette-input" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="command-palette-list" aria-activedescendant="" data-command-filter autocomplete="off" placeholder="${escapeHtml(t('输入动作名，例如“收件箱”', 'Type an action, e.g. “inbox”'))}" aria-label="${escapeHtml(t('搜索动作', 'Search actions'))}" />
+    <input class="palette-input" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="command-palette-list" data-command-filter autocomplete="off" placeholder="${escapeHtml(t('输入动作名，例如“收件箱”', 'Type an action, e.g. “inbox”'))}" aria-label="${escapeHtml(t('搜索动作', 'Search actions'))}" />
     <p class="fine" data-command-count aria-live="polite">${entries.length} ${escapeHtml(suffix)}</p>
     <ul class="palette-list" id="command-palette-list" role="listbox" aria-labelledby="command-palette-title" data-command-list>${items}</ul>
     <p class="palette-empty fine" data-command-empty hidden>${escapeHtml(t('没有匹配的动作。', 'No matching action.'))}</p>

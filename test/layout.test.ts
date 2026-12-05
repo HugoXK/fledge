@@ -666,20 +666,29 @@ function paletteBlock(html: string): string {
   return match[0] ?? ''
 }
 
-function paletteEntries(palette: string): { label: string; href: string }[] {
-  return [...palette.matchAll(/<li role="option" data-command-label="([^"]+)"[^>]*><a href="([^"]+)"/g)].map((match) => ({ label: match[1] ?? '', href: match[2] ?? '' }))
+function paletteEntries(palette: string): { id: string; label: string; href: string }[] {
+  return [...palette.matchAll(/<li role="option"(?: id="([^"]*)")? data-command-label="([^"]+)"[^>]*><a href="([^"]+)"/g)].map((match) => ({ id: match[1] ?? '', label: match[2] ?? '', href: match[3] ?? '' }))
 }
 
 test('the command palette links each owner action and carries no write path', () => {
   const palette = paletteBlock(render('/dashboard'))
   assert.match(palette, /<ul [^>]*role="listbox"[^>]*>/, 'the entries must be a listbox')
-  assert.match(palette, /aria-activedescendant/, 'the filter must name the active option')
   assert.match(palette, /aria-live="polite"/, 'the result count must be announced politely')
   assert.match(palette, /data-command-empty[^>]*hidden[^>]*>[^<]*[A-Za-z]/, 'the empty state must carry words, not an empty box')
   const filterTag = palette.match(/<input[^>]*data-command-filter[^>]*>/)?.[0] ?? ''
   assert.match(filterTag, /aria-controls="command-palette-list"/, 'the filter must control the listbox')
+  // An empty IDREF names nothing: before the client picks a row the filter must carry no
+  // aria-activedescendant at all, and afterwards the value it sets must resolve to an option.
+  assert.doesNotMatch(filterTag, /aria-activedescendant/, 'the server must not ship an empty IDREF; the client sets it from an option id')
 
   const entries = paletteEntries(palette)
+  const ids = entries.map((entry) => entry.id)
+  assert.equal(ids.filter((id) => id === '').length, 0, 'every option must carry an id, or aria-activedescendant can never resolve')
+  assert.equal(new Set(ids).size, ids.length, 'option ids must be unique, or the listbox names the wrong row')
+  for (const id of ids) {
+    const occurrences = palette.split(`id="${id}"`).length - 1
+    assert.equal(occurrences, 1, `the option id ${id} must be rendered exactly once so aria-activedescendant can point at it`)
+  }
   const hrefs = entries.map((entry) => entry.href)
   for (const href of ['/repos/new', '/schedule', '/dashboard#decisions', '/dashboard#inbox', '/dashboard#next-action']) {
     assert.ok(hrefs.includes(href), `the palette is missing the entry for ${href}`)
