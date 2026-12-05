@@ -154,7 +154,7 @@ The tier is **computed from the diff**, never from a label. `node
 scripts/risk-gate.mjs --base origin/main` prints the report and a machine line:
 
 ```
-risk-tier: T2; basis: src/jobs/service.ts
+risk-tier: T2; basis: src/views/pages.ts
 ```
 
 - **T0** — docs, README, changelog fragments. Green `ci-ok` only.

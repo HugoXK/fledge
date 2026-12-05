@@ -5,7 +5,7 @@
 //
 // Runs on pull_request, pull_request_review and merge_group.
 
-import { readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { mechanicalRelease } from './lib/mechanical-release.mjs'
 import { checkBody, isDependabotBump } from './lib/pr-body.mjs'
 import { incompleteList, paginate } from './lib/review-gate.mjs'
@@ -47,7 +47,7 @@ if (!Number.isInteger(prNumber) || prNumber <= 0) fail('cannot determine the pul
 function fail(message) {
   console.error(`pr-lint: FAIL — ${message}`)
   if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
-    import('node:fs').then(({ appendFileSync }) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'pr-lint: FAIL — see the job log.\n')).catch(() => {})
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'pr-lint: FAIL — see the job log.\n')
   }
   process.exit(1)
 }
@@ -258,19 +258,49 @@ if (!mechanical.mechanical && (changedFiles > 20 || changedLines > 800) && !/(^|
 const rules = loadRules()
 const computed = mechanical.mechanical ? 'T0' : tierForChanges(files.map((file) => ({ path: file.filename, patch: file.patch })), rules).tier
 const labels = (pr.labels ?? []).map((label) => label.name)
+// #1575: the tier is computed from the diff and the `risk:` label is the
+// controller's advisory mirror, so a disagreement is reported as a warning and
+// never changes the exit code. The pull request's author cannot rewrite that
+// label, so failing on it would hold the pull request red for someone else's
+// write. With no label, or a matching one, there is nothing to report.
+const warnings = []
 for (const label of labels.filter((name) => /^risk:T[0-3]$/.test(name))) {
-  if (label !== `risk:${computed}`) errors.push(`label ${label} does not match the computed tier risk:${computed}`)
+  if (label !== `risk:${computed}`) warnings.push(`label ${label} does not match the computed tier risk:${computed}`)
+}
+
+function warningLine(warning) {
+  return `pr-lint: warning — ${warning}; the label is advisory, the diff decides the tier`
+}
+
+function reportWarnings() {
+  for (const warning of warnings) console.log(warningLine(warning))
+}
+
+// #1575 F1: a warning that lives only in the job log is invisible to a maintainer
+// reading the checks page, and this warning exists to be seen. The step summary is
+// where the FAIL line already goes, so the mirror is reported beside it — and on
+// the green path too, since a stale label never turns the pull request red.
+// #1578 Security (CodeQL alert 217): the label is untrusted input from the
+// pull-request API and the summary is a file write, so this line is a constant and
+// never carries it; `reportWarnings()` keeps the label name in the job log.
+const WARNING_SUMMARY = 'pr-lint: warning — a `risk:` label does not match the computed tier; the label is advisory and the diff decides the tier. The job log names the label.'
+function summarizeWarnings() {
+  if (warnings.length === 0 || process.env.GITHUB_STEP_SUMMARY === undefined) return
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${WARNING_SUMMARY}\n`)
 }
 
 if (errors.length > 0) {
   console.error(`pr-lint: FAIL (#${prNumber})`)
   for (const error of errors) console.error(`- ${error}`)
+  reportWarnings()
   if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
-    const { appendFileSync } = await import('node:fs')
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `pr-lint: FAIL (#${prNumber}) — ${errors.length} error(s); see the job log.\n`)
   }
+  summarizeWarnings()
   process.exit(1)
 }
 
 if (mechanical.mechanical) console.log(`pr-lint: ok (#${prNumber}, mechanical release v${mechanical.version}, ${paths.length} files${trackingNote})`)
 else console.log(`pr-lint: ok (#${prNumber}, ${computed}, ${paths.length} files${trackingNote})`)
+reportWarnings()
+summarizeWarnings()

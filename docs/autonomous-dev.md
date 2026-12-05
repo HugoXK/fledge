@@ -395,7 +395,7 @@ is named instead of silently skipped.
 a report and a final machine-readable line:
 
 ```
-risk-tier: T2; basis: src/jobs/service.ts
+risk-tier: T2; basis: src/views/pages.ts
 ```
 
 | Tier | Paths | Merge requirement |
@@ -1176,13 +1176,20 @@ completeness before any rule that reads the paths, so a truncated list is report
 as an incomplete list rather than as a body complaint.
 
 `pr-lint` is its own workflow (`.github/workflows/pr-lint.yml`), so a fixed PR
-body or a label write repaints that check and nothing else. Its activity types
-are `opened`, `synchronize`, `reopened`, `ready_for_review`, `edited`, `labeled`
-and `unlabeled`: `risk:*` is advisory, and this check is what refuses a label
-that disagrees with the diff, so a label written after the last push must repaint
-it or the stale label stays green (#1511). The review gate keeps GitHub's default
-three and is not restarted by a body edit or a label write, because
-`review-gate` is the check that must move only when a verdict does.
+body repaints that check and nothing else. Its activity types are `opened`,
+`synchronize`, `reopened`, `ready_for_review` and `edited`; it does not answer
+`labeled` or `unlabeled`. The tier is computed from the diff, `risk:*` is the
+controller's advisory mirror of it, and a label that disagrees is reported as a
+warning while the exit code stays 0 — the pull request's author cannot rewrite
+that label, so failing on it would hold the pull request red for someone else's
+write. A label write therefore cannot change this check's verdict, and a repaint
+for one would be a wasted run (#1575). The warning goes to the step summary
+beside the `pr-lint: FAIL` line, so a stale mirror is visible on the checks page
+without opening a job log. What `#1511` required — a wrong label written after
+the last push must not pass silently — is now held by that report instead of by a
+refusal; the refusal is gone. The review gate keeps GitHub's default three and is
+not restarted by a body edit or a label write, because `review-gate` is the check
+that must move only when a verdict does.
 
 `review-gate` runs on `pull_request`, `pull_request_review` and `merge_group`,
 and it parses the newest conclusion at the PR head. A verdict posted as a comment
