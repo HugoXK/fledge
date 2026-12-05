@@ -353,8 +353,8 @@ carries the field key beside the sentence — `?error=…&field=interval` — an
 `readRedirectMessage` strips the sentence into the flash while leaving `field` in
 the `Location`, because the key is not a message. The page reads it only while an
 error is in flight, so a hand-typed `?field=` marks nothing, and
-`repoPage` renders the detail with `fieldErrorHtml`/`fieldErrorAttrs` in
-`src/views/pages.ts`: the message sits under its control, the control carries
+`repoPage` renders the detail with `fieldErrorHtml`/`fieldErrorAttrs` from
+`src/views/repo/formKit.ts`: the message sits under its control, the control carries
 `aria-invalid="true"` and an `aria-describedby` that names the message element,
 and the first invalid control the form does not disable takes `autofocus` plus a
 `data-field-error-focus` hook that `public/app.js` focuses on `load` — a disabled
@@ -365,6 +365,19 @@ Server validation stays authoritative: the refusal is reachable only by a
 crafted POST, and a stored cadence the form still carries is accepted so a legacy
 row does not become unsavable. `test/inlineValidation.test.ts` pins the refusal,
 the marking, the single sentence and the legacy-row path.
+
+The repository page's settings column is the first slice of `repoPage` to leave
+the literal (#1226). `src/views/repo/model.ts` declares `SettingsCardsModel` —
+the row, the viewer, the two field errors and the fragments the page computes
+before the column is placed — and `src/views/repo/settings.ts` renders that model
+alone, so the column no longer reads `input`: a new field is a type error rather
+than an `undefined` in the HTML. `src/views/repo/formKit.ts` keeps the small form
+helpers the column and the other cards share (`csrf`, `commandHidden`,
+`intervalOptions`, `fieldErrorAttrs`/`fieldErrorHtml`, `infoTip`, the retired
+marker). The move changed no rendered byte: `test/repoSettings.golden.test.ts`
+compares the whole column for a maintainer, a developer and a repository with no
+bridge against `test/goldens/repo-settings/`, which were captured from the
+literal before the slice.
 
 Every list, panel and live stream renders its non-data states through
 `renderState`/`stateCell` in `src/views/states.ts` — loading, empty, error,
