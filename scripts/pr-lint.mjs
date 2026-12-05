@@ -5,7 +5,7 @@
 //
 // Runs on pull_request, pull_request_review and merge_group.
 
-import { readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { mechanicalRelease } from './lib/mechanical-release.mjs'
 import { checkBody, isDependabotBump } from './lib/pr-body.mjs'
 import { incompleteList, paginate } from './lib/review-gate.mjs'
@@ -47,7 +47,7 @@ if (!Number.isInteger(prNumber) || prNumber <= 0) fail('cannot determine the pul
 function fail(message) {
   console.error(`pr-lint: FAIL — ${message}`)
   if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
-    import('node:fs').then(({ appendFileSync }) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'pr-lint: FAIL — see the job log.\n')).catch(() => {})
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'pr-lint: FAIL — see the job log.\n')
   }
   process.exit(1)
 }
@@ -268,8 +268,21 @@ for (const label of labels.filter((name) => /^risk:T[0-3]$/.test(name))) {
   if (label !== `risk:${computed}`) warnings.push(`label ${label} does not match the computed tier risk:${computed}`)
 }
 
+function warningLine(warning) {
+  return `pr-lint: warning — ${warning}; the label is advisory, the diff decides the tier`
+}
+
 function reportWarnings() {
-  for (const warning of warnings) console.log(`pr-lint: warning — ${warning}; the label is advisory, the diff decides the tier`)
+  for (const warning of warnings) console.log(warningLine(warning))
+}
+
+// #1575 F1: a warning that lives only in the job log is invisible to a maintainer
+// reading the checks page, and this warning exists to be seen. The step summary is
+// where the FAIL line already goes, so the mirror is reported beside it — and on
+// the green path too, since a stale label never turns the pull request red.
+function summarizeWarnings() {
+  if (warnings.length === 0 || process.env.GITHUB_STEP_SUMMARY === undefined) return
+  for (const warning of warnings) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${warningLine(warning)}\n`)
 }
 
 if (errors.length > 0) {
@@ -277,12 +290,13 @@ if (errors.length > 0) {
   for (const error of errors) console.error(`- ${error}`)
   reportWarnings()
   if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
-    const { appendFileSync } = await import('node:fs')
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `pr-lint: FAIL (#${prNumber}) — ${errors.length} error(s); see the job log.\n`)
   }
+  summarizeWarnings()
   process.exit(1)
 }
 
 if (mechanical.mechanical) console.log(`pr-lint: ok (#${prNumber}, mechanical release v${mechanical.version}, ${paths.length} files${trackingNote})`)
 else console.log(`pr-lint: ok (#${prNumber}, ${computed}, ${paths.length} files${trackingNote})`)
 reportWarnings()
+summarizeWarnings()

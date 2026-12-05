@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -114,6 +114,18 @@ async function runScript(script: string, args: string[], env: Record<string, str
   } catch (error) {
     const failure = error as { code?: number; stdout?: string; stderr?: string }
     return { code: failure.code ?? -1, stdout: failure.stdout ?? '', stderr: failure.stderr ?? '' }
+  }
+}
+
+// #1575 F1: the advisory warning must reach the checks page, and the checks page
+// reads `GITHUB_STEP_SUMMARY` — not the job log. The runner hands the script a
+// path it may append to, so a fixture that hands it a path is the whole test.
+async function withStepSummary(run: (path: string) => Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-pr-lint-summary-'))
+  try {
+    await run(join(dir, 'summary.md'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 
@@ -511,10 +523,15 @@ test('a risk label that disagrees with the diff warns and still passes', async (
   const body = `${BOT_SIGNED}\nChangelog-not-needed: fixture\n`
   const files = ['src/db.ts', 'docs/architecture.md']
   await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T0' }] }), async (env) => {
-    const result = await runScript(lintScript, ['--pr', '7'], env)
-    assert.equal(result.code, 0, result.stderr)
-    assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
-    assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
+    await withStepSummary(async (summary) => {
+      const result = await runScript(lintScript, ['--pr', '7'], { ...env, GITHUB_STEP_SUMMARY: summary })
+      assert.equal(result.code, 0, result.stderr)
+      assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
+      assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
+      const written = readFileSync(summary, 'utf8')
+      assert.match(written, /pr-lint: warning — label risk:T0 does not match the computed tier risk:T3; the label is advisory, the diff decides the tier/)
+      assert.doesNotMatch(written, /pr-lint: FAIL/, 'the advisory mirror must not read as a failure on the checks page')
+    })
   })
 })
 
@@ -523,11 +540,14 @@ test('a matching risk label and an absent one print no warning', async () => {
   const files = ['src/db.ts', 'docs/architecture.md']
   for (const labels of [[{ name: 'risk:T3' }], []]) {
     await withFakeGitHub(state({ body, files, labels }), async (env) => {
-      const result = await runScript(lintScript, ['--pr', '7'], env)
-      assert.equal(result.code, 0, result.stderr)
-      assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
-      assert.doesNotMatch(result.stdout, /does not match the computed tier/)
-      assert.doesNotMatch(result.stderr, /does not match the computed tier/)
+      await withStepSummary(async (summary) => {
+        const result = await runScript(lintScript, ['--pr', '7'], { ...env, GITHUB_STEP_SUMMARY: summary })
+        assert.equal(result.code, 0, result.stderr)
+        assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
+        assert.doesNotMatch(result.stdout, /does not match the computed tier/)
+        assert.doesNotMatch(result.stderr, /does not match the computed tier/)
+        assert.ok(!existsSync(summary), 'nothing to report: the script must not write a summary line')
+      })
     })
   }
 })
@@ -536,12 +556,17 @@ test('a real lint error still fails beside a mismatched label', async () => {
   const body = 'Written-by: HugoXK\n\nChangelog-not-needed: fixture\n'
   const files = ['src/db.ts', 'docs/architecture.md']
   await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T0' }] }), async (env) => {
-    const result = await runScript(lintScript, ['--pr', '7'], env)
-    assert.equal(result.code, 1)
-    assert.match(result.stderr, /pr-lint: FAIL/)
-    assert.match(result.stderr, /needs "Fixes #N"/)
-    assert.match(result.stderr, /needs a "Ran:" section/)
-    assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
+    await withStepSummary(async (summary) => {
+      const result = await runScript(lintScript, ['--pr', '7'], { ...env, GITHUB_STEP_SUMMARY: summary })
+      assert.equal(result.code, 1)
+      assert.match(result.stderr, /pr-lint: FAIL/)
+      assert.match(result.stderr, /needs "Fixes #N"/)
+      assert.match(result.stderr, /needs a "Ran:" section/)
+      assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
+      const written = readFileSync(summary, 'utf8')
+      assert.match(written, /pr-lint: FAIL \(#7\) — \d+ error\(s\)/)
+      assert.match(written, /pr-lint: warning — label risk:T0 does not match the computed tier risk:T3/, 'the warning belongs beside the FAIL line, not only in the log')
+    })
   })
 })
 

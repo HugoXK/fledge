@@ -88,16 +88,19 @@ function jobs(text: string): { id: string; name: string; body: string }[] {
   return found
 }
 
-test('an edited body or a label write re-runs pr-lint, and nothing else', () => {
+test('an edited body re-runs pr-lint, and nothing else', () => {
   const file = 'pr-lint.yml'
-  const text = read(file, 'a body edit or a label write needs a workflow that answers it')
+  const text = read(file, 'a body edit needs a workflow that answers it')
   const events = triggers(text, file)
   const pullRequest = events.get('pull_request')
   assert.ok(pullRequest, `${file} must answer pull_request`)
+  // #1575: the tier is computed from the diff and a `risk:` label that disagrees
+  // is a warning that never changes the exit code, so a label write cannot change
+  // this check's verdict and must not repaint it — a run for one would be wasted.
   assert.deepEqual(
     pullRequest.types,
-    ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited', 'labeled', 'unlabeled'],
-    'a body edit and a risk-label write are the whole point: the types list must name them beside the default ones',
+    ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
+    'a body edit is the whole point of this workflow; `labeled`/`unlabeled` would repaint a check the label cannot change',
   )
   // A body edit must not start the full suite or the review gate either; the new
   // file answers exactly one event, so a future `push:` here is a red test.
