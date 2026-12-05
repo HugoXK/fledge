@@ -787,8 +787,14 @@ the attribute, so a path, or an `Authorization` header in its usual
 It is a shape check, not a secrecy check — a bare token that fits the alphabet
 still passes (a header written without the space is one token and does fit), so
 the bridge must not send one),
-`outcome` `ok` or `error`, and `at` an ISO time (unreadable or future values are
-read as now). Each entry becomes one `execute_tool <name>` span in the job's
+`outcome` `ok` or `error`, and `at` a real UTC instant of the form
+`YYYY-MM-DDTHH:MM:SS[.mmm]Z`. The instant must round-trip: an impossible
+calendar date such as `2026-02-31T00:00:00Z` (which `Date.parse` would roll to
+March 3) and the `T24:00:00Z` alias are refused rather than moved to another
+day, and an absent or unreadable `at` is refused too, so a tool call is never
+stamped with a day the bridge did not report. A real instant in the future
+(clock skew) is still read as now. Each entry becomes one `execute_tool <name>`
+span in the job's
 trace, a child of the stage it belongs to, carrying exactly the five attributes
 [observability.md](observability.md#genai-span-and-attribute-contract) lists for
 a tool call; the call's arguments and result are not part of the record. One
@@ -812,6 +818,11 @@ origin rule the merge path uses, so the accepted host is never a literal
 `200 {"ok":true}`, because a `400` would make the bridge retry the same delivery
 forever; a field that is absent leaves the stored value alone. The same rule
 applies to `followUps[].prUrl`: an unplaceable entry is dropped, not queued.
+`followUps[].branch`, and a `baseBranch` when present, must pass the same
+branch-name rule as the top-level `branch`: an entry that fails refuses the
+whole callback with `400 invalid follow-up branch: followUps[<i>].branch` (or
+`.baseBranch`) before anything is written, so a corrected payload can be
+retried against the same job and no entry is silently dropped.
 
 ### Callback idempotency
 
