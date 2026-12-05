@@ -2353,7 +2353,14 @@ receipt shape below the prose names what was refused:
   the tree after `realpath`. A receipt binds only evidence the tree holds;
 - a `dist/` that is not a real directory inside `--root`: a `dist` that is a
   symlink is refused by name as `dist-not-a-directory`, and one that resolves
-  outside the tree as `dist-outside-root`. The manifest gate reads `statSync`,
+  outside the tree as `dist-outside-root`. The one exception is a **dangling**
+  link: `existsSync` follows the link, so an entry pointing at a path that does
+  not exist reads as absent and `node scripts/receipt.mjs --tag v0.6.1 --out
+  /tmp/receipt.json` reports exactly `no artifacts to bind: no dist directory at
+  <root>/dist` rather than the named refusal. Repair it by replacing the link
+  with the directory it should name (`rm dist && npm run build` in the release
+  tree), or point it at an existing directory and rebuild; do not sign the tree
+  until the command writes the receipt. The manifest gate reads `statSync`,
   which follows a link, and the walk then reads whatever it resolved to, so
   without this refusal a receipt names and signs files the tagged tree never
   held — and `--verify` answers `ok` on them. A symlink anywhere **inside**
