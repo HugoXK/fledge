@@ -6,7 +6,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -100,6 +100,65 @@ test('a malformed allowlist is refused with its path', async () => {
   assert.throws(() => loadAllowlist(join(root, 'allow.json')), /allow\.json/)
   const broken = fixture({ 'allow.json': '{ nope' })
   assert.throws(() => loadAllowlist(join(broken, 'allow.json')), /allow\.json/)
+})
+
+test('a text node cut by a hole still has its literal half scanned', async () => {
+  const root = fixture(view('export const card = (t: Translate, name: string): string => `<p>Hello ${name}</p>`\n'))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal'])
+  assert.match(first(report).detail, /Hello/)
+})
+
+test('a mixed-script text node cut by a hole is caught on both sides', async () => {
+  const root = fixture(view('export const card = (t: Translate, n: number): string => `<div>请稍候 ${n} 秒</div>`\n'))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal', 'hardcoded-literal'])
+  assert.match(report.findings.map((finding) => finding.detail).join('\n'), /请稍候/)
+  assert.match(report.findings.map((finding) => finding.detail).join('\n'), /秒/)
+})
+
+test('an attribute value cut by a hole still has its literal part scanned', async () => {
+  const root = fixture(view('export const card = (t: Translate, n: number): string => `<span title="Close ${n}">·</span>`\n'))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal'])
+  assert.match(first(report).detail, /^attribute title "Close"/)
+})
+
+test('a value inside a hole is not read as a text node', async () => {
+  const root = fixture(view("export const card = (t: Translate): string => `<p>${t('保存', 'Save')}</p>`\n"))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings, [])
+})
+
+test('a template literal that is an argument of t() is translated, not markup', async () => {
+  const body = 'export const card = (t: Translate, n: number): string => `<p>${escapeHtml(t(`请稍候 ${n} 秒`, `Wait ${n} seconds`))}</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings, [])
+})
+
+test('two unrelated template literals never read as one text node', async () => {
+  const body = 'const a = (x: string): string => `<div>${x}</div>`\nconst b = `<span>/repos/</span>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  assert.deepEqual(report.findings.map((finding) => finding.rule), ['hardcoded-literal'])
+  assert.match(first(report).detail, /text node "\/repos\/"/)
+})
+
+test('the CLI runs from a path the URL parser would read as a fragment', async () => {
+  const root = fixture(view('export const card = (): string => `<p>Hello</p>`\n'))
+  const bin = join(root, 'h#sh')
+  mkdirSync(bin, { recursive: true })
+  const script = join(bin, 'i18n-check.mjs')
+  copyFileSync(join(repoRoot, 'scripts/i18n-check.mjs'), script)
+  await assert.rejects(
+    () => run(process.execPath, [script, '--root', root]),
+    (error: { code?: number; stdout?: string }) => {
+      assert.equal(error.code, 1)
+      assert.match(String(error.stdout), /hardcoded-literal/)
+      return true
+    },
+  )
 })
 
 test('the real tree passes with its own allowlist', async () => {

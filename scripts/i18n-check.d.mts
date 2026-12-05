@@ -27,6 +27,10 @@ export interface I18nReport {
 export interface TemplateChunk {
   start: number
   end: number
+  /** The chunk stops at a `${` hole rather than at the closing backtick. */
+  cut: boolean
+  /** The literal is an argument of `t(…)`, so it is already translated. */
+  translated: boolean
 }
 
 export function emptyAllowlist(): I18nAllowlist

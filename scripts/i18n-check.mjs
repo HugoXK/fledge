@@ -7,6 +7,7 @@
 // so the wiring is its own owner-action card.
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 export const RULES = ['hardcoded-literal', 'empty-translation', 'empty-catalog', 'identical-pair']
 
@@ -138,6 +139,28 @@ export function templateChunks(text) {
     if (cursor < 0) return true
     return '(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])
   }
+  // A template literal can be the argument of `t(…, …)` — the bilingual sentence is
+  // written as two template literals so a value can sit inside both. Those chunks
+  // are already translated, so they are not markup and rule 2 must not read them.
+  const insideTCall = (backtick) => {
+    let cursor = backtick - 1
+    let depth = 0
+    while (cursor >= 0 && backtick - cursor < 4000) {
+      const current = text[cursor]
+      if (current === ')' || current === ']' || current === '}') depth++
+      else if (current === '(' || current === '[' || current === '{') {
+        if (depth === 0) {
+          if (current !== '(') return false
+          let before = cursor - 1
+          while (before >= 0 && /\s/.test(text[before])) before--
+          return before >= 0 && text[before] === 't' && !/[\w$]/.test(text[before - 1] ?? '')
+        }
+        depth--
+      }
+      cursor--
+    }
+    return false
+  }
   while (index < text.length) {
     const char = text[index]
     const frame = stack[stack.length - 1]
@@ -147,7 +170,7 @@ export function templateChunks(text) {
         continue
       }
       if (char === '`') {
-        stack.push({ kind: 'template', start: index + 1 })
+        stack.push({ kind: 'template', start: index + 1, translated: insideTCall(index) })
         index++
         continue
       }
@@ -174,15 +197,15 @@ export function templateChunks(text) {
         continue
       }
       if (char === '`') {
-        chunks.push({ start: frame.start, end: index })
+        chunks.push({ start: frame.start, end: index, cut: false, translated: frame.translated === true })
         stack.pop()
         index++
         continue
       }
       if (char === '$' && text[index + 1] === '{') {
-        chunks.push({ start: frame.start, end: index })
+        chunks.push({ start: frame.start, end: index, cut: true, translated: frame.translated === true })
         stack.pop()
-        stack.push({ kind: 'expr', depth: 1 })
+        stack.push({ kind: 'expr', depth: 1, translated: frame.translated === true })
         index += 2
         continue
       }
@@ -194,7 +217,7 @@ export function templateChunks(text) {
       continue
     }
     if (char === '`') {
-      stack.push({ kind: 'template', start: index + 1 })
+      stack.push({ kind: 'template', start: index + 1, translated: insideTCall(index) })
       index++
       continue
     }
@@ -219,7 +242,7 @@ export function templateChunks(text) {
         // The hole closed: what follows is template text again, up to the next
         // `${` or the closing backtick.
         stack.pop()
-        stack.push({ kind: 'template', start: index + 1 })
+        stack.push({ kind: 'template', start: index + 1, translated: frame.translated === true })
       }
     }
     index++
@@ -238,8 +261,11 @@ function userFacing(text) {
 }
 
 const CALL = /\bt\(\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*(['"])((?:\\.|(?!\3)[^\\])*)\3\s*\)/g
-const TEXT_NODE = />([^<>]*)</g
-const ATTRIBUTE = /\b(aria-label|title|placeholder)\s*=\s*"([^"]*)"/g
+// A barrier stands between two template literals that no hole joins, so a `>` in one
+// string and a `<` in a later one can never read as a single text node.
+const BARRIER = '\uE000'
+const TEXT_NODE = />([^\uE000<>]*)</g
+const ATTRIBUTE = /\b(aria-label|title|placeholder)\s*=\s*"([^\uE000"]*)"/g
 
 function findingsInCall(relPath, text, call, allowlist, findings) {
   const [, , zh, , en] = call
@@ -252,33 +278,76 @@ function findingsInCall(relPath, text, call, allowlist, findings) {
   }
 }
 
-function findingsInMarkup(relPath, text, chunk, allowlist, findings) {
-  // `<style>` and `<script>` bodies are not copy; blank them out at the same
-  // length so every offset still points at the same line.
-  const raw = text.slice(chunk.start, chunk.end)
-  const body = raw.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, (block) => block.replace(/[^\n]/g, ' '))
+/// The marker that stands where a `${…}` hole sat, so a text node or an attribute
+/// value cut by a hole is still one piece of markup: `<p>Hello ${name}</p>` reads
+/// as `<p>Hello \u0001</p>` and both literal halves reach the rules. Code outside a
+/// template stays blank, so nothing in it can look like markup.
+const HOLE = '\u0001'
+
+function maskedMarkup(text, chunks) {
+  // `<style>` and `<script>` bodies are not copy. Blank them on the raw text, before
+  // any hole is masked, so a hole inside a block cannot keep the block from matching.
+  const blanked = text.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, (block) => block.replace(/[^\n]/g, ' '))
+  const chars = Array.from({ length: text.length }, (_unused, index) => (blanked[index] === '\n' ? '\n' : ' '))
+  let previous = null
+  for (const chunk of chunks) {
+    if (previous !== null) {
+      const joined = previous.cut === true && previous.translated === chunk.translated
+      if (!joined) chars[previous.end] = BARRIER
+    }
+    previous = chunk
+    if (chunk.translated === true) {
+      chars[chunk.start] = BARRIER
+      continue
+    }
+    for (let index = chunk.start; index < chunk.end; index++) chars[index] = blanked[index]
+    if (chunk.cut) chars[chunk.end] = HOLE
+  }
+  return chars.join('')
+}
+
+function literalParts(value) {
+  let cursor = 0
+  const parts = []
+  for (const part of value.split(HOLE)) {
+    parts.push({ text: part, offset: cursor })
+    cursor += part.length + 1
+  }
+  return parts
+}
+
+function findingsInMarkup(relPath, text, chunks, allowlist, findings) {
+  const body = maskedMarkup(text, chunks)
   for (const match of body.matchAll(TEXT_NODE)) {
-    const candidate = match[1].trim()
-    if (candidate === '' || !userFacing(candidate)) continue
-    if (allowlist['hardcoded-literal'].includes(candidate)) continue
-    findings.push({
-      file: relPath,
-      line: lineAt(text, chunk.start + match.index + 1),
-      rule: 'hardcoded-literal',
-      detail: `text node ${JSON.stringify(candidate)} is not inside t(…, …)`,
-    })
+    for (const part of literalParts(match[1])) {
+      const candidate = part.text.trim()
+      if (candidate === '' || !userFacing(candidate)) continue
+      // A tag that ends inside a hole (`<p class="muted" data-key="${…}">`) leaves the
+      // attribute syntax in front of the hole, and it reads as text to a scanner that
+      // only knows `>` and `<`. Attribute values have their own rule above.
+      if (candidate.includes('="')) continue
+      if (allowlist['hardcoded-literal'].includes(candidate)) continue
+      findings.push({
+        file: relPath,
+        line: lineAt(text, match.index + 1 + part.offset),
+        rule: 'hardcoded-literal',
+        detail: `text node ${JSON.stringify(candidate)} is not inside t(…, …)`,
+      })
+    }
   }
   for (const match of body.matchAll(ATTRIBUTE)) {
     const kind = match[1]
-    const candidate = match[2].trim()
-    if (candidate === '' || !userFacing(candidate)) continue
-    if (allowlist['hardcoded-literal'].includes(candidate)) continue
-    findings.push({
-      file: relPath,
-      line: lineAt(text, chunk.start + match.index),
-      rule: 'hardcoded-literal',
-      detail: `attribute ${kind} ${JSON.stringify(candidate)} is not inside t(…, …)`,
-    })
+    for (const part of literalParts(match[2])) {
+      const candidate = part.text.trim()
+      if (candidate === '' || !userFacing(candidate)) continue
+      if (allowlist['hardcoded-literal'].includes(candidate)) continue
+      findings.push({
+        file: relPath,
+        line: lineAt(text, match.index),
+        rule: 'hardcoded-literal',
+        detail: `attribute ${kind} ${JSON.stringify(candidate)} is not inside t(…, …)`,
+      })
+    }
   }
 }
 
@@ -312,7 +381,7 @@ export async function checkI18n({ root, allowlist = emptyAllowlist() }) {
     const relPath = relative(root, path).split(sep).join('/')
     const text = readText(path)
     for (const call of text.matchAll(CALL)) findingsInCall(relPath, text, call, allowlist, findings)
-    for (const chunk of templateChunks(text)) findingsInMarkup(relPath, text, chunk, allowlist, findings)
+    findingsInMarkup(relPath, text, templateChunks(text), allowlist, findings)
   }
   const catalogPath = join(root, 'src/i18n.ts')
   let catalog
@@ -347,7 +416,7 @@ async function main(argv) {
   return report.findings.length === 0 ? 0 : 1
 }
 
-if (process.argv[1] !== undefined && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (error) => {
