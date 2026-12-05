@@ -96,8 +96,10 @@ function lineAt(text, offset) {
 /// Every template-literal text chunk in a file, with its absolute offset. A chunk
 /// is the literal part between two `${…}` holes, so in a view it is exactly the
 /// markup a user sees — which is what makes a text node readable without parsing
-/// HTML out of TypeScript. A template literal nested inside a hole is expression
-/// source, not markup: its chunks are omitted so the hole stays one boundary.
+/// HTML out of TypeScript. A template literal nested inside a hole is not part of
+/// the outer markup, so it forms its own group: the outer literal still joins across
+/// one HOLE marker, and the nested literal's text is scanned on its own (a nested
+/// `<b>Saved</b>` is user-facing copy, not expression noise).
 export function templateChunks(text) {
   const chunks = []
   const stack = []
@@ -134,27 +136,48 @@ export function templateChunks(text) {
     }
     index = cursor + 1
   }
+  const REGEX_KEYWORDS = new Set([
+    'typeof', 'instanceof', 'in', 'of', 'return', 'case', 'delete', 'void',
+    'new', 'throw', 'yield', 'await', 'else', 'do',
+  ])
   const regexAllowed = () => {
     let cursor = index - 1
     while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
     if (cursor < 0) return true
-    return '(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])
+    if ('(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])) return true
+    // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
+    // the slash reads as division, the regex's `}` closes the hole early and the
+    // rest of the literal is scanned as source (review 6203289824 B2).
+    if (/[A-Za-z_$]/.test(text[cursor])) {
+      const end = cursor + 1
+      while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
+      return REGEX_KEYWORDS.has(text.slice(cursor + 1, end))
+    }
+    return false
   }
-  // A template literal opened while an expression frame is on the stack is source
-  // inside a `${…}` hole, not markup. Its chunks are dropped: `maskedMarkup` keeps
-  // the single HOLE marker at the cut, so the outer literal on both sides still
-  // joins, and the nested literal cannot write a BARRIER over that marker.
-  const pushTemplate = (start, translated) => {
+  // A template literal opened inside a `${…}` hole is source, not part of the outer
+  // markup, but its literal text can still be user-facing (`<b>Saved</b>`). It gets
+  // its own group: the outer literal keeps one HOLE marker at the cut, and the nested
+  // group is masked and scanned independently. A continuation after a hole inherits
+  // the group of the template it continues.
+  let nextGroup = 0
+  const pushTemplate = (start, translated, group) => {
     stack.push({
       kind: 'template',
       start,
       translated,
       nested: stack.some((entry) => entry.kind === 'expr'),
+      group: group === undefined ? nextGroup++ : group,
     })
   }
   const pushChunk = (frame, end, cut) => {
-    if (frame.nested === true) return
-    chunks.push({ start: frame.start, end, cut, translated: frame.translated === true })
+    chunks.push({
+      start: frame.start,
+      end,
+      cut,
+      translated: frame.translated === true,
+      group: frame.group,
+    })
   }
   // A template literal can be the argument of `t(…, …)` — the bilingual sentence is
   // written as two template literals so a value can sit inside both. Those chunks
@@ -222,7 +245,12 @@ export function templateChunks(text) {
       if (char === '$' && text[index + 1] === '{') {
         pushChunk(frame, index, true)
         stack.pop()
-        stack.push({ kind: 'expr', depth: 1, translated: frame.translated === true })
+        stack.push({
+          kind: 'expr',
+          depth: 1,
+          translated: frame.translated === true,
+          group: frame.group,
+        })
         index += 2
         continue
       }
@@ -257,10 +285,10 @@ export function templateChunks(text) {
       frame.depth--
       if (frame.depth === 0) {
         // The hole closed: what follows is template text again, up to the next
-        // `${` or the closing backtick. If this expression itself sits in a hole,
-        // the continuation is still inside that hole and its chunks stay dropped.
+        // `${` or the closing backtick. It is the same literal, so it keeps the
+        // frame's group even when the larger template is nested in a hole.
         stack.pop()
-        pushTemplate(index + 1, frame.translated === true)
+        pushTemplate(index + 1, frame.translated === true, frame.group)
       }
     }
     index++
@@ -339,36 +367,46 @@ function literalParts(value) {
 }
 
 function findingsInMarkup(relPath, text, chunks, allowlist, findings) {
-  const body = maskedMarkup(text, chunks)
-  for (const match of body.matchAll(TEXT_NODE)) {
-    for (const part of literalParts(match[1])) {
-      const candidate = part.text.trim()
-      if (candidate === '' || !userFacing(candidate)) continue
-      // A tag that ends inside a hole (`<p class="muted" data-key="${…}">`) leaves the
-      // attribute syntax in front of the hole, and it reads as text to a scanner that
-      // only knows `>` and `<`. Attribute values have their own rule above.
-      if (candidate.includes('="')) continue
-      if (allowlist['hardcoded-literal'].includes(candidate)) continue
-      findings.push({
-        file: relPath,
-        line: lineAt(text, match.index + 1 + part.offset),
-        rule: 'hardcoded-literal',
-        detail: `text node ${JSON.stringify(candidate)} is not inside t(…, …)`,
-      })
-    }
+  // Chunks are grouped by the template literal they came from. The root literal and
+  // each template nested in one of its holes are masked independently, so a nested
+  // literal cannot break the outer HOLE marker and its own markup is still read.
+  const groups = new Map()
+  for (const chunk of chunks) {
+    if (!groups.has(chunk.group)) groups.set(chunk.group, [])
+    groups.get(chunk.group).push(chunk)
   }
-  for (const match of body.matchAll(ATTRIBUTE)) {
-    const kind = match[1]
-    for (const part of literalParts(match[2])) {
-      const candidate = part.text.trim()
-      if (candidate === '' || !userFacing(candidate)) continue
-      if (allowlist['hardcoded-literal'].includes(candidate)) continue
-      findings.push({
-        file: relPath,
-        line: lineAt(text, match.index),
-        rule: 'hardcoded-literal',
-        detail: `attribute ${kind} ${JSON.stringify(candidate)} is not inside t(…, …)`,
-      })
+  for (const group of groups.values()) {
+    const body = maskedMarkup(text, group)
+    for (const match of body.matchAll(TEXT_NODE)) {
+      for (const part of literalParts(match[1])) {
+        const candidate = part.text.trim()
+        if (candidate === '' || !userFacing(candidate)) continue
+        // A tag that ends inside a hole (`<p class="muted" data-key="${…}">`) leaves the
+        // attribute syntax in front of the hole, and it reads as text to a scanner that
+        // only knows `>` and `<`. Attribute values have their own rule above.
+        if (candidate.includes('="')) continue
+        if (allowlist['hardcoded-literal'].includes(candidate)) continue
+        findings.push({
+          file: relPath,
+          line: lineAt(text, match.index + 1 + part.offset),
+          rule: 'hardcoded-literal',
+          detail: `text node ${JSON.stringify(candidate)} is not inside t(…, …)`,
+        })
+      }
+    }
+    for (const match of body.matchAll(ATTRIBUTE)) {
+      const kind = match[1]
+      for (const part of literalParts(match[2])) {
+        const candidate = part.text.trim()
+        if (candidate === '' || !userFacing(candidate)) continue
+        if (allowlist['hardcoded-literal'].includes(candidate)) continue
+        findings.push({
+          file: relPath,
+          line: lineAt(text, match.index),
+          rule: 'hardcoded-literal',
+          detail: `attribute ${kind} ${JSON.stringify(candidate)} is not inside t(…, …)`,
+        })
+      }
     }
   }
 }

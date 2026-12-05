@@ -143,6 +143,33 @@ test('an attribute value cut by a hole that nests a template still has its liter
   assert.match(first(report).detail, /^attribute title "Close"/)
 })
 
+test('markup inside a nested template is scanned, not dropped', async () => {
+  const body = "export const card = (ok: boolean): string => `<p>${ok ? `<b>Saved</b>` : `<i>no</i>`}</p>`\n"
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Saved"/)
+  assert.match(details, /text node "no"/)
+})
+
+test('markup inside a nested attribute template is scanned, not dropped', async () => {
+  const body = 'export const card = (ok: boolean): string => `<span title="${ok ? `<b>Close</b>` : `<i>open</i>`}">x</span>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Close"/)
+  assert.match(details, /text node "open"/)
+})
+
+test('a } inside a regex in a hole does not desync the scanner', async () => {
+  const body = 'export const card = (x: unknown): string => `<p>Hello ${typeof /}/ === "object" ? `yes` : `no`} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
 test('a value inside a hole is not read as a text node', async () => {
   const root = fixture(view("export const card = (t: Translate): string => `<p>${t('保存', 'Save')}</p>`\n"))
   const report = await checkI18n({ root, allowlist: emptyAllowlist() })
