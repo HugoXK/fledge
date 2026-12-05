@@ -328,6 +328,13 @@ export function localizeMessage(locale: Locale, message: string | undefined): st
     const count = merged[1] ?? '0'
     const skipped = (merged[2] ?? '')
       .replace(/跳过 (\d+) 个（最新任务还没有成功）/g, (_whole: string, skippedJobs: string) => `skipped ${skippedJobs} (the latest job has not succeeded)`)
+      // #1567: the batch banner names the refusal family, so each arm is a fixed
+      // clause rather than one wide sentence.
+      .replace(/跳过 (\d+) 个（负责人还没有批准合并）/g, (_whole: string, skippedOwners: string) => `skipped ${skippedOwners} (the owner has not approved the merge)`)
+      .replace(/跳过 (\d+) 个（读不到 branch protection）/g, (_whole: string, skippedProtection: string) => `skipped ${skippedProtection} (branch protection could not be read)`)
+      .replace(/跳过 (\d+) 个（缺少 required checks）/g, (_whole: string, skippedChecks: string) => `skipped ${skippedChecks} (required checks are missing)`)
+      .replace(/跳过 (\d+) 个（PR 不是 open 状态）/g, (_whole: string, skippedClosed: string) => `skipped ${skippedClosed} (the pull request is not open)`)
+      .replace(/跳过 (\d+) 个（合并结果传输失败）/g, (_whole: string, skippedTransport: string) => `skipped ${skippedTransport} (the merge response was lost in transit)`)
       .replace(/跳过 (\d+) 个（未通过合并检查）/g, (_whole: string, skippedPrs: string) => `skipped ${skippedPrs} (the merge checks did not pass)`)
       .split('，')
       .filter((part) => part !== '')
