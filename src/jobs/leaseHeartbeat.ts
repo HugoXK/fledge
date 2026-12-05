@@ -18,6 +18,14 @@ export class LeaseHeartbeats {
   start(store: LeaseHeartbeatStore, jobId: string, owner: string, leaseMs: number): void {
     this.clear(jobId)
     const timer = setInterval(() => {
+      // #1585: a heartbeat can outlive the store it renews against — a test
+      // teardown, or the window between `drain()` giving up and `close()`. It
+      // must stop rather than query the closed handle: a timer callback that
+      // throws is an uncaughtException, not a failed renewal.
+      if (store.isClosed()) {
+        this.clear(jobId)
+        return
+      }
       if (store.renewJobLease(jobId, owner, leaseMs)) return
       // A refused renewal on a live row means the lease moved to another worker;
       // a terminal row releasing its lease is the normal end and is not counted.

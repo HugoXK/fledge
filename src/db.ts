@@ -2807,6 +2807,7 @@ export interface FeedbackEventRow {
 export class Store {
   private readonly dialect: SqlDialect
   private readonly slowQueryMs: number
+  private closed = false
 
   constructor(path: string, options: { slowQueryMs?: number } = {}) {
     this.slowQueryMs = Math.max(0, options.slowQueryMs ?? DEFAULT_SLOW_QUERY_MS)
@@ -3396,6 +3397,14 @@ export class Store {
 
   close(): void {
     this.dialect.close()
+    this.closed = true
+  }
+
+  // #1585: a lease heartbeat outlives a store that closed under it (a test
+  // teardown, a shutdown window). It asks this instead of querying the closed
+  // handle, and clears its timer when the answer is yes.
+  isClosed(): boolean {
+    return this.closed
   }
 
   // #1229: the health probe that replaces the raw `db` handle `/readyz` used to

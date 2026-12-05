@@ -66,6 +66,8 @@ export interface QueueStore {
 export interface LeaseHeartbeatStore {
   renewJobLease(id: string, owner: string, leaseMs: number): boolean
   getJob(id: string): JobRow | undefined
+  /** #1585: a closed store cannot renew, so a heartbeat must ask before it tries. */
+  isClosed(): boolean
 }
 
 /**

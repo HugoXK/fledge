@@ -79,6 +79,11 @@ class FakeWorkerStore implements WorkerStore {
     return job === undefined ? undefined : { ...job }
   }
 
+  // #1585: the fake stays open for the life of the test.
+  isClosed(): boolean {
+    return false
+  }
+
   releaseJobLease(id: string): void {
     this.releases.push(id)
     const job = this.find(id)
