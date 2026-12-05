@@ -1935,6 +1935,11 @@ function t3State(policy = shippedPolicy()): FakeState {
   return state
 }
 
+// #1581: the shipped policy asks for one declared seat, so the two-seat rule is
+// exercised through an explicit fixture; the shipped-policy test below pins the
+// value the repository actually carries.
+const TWO_SEAT_POLICY = JSON.stringify({ writers: ['HugoXK', 'HugoXK-bot'], requiredPass: 'HugoXK-bot', reviewers: ['HugoXK-bot'], t3Seats: 2 })
+
 function declaredSeat(seat: string, at: string, login = 'HugoXK-bot', extra = ''): Record<string, unknown> {
   const tail = extra === '' ? '' : `\n${extra}`
   const body = `Verdict: PASS at ${SHA}\nWritten-by: HugoXK-bot\nAuthor: ${seat}\nReviewer: ${seat}${tail}\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker image\n`
@@ -1947,18 +1952,21 @@ function undeclaredPass(at: string, login = 'HugoXK-bot'): Record<string, unknow
 
 const MIDNIGHT = Date.parse('2026-11-09T09:00:00Z')
 
-test('#1581: the shipped policy states the two-seat rule the merge path applies', () => {
+test('#1581: the shipped policy asks for one declared seat and cites the Owner ratification', () => {
   const policy = JSON.parse(shippedPolicy()) as { t3Seats?: number; reviewers?: string[]; note?: string }
-  assert.equal(policy.t3Seats, 2, 'the policy still asks for one seat while the T3 rule asks for two')
+  assert.equal(policy.t3Seats, 1, 'the shipped policy must ask for the one declared seat the Owner ratified')
   assert.deepEqual(policy.reviewers, ['HugoXK-bot'])
   assert.match(String(policy.note), /distinct declared/)
   assert.match(String(policy.note), /Reviewer:/)
+  assert.match(String(policy.note), /7480323201/, 'the note must cite the Owner ratification comment')
   assert.doesNotMatch(String(policy.note), /must not exceed the number of logins/)
   assert.doesNotMatch(String(policy.note), /one account cannot occupy two seats/)
+  assert.doesNotMatch(String(policy.note), /proposal \(rejected/)
+  assert.doesNotMatch(String(policy.note), /Do not merge this branch/)
 })
 
-test('#1581: a T3 tip with one attested seat is refused under the shipped policy', async () => {
-  const state = t3State()
+test('#1581: a T3 tip with one attested seat is refused when the policy asks for two', async () => {
+  const state = t3State(TWO_SEAT_POLICY)
   state.reviews = [declaredSeat('Fledge Reviewer 1', '2026-11-09T08:00:00Z')]
   const outcome = await runGateDirect(state, MIDNIGHT)
   assert.equal(outcome.ok, false, 'one seat satisfied a two-seat T3 rule')
@@ -1967,8 +1975,8 @@ test('#1581: a T3 tip with one attested seat is refused under the shipped policy
   assert.match(outcome.message, /found 1: fledge reviewer 1/)
 })
 
-test('#1581: two attested declared seats from the one admitted login pass a T3 tip', async () => {
-  const state = t3State()
+test('#1581: two attested declared seats from the one admitted login pass a two-seat T3 rule', async () => {
+  const state = t3State(TWO_SEAT_POLICY)
   state.reviews = [
     declaredSeat('Fledge Reviewer 1', '2026-11-09T07:00:00Z'),
     declaredSeat('Fledge Reviewer 2', '2026-11-09T08:00:00Z'),
@@ -1980,7 +1988,7 @@ test('#1581: two attested declared seats from the one admitted login pass a T3 t
 })
 
 test('#1581: the same declared seat twice is one seat', async () => {
-  const state = t3State()
+  const state = t3State(TWO_SEAT_POLICY)
   state.reviews = [
     declaredSeat('Fledge Reviewer 1', '2026-11-09T07:00:00Z'),
     declaredSeat('Fledge Reviewer 1', '2026-11-09T08:00:00Z'),
@@ -1991,7 +1999,7 @@ test('#1581: the same declared seat twice is one seat', async () => {
 })
 
 test('#1581: an undeclared PASS is one seat for its login, never two', async () => {
-  const state = t3State()
+  const state = t3State(TWO_SEAT_POLICY)
   state.reviews = [undeclaredPass('2026-11-09T07:00:00Z'), undeclaredPass('2026-11-09T08:00:00Z')]
   const outcome = await runGateDirect(state, MIDNIGHT)
   assert.equal(outcome.ok, false, 'two bodies from one login were counted as two seats without declaring either')
@@ -2002,7 +2010,7 @@ test('#1581: a declared seat paired with an undeclared body is two seats, not a 
   // The declaration names the seat; the undeclared body sits in the login's one
   // implicit seat. Two seats are therefore reachable from one login only by
   // declaring one of them, which is the Owner's ruling and no wider.
-  const state = t3State()
+  const state = t3State(TWO_SEAT_POLICY)
   state.reviews = [undeclaredPass('2026-11-09T07:00:00Z'), declaredSeat('Fledge Reviewer 2', '2026-11-09T08:00:00Z')]
   const outcome = await runGateDirect(state, MIDNIGHT)
   assert.equal(outcome.ok, true, outcome.message)
@@ -2021,7 +2029,7 @@ test('#1581: a Seat: line adds no seat, and the count comes from the policy file
 })
 
 test('#1581: a declared seat from a login the policy does not admit counts nothing', async () => {
-  const state = t3State()
+  const state = t3State(TWO_SEAT_POLICY)
   state.reviews = [
     declaredSeat('Fledge Reviewer 1', '2026-11-09T07:00:00Z', 'HugoXK'),
     declaredSeat('Fledge Reviewer 2', '2026-11-09T08:00:00Z'),
@@ -2071,7 +2079,7 @@ test('#1581: a seat refusal is a verdict, not an unreadable gate, so the repair 
   const unreadableOutcome = await runGateDirect(unreadable, MIDNIGHT)
   assert.equal(unreadableOutcome.ok, false)
   assert.equal(unreadableOutcome.kind, 'verdict', `an unusable t3Seats must not read as an unreadable gate: ${unreadableOutcome.message}`)
-  const short = t3State()
+  const short = t3State(TWO_SEAT_POLICY)
   short.reviews = [declaredSeat('Fledge Reviewer 1', '2026-11-09T08:00:00Z')]
   const shortOutcome = await runGateDirect(short, MIDNIGHT)
   assert.equal(shortOutcome.ok, false)

@@ -134,11 +134,12 @@ issue → claim → worktree/branch → red test → fix → gates → PR
    is absent). Seats are deduplicated by that name — two bodies declaring one
    seat are one seat — and a PASS that declares none sits in its login's single
    implicit seat, so one login cannot multiply seats by posting twice without
-   declaring them. The Owner ruled (2026-12-05, `#1581`) that one admitted login
-   — `HugoXK-bot` — holds the two seats T3 requires, which is the count
-   `check-verdict.sh` already applies at merge; `t3Seats` is the number of
-   declared seats, not the number of logins, and an unusable count fails the tip
-   as a verdict rather than being defaulted to one seat. The review format is
+   declaring them. The Owner ratified declared-seat counting in comment
+   `7480323201` (2026-12-07): one admitted login — `HugoXK-bot` — may hold every
+   declared seat, `t3Seats` is the number of declared seats the policy requires
+   (1 today; the activation pull request raises it to 2 together with the merge
+   helper), not the number of logins, and an unusable count fails the tip as a
+   verdict rather than being defaulted. The review format is
    fixed; see below.
 8. **Merge.** Enqueue with `gh pr merge --auto --squash --match-head-commit
    <sha>` after the guard script agrees. A green T0/T1 pull request that sits in
