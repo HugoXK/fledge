@@ -170,6 +170,20 @@ test('a property named like a keyword is division, not a regex', async () => {
   assert.match(details, /text node "Welcome"/)
 })
 
+test('whitespace or a comment after a dot still makes the word a property', async () => {
+  const body = [
+    'export const a = (obj: { delete: number }): string => `<p>Hello ${obj. delete / 2} Welcome</p>`',
+    'export const b = (obj: { delete: number }): string => `<p>Hello ${obj . delete / 2} Welcome</p>`',
+    'export const c = (obj: { delete: number }): string => `<p>Hello ${obj./* c */delete / 2} Welcome</p>`',
+    '',
+  ].join('\n')
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(details.filter((detail) => /"Hello"/.test(detail)).length, 3)
+  assert.equal(details.filter((detail) => /"Welcome"/.test(detail)).length, 3)
+})
+
 test('an identifier named of is division, not a regex', async () => {
   const body = 'export const card = (of: number): string => `<p>Hello ${of / 2} Welcome</p>`\n'
   const root = fixture(view(body))

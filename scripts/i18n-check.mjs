@@ -155,8 +155,22 @@ export function templateChunks(text) {
       while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
       const start = cursor + 1
       // `obj.delete / 2` reads a property; the word is a member name, never a
-      // keyword, and the slash is division (review 6203449770 B3).
-      if (start > 0 && text[start - 1] === '.') return false
+      // keyword, and the slash is division (review 6203449770 B3). Whitespace
+      // after the dot is legal (`obj. delete / 2`), so skip it before the test.
+      let before = start - 1
+      for (;;) {
+        while (before >= 0 && /\s/.test(text[before])) before--
+        // `obj./* note */delete` and `obj.\ndelete` are property reads too: skip
+        // a block comment that sits between the dot and the member name.
+        if (before >= 1 && text[before] === '/' && text[before - 1] === '*') {
+          const open = text.lastIndexOf('/*', before - 1)
+          if (open < 0) break
+          before = open - 1
+          continue
+        }
+        break
+      }
+      if (before >= 0 && text[before] === '.') return false
       return REGEX_KEYWORDS.has(text.slice(start, end))
     }
     return false
