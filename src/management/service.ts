@@ -43,6 +43,7 @@ export type ManagementCode =
   | 'job_not_merged'
   | 'task_not_queued'
   | 'invalid_arguments'
+  | 'invalid_path_pattern'
   | 'work_item_not_found'
 
 // A failed command's `code` is not always a management code: an operation hands
