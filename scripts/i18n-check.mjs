@@ -136,8 +136,10 @@ export function templateChunks(text) {
     }
     index = cursor + 1
   }
+  // `of` is deliberately absent: it is contextual, so `(of: number) => of / 2`
+  // is a legal division and treating it as a regex prefix hides the text node.
   const REGEX_KEYWORDS = new Set([
-    'typeof', 'instanceof', 'in', 'of', 'return', 'case', 'delete', 'void',
+    'typeof', 'instanceof', 'in', 'return', 'case', 'delete', 'void',
     'new', 'throw', 'yield', 'await', 'else', 'do',
   ])
   const regexAllowed = () => {
@@ -151,7 +153,11 @@ export function templateChunks(text) {
     if (/[A-Za-z_$]/.test(text[cursor])) {
       const end = cursor + 1
       while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
-      return REGEX_KEYWORDS.has(text.slice(cursor + 1, end))
+      const start = cursor + 1
+      // `obj.delete / 2` reads a property; the word is a member name, never a
+      // keyword, and the slash is division (review 6203449770 B3).
+      if (start > 0 && text[start - 1] === '.') return false
+      return REGEX_KEYWORDS.has(text.slice(start, end))
     }
     return false
   }

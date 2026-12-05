@@ -161,6 +161,24 @@ test('markup inside a nested attribute template is scanned, not dropped', async 
   assert.match(details, /text node "open"/)
 })
 
+test('a property named like a keyword is division, not a regex', async () => {
+  const body = 'export const card = (obj: { delete: number }): string => `<p>Hello ${obj.delete / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
+test('an identifier named of is division, not a regex', async () => {
+  const body = 'export const card = (of: number): string => `<p>Hello ${of / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
 test('a } inside a regex in a hole does not desync the scanner', async () => {
   const body = 'export const card = (x: unknown): string => `<p>Hello ${typeof /}/ === "object" ? `yes` : `no`} Welcome</p>`\n'
   const root = fixture(view(body))
