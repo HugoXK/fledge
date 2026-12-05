@@ -529,7 +529,12 @@ test('a risk label that disagrees with the diff warns and still passes', async (
       assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
       assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
       const written = readFileSync(summary, 'utf8')
-      assert.match(written, /pr-lint: warning — label risk:T0 does not match the computed tier risk:T3; the label is advisory, the diff decides the tier/)
+      // #1578 Security (CodeQL alert 217): the label name is untrusted input and
+      // must not reach the summary file write. The summary carries a constant
+      // line; which label disagrees stays in the job log. `doesNotMatch` is the
+      // guard that keeps the interpolation from coming back.
+      assert.match(written, /pr-lint: warning — a `risk:` label does not match the computed tier; the label is advisory and the diff decides the tier/)
+      assert.doesNotMatch(written, /risk:T0/, 'a label name must not be written into the step summary')
       assert.doesNotMatch(written, /pr-lint: FAIL/, 'the advisory mirror must not read as a failure on the checks page')
     })
   })
@@ -565,7 +570,8 @@ test('a real lint error still fails beside a mismatched label', async () => {
       assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
       const written = readFileSync(summary, 'utf8')
       assert.match(written, /pr-lint: FAIL \(#7\) — \d+ error\(s\)/)
-      assert.match(written, /pr-lint: warning — label risk:T0 does not match the computed tier risk:T3/, 'the warning belongs beside the FAIL line, not only in the log')
+      assert.match(written, /pr-lint: warning — a `risk:` label does not match the computed tier/, 'the warning belongs beside the FAIL line, not only in the log')
+      assert.doesNotMatch(written, /risk:T0/, 'a label name must not be written into the step summary, beside a FAIL line too')
     })
   })
 })

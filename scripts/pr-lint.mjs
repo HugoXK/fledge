@@ -280,9 +280,13 @@ function reportWarnings() {
 // reading the checks page, and this warning exists to be seen. The step summary is
 // where the FAIL line already goes, so the mirror is reported beside it — and on
 // the green path too, since a stale label never turns the pull request red.
+// #1578 Security (CodeQL alert 217): the label is untrusted input from the
+// pull-request API and the summary is a file write, so this line is a constant and
+// never carries it; `reportWarnings()` keeps the label name in the job log.
+const WARNING_SUMMARY = 'pr-lint: warning — a `risk:` label does not match the computed tier; the label is advisory and the diff decides the tier. The job log names the label.'
 function summarizeWarnings() {
   if (warnings.length === 0 || process.env.GITHUB_STEP_SUMMARY === undefined) return
-  for (const warning of warnings) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${warningLine(warning)}\n`)
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${WARNING_SUMMARY}\n`)
 }
 
 if (errors.length > 0) {
