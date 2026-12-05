@@ -236,6 +236,45 @@ test('a private member name is a property read, not a keyword', async () => {
   assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
 })
 
+test('a line comment before the slash is not the token before it', async () => {
+  // #1591: the scan back from the division used to land on the comment's last
+  // word, `delete`, read it as a keyword and swallow the rest of the template.
+  const body = [
+    'export const card = (): string => `<p>Hello ${(() => { class C { #x = 4; m() { return this.#x // do not delete',
+    ' / 2 } } return new C().m() })()} Welcome</p>`',
+    '',
+  ].join('\n')
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
+test('a plain word before a line comment is division, not a keyword', async () => {
+  const body = [
+    'export const card = (n: number): string => `<p>Hello ${n // note',
+    ' / 2} Welcome</p>`',
+    'export const prop = (obj: { delete: number }): string => `<p>Hello ${obj.delete // note',
+    ' / 2} Welcome</p>`',
+    '',
+  ].join('\n')
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.equal(details.filter((detail) => /"Hello"/.test(detail)).length, 2, details.join('\n'))
+  assert.equal(details.filter((detail) => /"Welcome"/.test(detail)).length, 2, details.join('\n'))
+})
+
+test('a keyword inside a block comment is not the token before the slash', async () => {
+  const body = 'export const card = (): string => `<p>Hello ${(() => { class C { #x = 4; m() { return this.#x /* delete */ / 2 } } return new C().m() })()} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail).join('\n')
+  assert.match(details, /text node "Hello"/)
+  assert.match(details, /text node "Welcome"/)
+})
+
 test('code between the dot and a keyword still opens a regex', async () => {
   const body = 'export const card = (): string => `<p>Hello ${(() => { const a = { b: 1 }; a.b; return /}/.test("}") })()} Welcome</p>`\n'
   const root = fixture(view(body))
