@@ -294,6 +294,104 @@ test('a review follow-up on the repository origin still queues one job', async (
     const followUp = h.store.listJobsForRepo(h.repo.id, 10).find((job) => job.trigger === 'followup')
     assert.ok(followUp !== undefined, 'a placeable follow-up still queues its job')
     assert.equal(followUp.pr_url, prUrl)
+    assert.deepEqual(h.store.listSettings('pending_followup:'), [], 'a valid entry queues one job and parks nothing')
+  } finally {
+    await h.close()
+  }
+})
+
+// #1602: the follow-up list carries a branch that nothing checked, so an entry
+// that could never start a fix became a queued request and the refusal only came
+// from `followUp()` after the review job had already finished.
+test('AC 1: an invalid follow-up branch is a 400 that leaves the job and the store untouched', async () => {
+  const h = await harness()
+  try {
+    const { id, secret } = runningJob(h, 'review')
+    const before = h.store.getJob(id)!
+    const settingsBefore = JSON.stringify(h.store.listSettings(''))
+    const eventsBefore = h.store.listJobEvents(id).length
+    const result = await h.jobs.handleCallback(id, secret, {
+      status: 'succeeded',
+      summary: 'done',
+      followUps: [{ prUrl: `${ORIGIN}/o/r/pull/12`, branch: 'not a branch' }],
+    })
+    assert.equal(result.ok, false, 'an unstartable branch must not be accepted')
+    assert.equal(result.status, 400)
+    assert.match(result.error ?? '', /follow-up branch/)
+    const after = h.store.getJob(id)!
+    assert.equal(after.status, before.status, 'the terminal transition did not run')
+    assert.equal(after.callback_fingerprint, before.callback_fingerprint)
+    assert.equal(after.decision_json, before.decision_json)
+    assert.equal(h.store.listJobEvents(id).length, eventsBefore, 'a refused callback writes no job event')
+    assert.equal(JSON.stringify(h.store.listSettings('')), settingsBefore, 'a refused callback writes or deletes no settings row')
+    assert.equal(h.store.listJobsForRepo(h.repo.id, 10).length, 1, 'no follow-up job starts')
+  } finally {
+    await h.close()
+  }
+})
+
+test('AC 2/3: every refused branch class is refused and every accepted class still passes', async () => {
+  const h = await harness()
+  try {
+    const refused = ['-x', 'a..b', 'x@{1}', 'a b', 'x~1', 'fledge/x.lock', '']
+    for (const branch of refused) {
+      const { id, secret } = runningJob(h, 'review')
+      const result = await h.jobs.handleCallback(id, secret, {
+        status: 'succeeded',
+        summary: 'done',
+        followUps: [{ prUrl: `${ORIGIN}/o/r/pull/12`, branch }],
+      })
+      assert.equal(result.ok, false, `${JSON.stringify(branch)} must be refused`)
+      assert.equal(result.status, 400, `${JSON.stringify(branch)} must be a 400`)
+      assert.match(result.error ?? '', /follow-up branch/, `${JSON.stringify(branch)}: ${result.error ?? ''}`)
+    }
+    const accepted = ['fledge/fix-1', 'release/2.0', 'fix/issue-1234']
+    for (const branch of accepted) {
+      const { id, secret } = runningJob(h, 'review')
+      const result = await h.jobs.handleCallback(id, secret, {
+        status: 'succeeded',
+        summary: 'done',
+        followUps: [{ prUrl: `${ORIGIN}/o/r/pull/12`, branch }],
+      })
+      assert.equal(result.ok, true, `${branch} must still pass: ${result.error ?? ''}`)
+    }
+
+    const badBase = runningJob(h, 'review')
+    const badBaseResult = await h.jobs.handleCallback(badBase.id, badBase.secret, {
+      status: 'succeeded',
+      followUps: [{ prUrl: `${ORIGIN}/o/r/pull/12`, branch: 'fledge/fix', baseBranch: 'a..b' }],
+    })
+    assert.equal(badBaseResult.ok, false, 'baseBranch follows the same rule when present')
+    assert.equal(badBaseResult.status, 400)
+    assert.match(badBaseResult.error ?? '', /follow-up branch/)
+
+    const noBase = runningJob(h, 'review')
+    const noBaseResult = await h.jobs.handleCallback(noBase.id, noBase.secret, {
+      status: 'succeeded',
+      followUps: [{ prUrl: `${ORIGIN}/o/r/pull/12`, branch: 'fledge/fix' }],
+    })
+    assert.equal(noBaseResult.ok, true, `an absent baseBranch stays optional: ${noBaseResult.error ?? ''}`)
+  } finally {
+    await h.close()
+  }
+})
+
+test('AC 4: a top-level invalid branch and a follow-up branch answer 400 with different messages', async () => {
+  const h = await harness()
+  try {
+    const top = runningJob(h, 'review')
+    const topResult = await h.jobs.handleCallback(top.id, top.secret, { status: 'succeeded', branch: 'not a branch' })
+    assert.equal(topResult.status, 400)
+    assert.equal(topResult.error, 'invalid branch')
+
+    const follow = runningJob(h, 'review')
+    const followResult = await h.jobs.handleCallback(follow.id, follow.secret, {
+      status: 'succeeded',
+      followUps: [{ prUrl: `${ORIGIN}/o/r/pull/12`, branch: 'not a branch' }],
+    })
+    assert.equal(followResult.status, 400)
+    assert.notEqual(followResult.error, topResult.error, 'an operator can tell which field to fix')
+    assert.match(followResult.error ?? '', /follow-up/)
   } finally {
     await h.close()
   }
