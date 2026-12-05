@@ -116,6 +116,26 @@ function resolveDistRoot(root) {
   return distDir
 }
 
+// #1572: `--evidence` is the third path a receipt reads, and the row count it
+// signs came from wherever the path resolved to. Same two escapes as
+// `rules.path`: a literal `..` segment, and a symlink whose target resolves
+// outside `--root`. A missing file keeps `evidenceHash`'s own refusal, and a
+// directory is refused here so the reader never sees a raw EISDIR.
+function resolveEvidenceFile(root, evidencePath) {
+  if (hasParentSegment(evidencePath)) {
+    throw new ReceiptError(`--evidence '${evidencePath}' climbs out of ${root} with '..', so the receipt would sign rows the tree does not hold (evidence-outside-root)`)
+  }
+  const file = isAbsolute(evidencePath) ? evidencePath : join(root, evidencePath)
+  if (!existsSync(file)) return file
+  if (!resolvesInside(root, file)) {
+    throw new ReceiptError(`--evidence '${evidencePath}' resolves outside ${root}, so the receipt would sign rows the tree does not hold (evidence-outside-root)`)
+  }
+  if (!statSync(file).isFile()) {
+    throw new ReceiptError(`--evidence '${evidencePath}' is not a regular file, so its rows cannot be counted`)
+  }
+  return file
+}
+
 export function buildReceipt(input) {
   const root = input.root ?? process.cwd()
   if (!input.tag) throw new ReceiptError('--tag is required to build a receipt')
@@ -139,7 +159,7 @@ export function buildReceipt(input) {
     commit,
     artifacts,
     rules: { path: rulesPath, sha256: sha256File(rulesFile) },
-    evidence: input.evidencePath ? evidenceHash(input.evidencePath) : null,
+    evidence: input.evidencePath ? evidenceHash(resolveEvidenceFile(root, input.evidencePath)) : null,
   }
 }
 
