@@ -125,11 +125,11 @@ rows leaves every remaining link correct, so the tail is anchored separately: th
 instead of appending when the stored tail is not that head, so a shortened chain
 cannot be quietly extended, and a head without its marker (or the reverse) fails
 verification rather than passing as a fresh copy. The anchor is stamped on the
-first start of a build that knows about it and is never re-stamped while the
-marker exists, so a restart does not re-anchor a tail that has already been
-edited; a marker deleted by hand is stamped again on the next start, as long as
-a hashed row remains, but the startup migration never rewrites the head it finds
-(see below).
+first start of an existing chain, or on the first audit write of a fresh one,
+and is never re-stamped while the marker exists, so a restart does not re-anchor
+a tail that has already been edited; a marker deleted by hand is stamped again
+on the next start, as long as a hashed row remains, but the startup migration
+never rewrites the head it finds (see below).
 
 `npm run audit:verify -- --db <copy.db>` opens a copy read-only, walks the chain
 and exits non-zero at the first edited, deleted or reordered row, or when the
@@ -163,7 +163,7 @@ anchor is a pair of settings in the same database, and the two work differently:
 `audit_chain_anchor_since` is only asked to exist, so its value is never
 compared. An administrator who deletes the newest rows and rewrites
 `audit_chain_head` onto the surviving tail therefore verifies clean with the
-marker intact. Deleting the marker as well is the cheapest route of the three:
+marker intact. Deleting the marker as well is the second route:
 `migrateAuditAnchor` returns early only when the marker exists, and it writes
 `audit_chain_head` only when that setting is absent, so on the next start it
 keeps the rewritten head, stamps a fresh `audit_chain_anchor_since` around it,
