@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { log } from './log.js'
+import { redact } from './redact.js'
 import { sha256Hex } from './secrets.js'
 
 type AttributeValue = string | number | boolean
@@ -182,6 +183,11 @@ function attribute(key: string, value: AttributeValue): unknown {
   return { key, value: { stringValue: value } }
 }
 
+// #1472: the collector is a third sink beside the log and the page, and it has no
+// redaction of its own. `docs/security.md:520-525` makes `redact()` run before
+// every slice of runner free text, so the status message is masked here, at the
+// one boundary that serialises, rather than at each `endSpan`/`withSpan` caller:
+// a caller added later must not be able to reopen the hole.
 export function otlpPayload(spans: FinishedSpan[]): unknown {
   return {
     resourceSpans: [
@@ -199,7 +205,7 @@ export function otlpPayload(spans: FinishedSpan[]): unknown {
               startTimeUnixNano: String(span.startedAt * 1_000_000),
               endTimeUnixNano: String(span.endedAt * 1_000_000),
               attributes: Object.entries(span.attributes).map(([key, value]) => attribute(key, value)),
-              status: { code: span.status === 'OK' ? 1 : 2, ...(span.error === undefined ? {} : { message: span.error }) },
+              status: { code: span.status === 'OK' ? 1 : 2, ...(span.error === undefined ? {} : { message: redact(span.error) }) },
             })),
           },
         ],
