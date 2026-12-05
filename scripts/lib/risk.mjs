@@ -51,11 +51,28 @@ const TIERS = ['T3', 'T2', 'T1', 'T0']
 // T2, never silently T0/T1, so an unnamed path takes `unknownPathTier`.
 const TIER_RANK = new Map(TIERS.map((tier, index) => [tier, index]))
 
+// #1576: the rules spell a path `scripts/**`, and a caller may hand the same
+// file in as `./scripts/x.mjs`, `scripts//x.mjs` or `scripts/x.mjs/`. Neither a
+// `.` segment nor a doubled separator names a different file, so the matcher
+// reads the normalized spelling while the report keeps the caller's (`basis`
+// printed `./scripts/receipt.mjs` and read like a matched rule, when the tier it
+// reported was the `unknownPathTier` fallback). A path no rule names still falls
+// through: normalization only removes spellings of the same path, it never
+// invents a match.
+function normalizePath(file) {
+  let out = String(file)
+  while (out.startsWith('./')) out = out.slice(2)
+  out = out.replace(/\/{2,}/g, '/')
+  if (out.length > 1 && out.endsWith('/')) out = out.slice(0, -1)
+  return out
+}
+
 function tierOfFile(file, rules) {
+  const subject = normalizePath(file)
   for (const tier of TIERS) {
     const config = rules.tiers?.[tier]
     if (config === undefined) continue
-    if ((config.paths ?? []).some((pattern) => matches(file, pattern))) return tier
+    if ((config.paths ?? []).some((pattern) => matches(subject, pattern))) return tier
   }
   return rules.unknownPathTier ?? 'T2'
 }

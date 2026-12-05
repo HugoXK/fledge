@@ -109,3 +109,32 @@ test('the winning tier still lists every file that justifies it', () => {
   assert.equal(result.tier, 'T2')
   assert.deepEqual(result.files, ['src/app.ts', '.env.example'], 'the report keeps the matched files, it just stops deciding from the first one')
 })
+
+// #1576: a caller may spell an in-tree path `./scripts/x.mjs` while the rules
+// spell it `scripts/**`. The prefix is not a different file, so it must not be a
+// different tier: `unknownPathTier` used to answer T2 for the rigorous spelling
+// of a path the rules name, and the report printed the path as `basis`, which
+// read like a matched rule.
+test('#1576 a leading ./ does not change the tier of an in-tree path', () => {
+  const rules = riskModule.loadRules()
+  const bare = riskModule.tierForFiles(['scripts/receipt.mjs', 'docs/deploy.md'], rules)
+  const dotted = riskModule.tierForFiles(['./scripts/receipt.mjs', './docs/deploy.md'], rules)
+  assert.equal(bare.tier, 'T3', 'the bare spelling is T3, as the rules name it')
+  assert.equal(dotted.tier, 'T3', 'the same files under ./ are the same tier')
+  assert.equal(dotted.basis, './scripts/receipt.mjs', 'basis keeps the spelling the caller used')
+
+  // Not one hardcoded pattern: a nested app path and a nested test path move too.
+  assert.equal(riskModule.tierForFiles(['./src/jobs/service.ts'], rules).tier, 'T3')
+  assert.equal(riskModule.tierForFiles(['./test/x.test.ts'], rules).tier, 'T1')
+  assert.equal(riskModule.tierForFiles(['scripts//receipt.mjs'], rules).tier, 'T3', 'a doubled separator is the same file')
+})
+
+test('#1576 the fix does not broaden what counts as known', () => {
+  const rules = riskModule.loadRules()
+  // A path no rule names keeps the documented fallback and still names itself.
+  const unknown = riskModule.tierForFiles(['./vendor/not-a-rule.bin'], rules)
+  assert.equal(unknown.tier, 'T2')
+  assert.equal(unknown.basis, './vendor/not-a-rule.bin')
+  // The empty list keeps its own fallback: this is not the place to reject one.
+  assert.deepEqual(riskModule.tierForFiles([], rules), { tier: 'T2', basis: 'no files', files: [] })
+})
