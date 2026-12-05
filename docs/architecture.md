@@ -45,6 +45,15 @@ per-bot model assignment. `<details>` still submits its inputs, so
 the per-bot model restart stays its own form and therefore outside the settings
 form.
 
+The header carries one keyboard entry point for the owner's common actions
+(#1237): `src/views/layout.ts` renders a native `<dialog id="command-palette">`
+whose rows are links to the page each button lives on, and `public/app.js`
+creates the trigger, opens it with Cmd/Ctrl+K, filters by the bilingual row
+label, and returns focus to the trigger on close. The palette is a navigation
+surface, not a second writer: its only state-changing rows are the theme and
+density GET routes, and the admin row follows the same `!preview && isAdminRole`
+condition as the nav item, so previewing another role cannot leak it.
+
 A finished job also has one read-only machine form, `GET
 /repos/:id/jobs/:jobId/replay.json` (#1379): the response is exactly `schema`,
 `job` and `unknown`, where `job` is an allowlist of the terminal record — never

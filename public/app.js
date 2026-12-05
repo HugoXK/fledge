@@ -255,6 +255,102 @@
   document.querySelectorAll('[data-close-dialog]').forEach((button) => {
     button.addEventListener('click', () => button.closest('dialog')?.close())
   })
+
+  // #1237: the command palette. The entries are rendered by the server per
+  // viewer; this script only adds the header trigger, the shortcut, the filter
+  // and Enter/Escape. Nothing here writes: every entry is a link to the page
+  // whose own button performs the action.
+  const palette = document.getElementById('command-palette')
+  if (palette !== null) {
+    const slot = document.querySelector('[data-palette-slot]')
+    const filter = palette.querySelector('[data-command-filter]')
+    const list = palette.querySelector('[data-command-list]')
+    const count = palette.querySelector('[data-command-count]')
+    const empty = palette.querySelector('[data-command-empty]')
+    const suffix = palette.getAttribute('data-count-suffix') || 'actions'
+    const options = () => Array.from(list ? list.querySelectorAll('[data-command-option]') : [])
+    let active = null
+
+    const trigger = document.createElement('button')
+    trigger.type = 'button'
+    trigger.className = 'palette-trigger'
+    trigger.setAttribute('aria-haspopup', 'dialog')
+    trigger.setAttribute('aria-controls', 'command-palette')
+    trigger.setAttribute('aria-keyshortcuts', 'Control+K Meta+K')
+    const label = document.createElement('span')
+    label.textContent = palette.getAttribute('data-trigger-label') || ''
+    const hint = document.createElement('kbd')
+    hint.textContent = 'Ctrl K'
+    trigger.append(label, hint)
+    slot?.append(trigger)
+
+    const setActive = (option) => {
+      active = option
+      for (const entry of options()) entry.setAttribute('aria-selected', entry === option ? 'true' : 'false')
+      if (filter === null) return
+      if (option === null) filter.removeAttribute('aria-activedescendant')
+      else filter.setAttribute('aria-activedescendant', option.id)
+      option?.scrollIntoView?.({ block: 'nearest' })
+    }
+
+    const visible = () => options().filter((option) => option.hidden !== true)
+
+    const applyFilter = () => {
+      const query = (filter?.value || '').trim().toLowerCase()
+      let shown = 0
+      for (const option of options()) {
+        const match = query === '' || (option.getAttribute('data-command-label') || '').toLowerCase().includes(query)
+        option.hidden = !match
+        if (match) shown += 1
+        else option.setAttribute('aria-selected', 'false')
+      }
+      if (count !== null) count.textContent = `${shown} ${suffix}`
+      if (empty !== null) empty.hidden = shown !== 0
+      setActive(visible()[0] ?? null)
+    }
+
+    const open = () => {
+      if (filter !== null) filter.value = ''
+      applyFilter()
+      openDialog(palette)
+      filter?.focus?.()
+    }
+
+    trigger.addEventListener('click', open)
+    // Escape closes the native dialog; the close event is the one place focus
+    // returns to the trigger, so a backdrop click restores it the same way.
+    palette.addEventListener('close', () => trigger.focus?.())
+    filter?.addEventListener('input', applyFilter)
+    filter?.addEventListener('keydown', (event) => {
+      const entries = visible()
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (entries.length === 0) return
+        const step = event.key === 'ArrowDown' ? 1 : -1
+        const at = active === null ? -1 : entries.indexOf(active)
+        const next = entries[(at + step + entries.length) % entries.length] ?? entries[0]
+        if (next === undefined) return
+        event.preventDefault()
+        setActive(next)
+        return
+      }
+      if (event.key !== 'Enter' || active === null) return
+      const link = active.querySelector('a')
+      if (link === null) return
+      event.preventDefault()
+      link.click()
+    })
+    for (const option of options()) option.addEventListener('pointerenter', () => setActive(option))
+
+    // Cmd+K on macOS, Ctrl+K elsewhere. A keystroke typed into a field belongs
+    // to that field, so the shortcut never steals it.
+    const editable = (target) => target instanceof Element && (target.closest('input, textarea, select') !== null || target.closest('[contenteditable]') !== null)
+    document.addEventListener('keydown', (event) => {
+      if (!(event.metaKey || event.ctrlKey) || String(event.key).toLowerCase() !== 'k') return
+      if (editable(event.target)) return
+      event.preventDefault()
+      open()
+    })
+  }
   const openHashDialog = () => {
     if (location.hash.length <= 1) return
     const dialog = document.getElementById(location.hash.slice(1))

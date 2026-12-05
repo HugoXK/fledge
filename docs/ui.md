@@ -373,6 +373,26 @@ How it is selected:
   the 359px band takes the slack out of the spacing — the side padding, the row
   gap, the language switch's frame and the sign-out button's own padding — and
   every destination and 44px target stays (#950).
+- **The command palette is one trigger and one search surface** (#1237). The
+  header slot is empty in the server HTML; `public/app.js` creates the
+  `palette-trigger` button from `data-trigger-label` on `#command-palette`, so a
+  no-JavaScript reader keeps today's header and the dialog has no way to open.
+  The dialog itself is server-rendered because the entry set is per viewer: the
+  five action links, three theme links and two density links are plain `<a
+  href>` rows, and the `管理 / Admin` row appears only when `!preview &&
+  isAdminRole` — the exact condition of the nav item at `src/views/layout.ts:254`.
+  Inside the dialog one listbox (`role="listbox"`, `aria-activedescendant` on the
+  filter input, `aria-live="polite"` result count, a worded empty state) is the
+  whole keyboard model: Cmd/Ctrl+K opens, typing filters on the bilingual
+  `data-command-label`, arrows move, Enter follows the active row's link, Escape
+  closes and returns focus to the trigger. The trigger is a 44px target beside
+  the theme menu, so it leaves the header row below 641px: that row already
+  spends its 320px budget on brand, theme, language, account and the menu toggle
+  (#950), and a sixth target measured 416px wide inside a 360px viewport. On a
+  phone only Cmd/Ctrl+K opens the palette; the dialog and the shortcut are the
+  same. The theme and density rows keep
+  `?next=` so the reader lands back on the page they opened the palette from, and
+  the palette never posts, fetches, or carries a `command_key` or approval token.
 
 ### Provider metadata (提供方元数据)
 
@@ -601,7 +621,10 @@ overflowing scroller is never waived, and anything else that has to overflow nee
 `data-allow-overflow` next to such a scrolling ancestor. It writes full-page
 screenshots under `visual-matrix/` (ignored by git).
 CI uploads that directory as the `visual-matrix` artifact. The matrix does not
-contact GitHub, SMTP or a FlyBot instance.
+contact GitHub, SMTP or a FlyBot instance. At 768 and 1280 it also runs the
+command palette's keyboard contract (#1237): Cmd/Ctrl+K opens it, a typed query
+filters to one row, Enter follows that row to `/dashboard#inbox`, and Escape
+closes the dialog and hands focus back to the trigger.
 
 On `/settings` it also checks the `#tokens` anchor — the target the zero-token
 empty state links to. A page without that element is a failure
@@ -646,8 +669,8 @@ does not contain (WCAG 2.5.3), so the visible wordmark is now the whole name.
 That measured set is not every control on the page, and the gate does not claim
 it is. Three surfaces stay outside it: the controls inside the four closed
 `<dialog>`s (`#add-repo`, `#new-work-item`, `#feedback-dialog`,
-`#confirm-dialog`) — the walk never opens a dialog, and `checkVisibility()` is
-false while one is closed; controls inside a closed `<details>`, which the walk
+`#command-palette`, `#confirm-dialog`) — the walk never opens a dialog, and
+`checkVisibility()` is false while one is closed; controls inside a closed `<details>`, which the walk
 skips on purpose; and every `a` outside `.section-nav`, including the
 `class="link"` controls, which the selector does not collect. Focus is measured
 by tabbing inside a bounded budget (`min(400, collected + 15)` presses), and the

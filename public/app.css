@@ -1527,6 +1527,52 @@ html:not([data-js]) .info-tip:hover::after, html:not([data-js]) .info-tip:focus:
 .confirm-dialog p { color: var(--muted); }
 .confirm-dialog .row { justify-content: flex-end; margin-top: 18px; }
 
+/* Issue 1237: the command palette is one header trigger and one search surface. The
+   trigger is created by public/app.js, so no rule here may reveal it without
+   the script; the list keeps its own scroll so the dialog never grows past the
+   viewport, and a filtered row is removed by its `hidden` attribute. */
+.palette-slot { display: inline-flex; flex: none; }
+.palette-trigger {
+  display: inline-flex; align-items: center; gap: 8px; min-height: var(--touch); padding: 0 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--chip-bg); color: var(--muted); font: inherit; font-size: var(--text-sm); cursor: pointer;
+}
+.palette-trigger:hover, .palette-trigger:focus-visible { color: var(--text); border-color: var(--line-strong); }
+.palette-trigger kbd {
+  padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-xs);
+  background: var(--panel); color: var(--muted-2); font: inherit; font-size: 11px; letter-spacing: 0.02em;
+}
+.command-palette {
+  width: min(640px, calc(100vw - 32px)); max-height: min(72vh, 620px);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-md); padding: 18px;
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+}
+.command-palette::backdrop { background: rgba(0, 0, 0, 0.62); }
+.command-palette .dialog-head { align-items: center; margin-bottom: 10px; }
+.command-palette .dialog-head h2 { margin: 0; font-size: var(--text-lg); }
+.command-palette .dialog-head .link { font-size: 20px; line-height: 1; }
+.palette-input { width: 100%; margin-bottom: 6px; }
+.palette-list {
+  list-style: none; margin: 0; padding: 0;
+  max-height: min(48vh, 400px); overflow: auto; overscroll-behavior: contain;
+}
+.palette-list li[role="option"] { border-radius: var(--radius-sm); }
+.palette-list li[role="option"] a { display: block; padding: 9px 10px; border-radius: var(--radius-sm); color: inherit; font-size: var(--text-sm); }
+.palette-list li[role="option"] a:hover { text-decoration: none; }
+.palette-list li[aria-selected="true"] { background: var(--surface-raised); }
+.palette-list li[aria-selected="true"] a { color: var(--accent); font-weight: 650; }
+.palette-empty { margin: 8px 0 0; }
+.palette-list li[data-command-option][hidden], .palette-empty[hidden] { display: none; }
+@media (max-width: 640px) {
+  /* The phone row is already at its 320px budget (issue 950): brand, theme,
+     language, account and the 44px menu toggle fill it, and a sixth 44px target
+     put the row at 416px inside a 360px viewport (visual matrix). The trigger
+     leaves this band; Ctrl/Cmd+K still opens the palette, the dialog unchanged. */
+  .palette-slot { display: none; }
+  .palette-trigger span { display: none; }
+  .command-palette { width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 14px; }
+}
+
 /* Chinese typography (#474). Latin tracking tightens a Latin heading. A Chinese
    heading is square and already carries its own side bearing, so the same
    negative tracking sets it as a solid block, and the Latin-first stack sets one

@@ -671,3 +671,95 @@ test('grouped blocks carry no card chrome of their own', () => {
   assert.deepEqual(box('.sub'), [], '.sub is a section, not a card: no background and no box')
   assert.deepEqual(box('.band'), ['border-left'], '.band keeps only its own left rule')
 })
+
+// #1237: the palette is a navigation surface, not a write surface. The server
+// renders the entries per viewer, so an action the viewer cannot perform is
+// absent from the HTML; the script adds the trigger, the shortcut and the
+// filter, and nothing else. A no-JS reader keeps today's header untouched.
+function paletteBlock(html: string): string {
+  const match = html.match(/<dialog id="command-palette"[\s\S]*?<\/dialog>/)
+  assert.ok(match !== null, 'the layout must render the command palette dialog')
+  return match[0] ?? ''
+}
+
+function paletteEntries(palette: string): { id: string; label: string; href: string }[] {
+  return [...palette.matchAll(/<li role="option"(?: id="([^"]*)")? data-command-label="([^"]+)"[^>]*><a href="([^"]+)"/g)].map((match) => ({ id: match[1] ?? '', label: match[2] ?? '', href: match[3] ?? '' }))
+}
+
+test('the command palette links each owner action and carries no write path', () => {
+  const palette = paletteBlock(render('/dashboard'))
+  assert.match(palette, /<ul [^>]*role="listbox"[^>]*>/, 'the entries must be a listbox')
+  assert.match(palette, /aria-live="polite"/, 'the result count must be announced politely')
+  assert.match(palette, /data-command-empty[^>]*hidden[^>]*>[^<]*[A-Za-z]/, 'the empty state must carry words, not an empty box')
+  const filterTag = palette.match(/<input[^>]*data-command-filter[^>]*>/)?.[0] ?? ''
+  assert.match(filterTag, /aria-controls="command-palette-list"/, 'the filter must control the listbox')
+  // An empty IDREF names nothing: before the client picks a row the filter must carry no
+  // aria-activedescendant at all, and afterwards the value it sets must resolve to an option.
+  assert.doesNotMatch(filterTag, /aria-activedescendant/, 'the server must not ship an empty IDREF; the client sets it from an option id')
+
+  const entries = paletteEntries(palette)
+  const ids = entries.map((entry) => entry.id)
+  assert.equal(ids.filter((id) => id === '').length, 0, 'every option must carry an id, or aria-activedescendant can never resolve')
+  assert.equal(new Set(ids).size, ids.length, 'option ids must be unique, or the listbox names the wrong row')
+  for (const id of ids) {
+    const occurrences = palette.split(`id="${id}"`).length - 1
+    assert.equal(occurrences, 1, `the option id ${id} must be rendered exactly once so aria-activedescendant can point at it`)
+  }
+  const hrefs = entries.map((entry) => entry.href)
+  for (const href of ['/repos/new', '/schedule', '/dashboard#decisions', '/dashboard#inbox', '/dashboard#next-action']) {
+    assert.ok(hrefs.includes(href), `the palette is missing the entry for ${href}`)
+  }
+  // The two GET routes keep the reader on the page they opened the palette from.
+  assert.ok(hrefs.includes('/theme/dark?next=%2Fdashboard'), 'the theme entry must return to the current path')
+  assert.ok(hrefs.includes('/density/compact?next=%2Fdashboard'), 'the density entry must return to the current path')
+  assert.equal(entries.length, 10, 'five actions plus three theme and two density entries')
+  for (const entry of entries) {
+    assert.match(entry.label, /[A-Za-z]/, 'each entry must be filterable in both languages')
+    assert.match(entry.label, /[\u4e00-\u9fff]/, 'each entry must carry its Chinese label in the filter data')
+  }
+
+  // A test that fails the moment a write path is added to the palette.
+  assert.doesNotMatch(palette, /method="post"/, 'no entry may post')
+  assert.doesNotMatch(palette, /command_key/, 'no entry may carry a command key')
+  assert.doesNotMatch(palette, /type="hidden"/, 'no entry may carry a hidden write field')
+  assert.doesNotMatch(palette, /fetch\(/, 'no entry may fetch')
+})
+
+test('an action the viewer cannot perform is absent from the palette, not hidden', () => {
+  const nonAdmin = paletteBlock(render('/dashboard'))
+  assert.doesNotMatch(nonAdmin, /href="\/admin"/, 'a user must not be offered the admin console')
+  const admin = paletteBlock(render('/dashboard', { admin: true }))
+  assert.ok(paletteEntries(admin).some((entry) => entry.href === '/admin'), 'an admin must be offered the admin console')
+
+  // The preview-as-user viewer is the admin's session rendering another role's
+  // page: the admin entry disappears exactly as the nav item does (layout.ts:254).
+  const store = new Store(':memory:')
+  const preview = layout({ title: 'x', viewer: { user: makeUser(store, { admin: true }), csrfToken: 'c', preview: true }, body: '', config: testConfig(), locale: 'en', path: '/dashboard' })
+  assert.doesNotMatch(paletteBlock(preview), /href="\/admin"/, 'a previewing admin must not get the admin entry')
+  assert.doesNotMatch(navBlock(preview), /href="\/admin"/, 'the nav and the palette must agree about the preview')
+})
+
+test('the palette trigger is created by the script and the nav handler keeps Escape', () => {
+  const html = render('/dashboard')
+  assert.match(html, /<span class="palette-slot" data-palette-slot><\/span>/, 'the header must carry an empty trigger slot')
+  assert.doesNotMatch(html, /class="palette-trigger"/, 'the trigger must be absent before the script runs')
+  assert.doesNotMatch(paletteBlock(html), /<dialog[^>]*\bopen\b/, 'the dialog must stay closed until the script opens it')
+
+  const script = jsText()
+  for (const needle of [
+    "[data-palette-slot]",
+    "createElement('button')",
+    'palette-trigger',
+    'metaKey',
+    'ctrlKey',
+    "data-command-filter",
+    "data-command-option",
+    'aria-activedescendant',
+    'contenteditable',
+    'showModal',
+  ]) {
+    assert.ok(script.includes(needle), `public/app.js is missing ${needle}`)
+  }
+  // The shortcut must not steal a keystroke from a field the reader is typing in.
+  assert.match(script, /closest\('input, textarea, select'\)/, 'the shortcut must ignore editable fields')
+})
