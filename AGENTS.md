@@ -18,6 +18,8 @@ FlyBot agent iterates on them: it writes a failing test, makes the smallest
 correct fix, opens one reviewable PR, and stops. Fledge orchestrates, meters and
 audits; it never runs a user repository and does not merge a PR unless a maintainer explicitly enables auto-merge for that repository.
 
+The product thesis, the one loop and the five admission questions are in [docs/product.md](docs/product.md).
+
 Core paths:
 
 | Path | What it is |
