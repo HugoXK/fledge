@@ -65,6 +65,20 @@ export const GATE_COMPARE_FILE = '.github/workflows/ci.yml'
 /** Keys a required job may change without being able to flip a conclusion. */
 export const GATE_COMPARE_ALLOWED_KEYS = Object.freeze(['timeout-minutes'])
 
+/**
+ * The only `shell:` values a step may be changed to (#1323). Both make the
+ * runner fail the step on the first failing command of a pipeline: `bash` is
+ * the runner's `--noprofile --norc -eo pipefail {0}`, and the second string
+ * spells that template out. The allowance is a change of the key on an existing
+ * step; every other byte of the step still has to match. Compared byte for byte,
+ * never by prefix or substring: `... || true` and `...; exit 0` would mask the
+ * failure that `pipefail` is there to surface.
+ */
+export const GATE_COMPARE_STRENGTHENING_SHELLS = Object.freeze([
+  'bash',
+  'bash --noprofile --norc -eo pipefail {0}',
+])
+
 /** The step the aggregate must run, as the base tree spells it. */
 export const REQUIRED_EVALUATOR = 'node base/scripts/ci-ok.mjs'
 
@@ -336,21 +350,106 @@ function normalizeStep(block) {
 }
 
 /**
- * The base steps must be a prefix of the head's steps: every base step survives
- * unchanged, in the same order and at the same position, so a step may only be
- * added after the last base step. A subsequence match would allow a step
- * inserted ahead of a base step — #1270's review showed a head can then put
- * `npm pkg set scripts.test='exit 0'` before `npm test` and keep the base text
- * matching — so position, not mere presence, is the invariant.
+ * A step's own `shell:` entry, split from the rest of its lines. Only the key at
+ * the step's key indent counts: a `shell:` line inside a `run: |` body is body
+ * text and stays in `rest`, so it can never be mistaken for the key.
  */
-function stepsPreserved(baseJob, headJob) {
+function splitShell(step) {
+  const lines = step.split('\n')
+  const index = lines.findIndex((line, at) => at > 0 && /^ {2}shell:/.test(line))
+  if (index === -1) return { rest: lines.join('\n'), shell: null }
+  return {
+    rest: [...lines.slice(0, index), ...lines.slice(index + 1)].join('\n'),
+    // The raw remainder keeps the separator space: only `shell: bash` with
+    // exactly one space is a match, so `shell:  bash` is refused too.
+    shell: lines[index].slice('  shell:'.length),
+  }
+}
+
+/**
+ * A step's own keys mapped to their lines, so a refusal can name the key whose
+ * bytes differ instead of saying only that the step changed. A deeper line
+ * belongs to the key above it (a `run: |` body line included).
+ */
+function stepKeyLines(step) {
+  const map = new Map()
+  let current = null
+  for (const line of step.split('\n')) {
+    const item = /^- ([A-Za-z0-9_-]+):/.exec(line)
+    const key = /^ {2}([A-Za-z0-9_-]+):/.exec(line)
+    const name = item !== null ? item[1] : key !== null ? key[1] : null
+    if (name !== null) {
+      current = name
+      if (!map.has(name)) map.set(name, [])
+      map.get(name).push(line)
+      continue
+    }
+    if (current !== null) map.get(current).push(line)
+  }
+  return map
+}
+
+/** The first key whose bytes differ between two steps, for the refusal. */
+function differingStepKey(baseStep, headStep) {
+  const base = stepKeyLines(baseStep)
+  const head = stepKeyLines(headStep)
+  for (const [name, lines] of base) {
+    const other = head.get(name)
+    if (other === undefined || other.join('\n') !== lines.join('\n')) return name
+  }
+  for (const name of head.keys()) {
+    if (!base.has(name)) return name
+  }
+  return null
+}
+
+/**
+ * One base step against the head step in its place. Identical text is the only
+ * unchanged shape; otherwise the head may gain or change `shell:` to one of the
+ * accepted strengthening values, and only when every other byte of the step
+ * stays identical (#1323). The accepted value is compared byte for byte, so a
+ * template with a command appended is refused. Everything else is refused with
+ * the key that differs, because the refusal is written from the head's file.
+ */
+function stepProblem(baseStep, headStep, position) {
+  if (baseStep === headStep) return null
+  const base = splitShell(baseStep)
+  const head = splitShell(headStep)
+  if (base.rest === head.rest) {
+    const accepted =
+      head.shell !== null &&
+      GATE_COMPARE_STRENGTHENING_SHELLS.some((value) => head.shell === ` ${value}`)
+    if (accepted) return null
+    return `changes \`shell:\` on step ${String(position)} to a value outside the accepted strengthenings (${GATE_COMPARE_STRENGTHENING_SHELLS.join(', ')})`
+  }
+  const key = differingStepKey(base.rest, head.rest)
+  return key === null
+    ? `changes the step at position ${String(position)}`
+    : `changes \`${key}:\` on step ${String(position)}`
+}
+
+/**
+ * The base steps must be a prefix of the head's steps: every base step survives,
+ * in the same order and at the same position, so a step may only be added after
+ * the last base step. A subsequence match would allow a step inserted ahead of a
+ * base step — #1270's review showed a head can then put
+ * `npm pkg set scripts.test='exit 0'` before `npm test` and keep the base text
+ * matching — so position, not mere presence, is the invariant. A base step may
+ * differ from its head counterpart only in an accepted strengthening `shell:`.
+ */
+function stepsProblem(baseJob, headJob) {
   const head = stepBlocks(headJob).map(normalizeStep)
   const base = stepBlocks(baseJob).map(normalizeStep)
-  if (head.length < base.length) return false
-  for (let index = 0; index < base.length; index += 1) {
-    if (head[index] !== base[index]) return false
+  if (head.length < base.length) {
+    return `changes \`steps:\` from the base tree in ${GATE_COMPARE_FILE}${DOOR} (the head removes a base step; the base steps must stay a prefix)`
   }
-  return true
+  for (let index = 0; index < base.length; index += 1) {
+    const problem = stepProblem(base[index], head[index], index + 1)
+    if (problem !== null) {
+      return `changes \`steps:\` from the base tree in ${GATE_COMPARE_FILE}${DOOR} (${problem}; the base steps must stay a prefix, so a step may only be added after the last base step)`
+    }
+  }
+  return null
 }
 
 /**
@@ -487,11 +586,12 @@ export function compareGate({ base, head, required = REQUIRED_JOBS } = {}) {
       // so a step added after the last base step is a strengthening while one
       // inserted before or between base steps is refused. The comparator cannot
       // allow an arbitrary pre-step; a step that must run first has to come from
-      // the base tree, not from the head being judged.
+      // the base tree, not from the head being judged. A base step may gain or
+      // change one `shell:` value, and only to an accepted strengthening
+      // (#1323); every other byte of that step stays compared.
       if (name === 'steps') {
-        if (!stepsPreserved(baseJob, headJob)) {
-          refuse(`required job \`${id}\` changes \`steps:\` from the base tree in ${GATE_COMPARE_FILE}${DOOR} (the base steps must stay a prefix: a step may only be added after the last base step, never before or between them)`)
-        }
+        const problem = stepsProblem(baseJob, headJob)
+        if (problem !== null) refuse(`required job \`${id}\` ${problem}`)
         continue
       }
       if (baseKey.lines.join('\n') === headKey.lines.join('\n')) continue

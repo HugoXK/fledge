@@ -8,6 +8,7 @@ import { verdict } from '../scripts/lib/ci-ok-run.mjs'
 import {
   AGGREGATE_JOB,
   GATE_COMPARE_ALLOWED_KEYS,
+  GATE_COMPARE_STRENGTHENING_SHELLS,
   GATE_COMPARE_FILE,
   REQUIRED_EVALUATOR,
   WORKFLOW_CHANGE_LABEL,
@@ -626,4 +627,101 @@ test('the publisher runs the comparison for pull requests only, reads both texts
   assert.doesNotMatch(cli, /readFileSync/, 'no checkpoint text is read from a file, so a file byte cannot reach the request')
   const publish = read('.github/workflows/ci-ok-publish.yml')
   assert.doesNotMatch(publish, /pull-requests: read|issues: read/, 'the comparator adds no permission for wording')
+})
+
+// #1323: a required job's step may gain `shell:`, but only in a shape that can
+// only strengthen the step. #1321 is the live case — the `coverage` job's step
+// pipes the suite through `tee`, so a failing suite can be reported green unless
+// the step runs under `-eo pipefail`. The comparator used to refuse every key
+// change, so that fix had to be reworked into an appended step. Two byte strings
+// are accepted, and only when everything else in the step stays identical; the
+// refusals below are the weakening shapes the allowance must never admit.
+const COVERAGE_STEP = '      - name: Measure and enforce the coverage floor'
+
+// Insert lines at the end of the coverage job's floor step: the next step's
+// `- ` item line is where the step's block ends.
+function withCoverageStep(lines: string[]): string {
+  return editJob(ci, 'coverage', (block) => {
+    const at = block.findIndex((line) => line === COVERAGE_STEP)
+    assert.notEqual(at, -1, 'the coverage floor step is in the workflow')
+    const next = block.findIndex((line, index) => index > at && /^ {6}- /.test(line))
+    const end = next === -1 ? block.length : next
+    return [...block.slice(0, end), ...lines, ...block.slice(end)]
+  })
+}
+
+test('#1321: an accepted strengthening `shell:` on a required job\u2019s step is allowed', () => {
+  for (const value of ['bash', 'bash --noprofile --norc -eo pipefail {0}']) {
+    const head = withCoverageStep([`        shell: ${value}`])
+    assert.notEqual(head, ci)
+    assert.equal(compareGate({ base: ci, head }).ok, true, `the step may gain \`shell: ${value}\``)
+  }
+  assert.deepEqual(
+    [...GATE_COMPARE_STRENGTHENING_SHELLS],
+    ['bash', 'bash --noprofile --norc -eo pipefail {0}'],
+    'the accepted set is exactly two byte strings, and widening it must break this test',
+  )
+})
+
+test('#1321: any other `shell:` value is refused, byte for byte', () => {
+  // Each shape either adds a command after the template or names a weaker
+  // shell, so accepting it would let a failing step report success.
+  for (const value of [
+    'bash --noprofile --norc -eo pipefail {0} || true',
+    'bash --noprofile --norc -eo pipefail {0}; exit 0',
+    'bash -e {0}',
+    'sh',
+    'true {0}',
+    '"bash"',
+    // One extra space inside the template: the value is the bytes, not the
+    // words it contains, so even a spelling that reads the same is refused.
+    'bash --noprofile --norc -eo pipefail  {0}',
+    'bash --noprofile --norc -eo pipefail $0',
+  ]) {
+    const result = compareGate({ base: ci, head: withCoverageStep([`        shell: ${value}`]) })
+    assert.equal(result.ok, false, `\`shell: ${value}\` must be refused`)
+    const text = result.problems.join('\n')
+    assert.match(text, /`coverage`/, 'the refusal names the job')
+    assert.match(text, /`shell:`/, 'the refusal names the key it would relax')
+  }
+})
+
+test('#1321: the shell allowance keeps every other byte of the step and its position', () => {
+  // `shell:` plus a rewritten `run:` is the weakening half of #1321: the step
+  // would run under pipefail and still discard the suite's exit code.
+  const withRun = editJob(ci, 'coverage', (block) =>
+    block.map((line) => (line === '        run: npm run test:coverage 2>&1 | tee coverage.txt' ? '        run: npm run test:coverage 2>&1 | tee coverage.txt || true' : line)),
+  )
+  const withRunShell = withCoverageStep(['        shell: bash']).replace(
+    '        run: npm run test:coverage 2>&1 | tee coverage.txt\n',
+    '        run: npm run test:coverage 2>&1 | tee coverage.txt || true\n',
+  )
+  assert.notEqual(withRunShell, ci)
+  assert.equal(compareGate({ base: ci, head: withRun }).ok, false, 'the run body alone is still compared')
+  const runResult = compareGate({ base: ci, head: withRunShell })
+  assert.equal(runResult.ok, false, 'an accepted shell must not license a changed `run:` in the same step')
+  assert.match(runResult.problems.join('\n'), /`run:`/, 'the refusal names `run:`, not `steps:`')
+
+  const withIf = withCoverageStep(['        shell: bash', '        if: false'])
+  const ifResult = compareGate({ base: ci, head: withIf })
+  assert.equal(ifResult.ok, false, 'the shell allowance does not reach `if:`')
+  assert.match(ifResult.problems.join('\n'), /`if:`/)
+
+  const withName = editJob(ci, 'coverage', (block) =>
+    block.map((line) => (line === COVERAGE_STEP ? '      - name: Measure the coverage floor' : line)),
+  )
+  assert.equal(compareGate({ base: ci, head: withName }).ok, false, 'the step keeps its `name:` bytes')
+})
+
+test('#1321: the aggregate\u2019s evaluator step still refuses a `shell:` change', () => {
+  const head = editJob(ci, AGGREGATE_JOB, (block) => {
+    const at = block.findIndex((line) => line.trim() === `run: ${REQUIRED_EVALUATOR}`)
+    assert.notEqual(at, -1, 'the aggregate runs the evaluator')
+    return [...block.slice(0, at + 1), '        shell: bash', ...block.slice(at + 1)]
+  })
+  const result = compareGate({ base: ci, head })
+  assert.equal(result.ok, false, 'the aggregate is pinned exactly, so no step may gain a key there')
+  const text = result.problems.join('\n')
+  assert.match(text, new RegExp(`\`${AGGREGATE_JOB}\``), 'the refusal names the aggregate job')
+  assert.match(text, /`steps:`/, 'the refusal names the step list it would rewrite')
 })
