@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { Store } from '../src/db.js'
 import { layout } from '../src/views/layout.js'
 import { adminPage, dashboardPage, settingsPage } from '../src/views/pages.js'
@@ -322,10 +322,26 @@ test('viewport-fit=cover carries the notch side insets on every full-bleed frame
   }
 })
 
+// #1226 moved the info-tip markup out of `pages.ts` into `src/views/repo/`, so
+// the guard reads every view source: pinning one file would let a second tip
+// appear somewhere else unnoticed.
+function viewSources(): Array<{ name: string; text: string }> {
+  const root = new URL('../src/views/', import.meta.url)
+  return (readdirSync(root, { recursive: true, encoding: 'utf8' }) as string[])
+    .filter((name) => name.endsWith('.ts'))
+    .map((name) => ({ name, text: readFileSync(new URL(name, root), 'utf8') }))
+}
+
 test('info tips are buttons and destructive forms use the shared dialog', () => {
-  const pages = readFileSync(new URL('../src/views/pages.ts', import.meta.url), 'utf8')
-  assert.match(pages, /class="info-tip"[^>]*aria-expanded="false"/, 'an info tip must be a real button with an expanded state')
-  assert.doesNotMatch(pages, /<span class="info-tip"/, 'the old focus-only span must be gone')
+  const views = viewSources()
+  const tips = views.filter((file) => file.text.includes('class="info-tip"'))
+  assert.ok(tips.length > 0, 'the console must render an info tip somewhere')
+  for (const file of tips) {
+    assert.match(file.text, /class="info-tip"[^>]*aria-expanded="false"/, `${file.name}: an info tip must be a real button with an expanded state`)
+  }
+  for (const file of views) {
+    assert.doesNotMatch(file.text, /<span class="info-tip"/, `${file.name}: the old focus-only span must be gone`)
+  }
   const html = render('/dashboard')
   assert.match(html, /<dialog id="confirm-dialog" class="confirm-dialog"/, 'the layout must render the shared confirmation dialog')
   assert.match(html, /data-confirm-message/, 'the dialog must have a message slot')

@@ -1,0 +1,120 @@
+  <section class="cols">
+    <div class="card" id="repo-settings">
+      <h2>迭代目标</h2>
+      
+      <form method="post" action="/repos/repo_golden_disabled/settings" class="form">
+        <input type="hidden" name="csrf" value="test-csrf-token" />
+        
+        <label>任务模板
+    <select data-goal-template data-goal-target="goal-settings">
+      <option value="">选择一个模板…</option>
+      <option value="bug" data-text="Reproduce one concrete, user-visible bug. Write a failing test first, make the smallest correct fix, run the relevant tests, and open one PR. Do not refactor unrelated code.">修一个可复现 bug</option>
+      <option value="tests" data-text="Add focused tests for one existing module's highest-risk failure path. Write the failing test first, then the smallest fix or test-only change, and open one PR.">补关键测试</option>
+      <option value="docs" data-text="Fix one place where the docs or comments disagree with the code. Verify the code first, make the smallest documentation change, and open one PR. Do not add unproven features.">修正文档/注释</option>
+      <option value="deps" data-text="Check one dependency for a real security or compatibility issue. Make the smallest safe upgrade, run the existing tests, record pass/fail, and open one PR. Do not upgrade unrelated packages.">处理一个依赖问题</option>
+    </select>
+  </label>
+        <textarea id="goal-settings" name="goal" rows="5" placeholder="这个仓库每次迭代应该关注什么？">Ship the settings column</textarea>
+        <label>目标分支<button type="button" class="info-tip" data-inline-target aria-label="PR 合入这个分支，Fledge 仍新建工作分支而不直接 push，留空用默认分支。" aria-expanded="false" data-tip="PR 合入这个分支，Fledge 仍新建工作分支而不直接 push，留空用默认分支。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button> <input name="targetBranch" value="main" placeholder="main / develop / release/2.x" autocomplete="off" /></label>
+        <label>你的角色<button type="button" class="info-tip" data-inline-target aria-label="角色来自你在这个仓库的 GitHub 权限：admin/maintain 可选 maintainer 或 developer，其他只能是 developer。" aria-expanded="false" data-tip="角色来自你在这个仓库的 GitHub 权限：admin/maintain 可选 maintainer 或 developer，其他只能是 developer。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button> <select name="repoRole" required><option value="maintainer" selected>维护者</option><option value="developer">开发者</option></select></label>
+        <div class="row" data-auto-group>
+          <label class="check"><input type="checkbox" name="auto" value="1"  /> 自动迭代</label>
+          <label class="check"><input type="checkbox" name="enabled" value="1" checked /> 启用</label>
+          <label>发现间隔<button type="button" class="info-tip" data-inline-target aria-label="没有工作项时按此间隔做一次发现（最少 60 分钟、最多开一个 issue），有工作项时按全局最短间隔推进。" aria-expanded="false" data-tip="没有工作项时按此间隔做一次发现（最少 60 分钟、最多开一个 issue），有工作项时按全局最短间隔推进。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button> <select name="interval" id="repo-settings-interval"><option value="60">每小时</option><option value="120">每 2 小时</option><option value="180">每 3 小时</option><option value="360">每 6 小时</option><option value="720">每 12 小时</option><option value="1440" selected>每天</option><option value="2880">每 2 天</option><option value="4320">每 3 天</option><option value="10080">每周</option><option value="20160">每 2 周</option><option value="43200">每 30 天</option></select></label>
+        </div>
+        <div class="row" data-review-group>
+          <label class="check"><input type="checkbox" name="review" value="1"  disabled data-role-can-review="0" /> 启用 PR 审核</label>
+          <label>审核间隔 <select name="reviewInterval" id="repo-settings-review-interval" disabled><option value="360">每 6 小时</option><option value="720">每 12 小时</option><option value="1440" selected>每天</option><option value="2880">每 2 天</option><option value="4320">每 3 天</option><option value="10080">每周</option><option value="20160">每 2 周</option><option value="43200">每 30 天</option></select></label>
+        </div>
+        <div class="row" data-merge-group>
+          <label class="check"><input type="checkbox" name="autoMerge" value="1"   /> 允许 maintainer 自动合并 PR<button type="button" class="info-tip" data-inline-target aria-label="只有 maintainer 能开启，开启后 Fledge 在检查通过且无 changes requested 时 squash merge。" aria-expanded="false" data-tip="只有 maintainer 能开启，开启后 Fledge 在检查通过且无 changes requested 时 squash merge。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button></label>
+        </div>
+        <label class="check"><input type="checkbox" name="planRequired" value="1"  /> 先出计划，批准后执行<button type="button" class="info-tip" data-inline-target aria-label="开启后“立即运行”先生成计划，maintainer 批准后才写代码。" aria-expanded="false" data-tip="开启后“立即运行”先生成计划，maintainer 批准后才写代码。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button></label>
+        <details class="advanced-help" data-advanced="repo-settings">
+          <summary>高级：运维设置（路径、阶段门禁、预算、模型）</summary>
+        <div class="row">
+          <label class="grow">允许修改路径（当前生效，任务守卫读取）<button type="button" class="info-tip" data-inline-target aria-label="逗号或换行分隔，批准计划时填入执行 prompt，不是硬性沙箱。" aria-expanded="false" data-tip="逗号或换行分隔，批准计划时填入执行 prompt，不是硬性沙箱。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button> <input name="allowPaths" value="" placeholder="src/, docs/" /></label>
+          <label class="grow">禁止修改路径（当前生效，任务守卫读取） <input name="denyPaths" value="" placeholder=".github/, deploy/" /></label>
+        </div>
+        <p class="fine" data-policy-enforced-line="settings">任务守卫读的是这两个字段；上面“策略文档”卡片保存的行在策略文档未启用时不参与判断。</p>
+        <div class="row">
+          <label>合并方式 <select name="mergeMethod"><option value="squash" selected>squash</option><option value="merge">merge</option><option value="rebase">rebase</option></select></label>
+          <label>团队阶段门禁 <select name="stageMode"><option value="off" selected>关闭</option><option value="shadow">观察</option><option value="enforced">强制</option></select></label>
+        </div>
+        <p class="fine">强制模式下，实现任务必须带范围、验收标准、失败/通过测试证据和 Dev/Test 分工，审核任务必须带 Reviewer 和评分；否则任务失败且不会自动合并。观察模式只记录不阻断。</p>
+        <div class="row">
+          <label class="check"><input type="checkbox" name="requireProtection" value="1" checked /> 自动合并前要求 branch protection<button type="button" class="info-tip" data-inline-target aria-label="开启后，自动合并前必须先读到 branch protection。" aria-expanded="false" data-tip="开启后，自动合并前必须先读到 branch protection。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button></label>
+        </div>
+        <p class="fine">自动合并要求 branch protection：Fledge 会检查保护规则、required checks 和 required approvals；读不到保护规则时不会自动合并。</p>
+        <p class="fine">分支保护: <code>unknown</code></p>
+        <div class="row">
+          <label>仓库月度预算（元） <input name="monthlyBudget" type="number" min="0" max="10000" step="0.01" value="0.00" /></label>
+          <label>单任务预算（元） <input name="jobBudget" type="number" min="0" max="10000" step="0.01" value="0.00" /></label>
+          <label>超出单任务预算时<button type="button" class="info-tip" data-inline-target aria-label="在任务的下一个检查点生效：此时已经记录了花费，不需要再调用一次模型。" aria-expanded="false" data-tip="在任务的下一个检查点生效：此时已经记录了花费，不需要再调用一次模型。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button>
+            <select name="jobBudgetAction">
+              <option value="alert" selected>只提醒（默认）</option>
+              <option value="pause" >暂停任务，可从断点恢复</option>
+              <option value="cancel" >取消任务</option>
+            </select>
+          </label>
+        </div>
+        <p class="fine">本月已用 ¥0.00</p>
+        <div class="row">
+          <label>仓库预算（元）<button type="button" class="info-tip" data-inline-target aria-label="这个仓库最近 30 天所有任务的成本上限，为空或 0 表示不设上限。" aria-expanded="false" data-tip="这个仓库最近 30 天所有任务的成本上限，为空或 0 表示不设上限。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button> <input name="repoBudget" type="number" min="0" max="10000" step="0.01" value="0.00" /></label>
+          <label>超出仓库预算时
+            <select name="repoBudgetAction"><option value="alert" selected>只提醒（默认）</option><option value="pause">暂停任务，可从断点恢复</option><option value="cancel">取消任务</option></select>
+          </label>
+        </div>
+        <div class="row">
+          <label>用户预算（元）<button type="button" class="info-tip" data-inline-target aria-label="这个仓库的发起人最近 30 天在所有仓库的成本上限，为空或 0 表示不设上限。" aria-expanded="false" data-tip="这个仓库的发起人最近 30 天在所有仓库的成本上限，为空或 0 表示不设上限。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button> <input name="principalBudget" type="number" min="0" max="10000" step="0.01" value="0.00" /></label>
+          <label>超出用户预算时
+            <select name="principalBudgetAction"><option value="alert" selected>只提醒（默认）</option><option value="pause">暂停任务，可从断点恢复</option><option value="cancel">取消任务</option></select>
+          </label>
+        </div>
+        
+        
+        <div class="row">
+          <label class="grow">可用模型<button type="button" class="info-tip" data-inline-target aria-label="提供方和模型在 Settings 里管理，这里只选这个仓库允许使用的模型。" aria-expanded="false" data-tip="提供方和模型在 Settings 里管理，这里只选这个仓库允许使用的模型。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button>
+            <span class="muted">还没有模型。先到 Settings 添加提供方和模型。</span>
+          </label>
+        </div>
+        <div class="row">
+          <label class="grow">允许的提供方（可选）<button type="button" class="info-tip" data-inline-target aria-label="只允许这个仓库使用勾选的提供方，不勾表示不限制，提供方在 Settings 里添加。" aria-expanded="false" data-tip="只允许这个仓库使用勾选的提供方，不勾表示不限制，提供方在 Settings 里添加。"><svg class="icon icon-info" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.4h.01" /></svg></button>
+            <span class="muted">还没有提供方。先到 Settings 添加。</span>
+          </label>
+          <label>区域约束（可选） <input name="providerRegion" value="" maxlength="80" placeholder="eu" /></label>
+        </div>
+        <p class="fine">区域约束比较提供方标注的区域（不区分大小写）；留空表示不限区域。这个策略只作用于当前仓库。</p>
+        <label>默认模型 <select name="defaultModelId"><option value="">平台默认</option></select></label>
+        
+        </details>
+        <p class="fine">你在这个上游没有 admin/maintain 权限，审核角色不可用。</p>
+        
+        
+        <button class="btn" type="submit">保存</button>
+      </form>
+      
+    </div>
+    <div class="card" id="connection">
+      <h2>连接</h2>
+      <p class="muted">GitHub token 已加密保存；页面不会显示明文。如果仓库或 token 变了，删除后重新添加。</p>
+      <p class="fine">审核最近运行 尚未运行</p>
+      <div class="row mb-12">
+        <form method="post" action="/repos/repo_golden_disabled/refresh"><input type="hidden" name="csrf" value="test-csrf-token" /><button class="btn btn-ghost" type="submit">重新检测上游 / fork</button></form>
+      </div>
+      <p class="fine">平台只通过 GitHub API 读取元数据、创建 fork 和分支/PR；不会 clone 到公共磁盘。</p>
+    </div>
+        <div class="card" id="repo-policy" data-policy-disabled="1">
+      <h2>策略文档</h2>
+      <p class="muted">这里只写这个仓库自己的值；留空表示继承你的用户默认，再往下才是编译默认。开启后由解析器合并这些值，任务守卫按合并后的结果执行。</p>
+      <form method="post" action="/repos/repo_golden_disabled/policy" class="form">
+        <input type="hidden" name="csrf" value="test-csrf-token" />
+        <label>允许修改路径（可选） <input name="allowPaths" value="" maxlength="2000" disabled /></label>
+        <p class="fine" data-policy-field="allowPaths" data-policy-state="default">编译默认（不限制）</p>
+        <label>禁止修改路径（可选） <input name="denyPaths" value="" maxlength="2000" disabled /></label>
+        <p class="fine" data-policy-field="denyPaths" data-policy-state="default">编译默认（不限制）</p>
+        <p class="fine" data-policy-enforced-line="repo">任务守卫此刻生效 <code data-policy-enforced="allowPaths">不限制</code> · <code data-policy-enforced="denyPaths">不限制</code>（取自下面“高级：运维设置”的两个路径字段；策略文档未启用）</p>
+        <p class="fine">策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。</p>
+      </form>
+    </div>
+  </section>

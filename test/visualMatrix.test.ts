@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import * as visualMatrix from '../src/lib/visualMatrix.js'
 import {
   GATE_SCHEMES,
@@ -356,9 +356,19 @@ test('an inline marker is exempt from the touch floor; a disclosure row is not',
 })
 
 test('the inline exemption is an attribute on the marker, not a selector that swallows every small control', () => {
-  const pages = readFileSync(new URL('../src/views/pages.ts', import.meta.url), 'utf8')
-  assert.match(pages, /class="info-tip" data-inline-target/, 'the info marker has to carry the documented inline opt-out')
-  assert.equal((pages.match(/data-inline-target/g) ?? []).length, 1, 'one inline marker, one opt-out; a second one needs its own reason')
+  // #1226 moved the marker into `src/views/repo/`: the count has to span every
+  // view source, or an opt-out added outside `pages.ts` would go uncounted.
+  const root = new URL('../src/views/', import.meta.url)
+  const sources = (readdirSync(root, { recursive: true, encoding: 'utf8' }) as string[])
+    .filter((name) => name.endsWith('.ts'))
+    .map((name) => ({ name, text: readFileSync(new URL(name, root), 'utf8') }))
+  const markers = sources.filter((file) => file.text.includes('class="info-tip"'))
+  assert.ok(markers.length > 0, 'the console must render the info marker')
+  for (const file of markers) {
+    assert.match(file.text, /class="info-tip" data-inline-target/, `${file.name}: the info marker has to carry the documented inline opt-out`)
+  }
+  const total = sources.reduce((sum, file) => sum + (file.text.match(/data-inline-target/g) ?? []).length, 0)
+  assert.equal(total, 1, 'one inline marker, one opt-out; a second one needs its own reason')
 })
 
 test('the gate skips a control a closed disclosure keeps out of the rendering', () => {
