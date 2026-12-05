@@ -258,13 +258,24 @@ if (!mechanical.mechanical && (changedFiles > 20 || changedLines > 800) && !/(^|
 const rules = loadRules()
 const computed = mechanical.mechanical ? 'T0' : tierForChanges(files.map((file) => ({ path: file.filename, patch: file.patch })), rules).tier
 const labels = (pr.labels ?? []).map((label) => label.name)
+// #1575: the tier is computed from the diff and the `risk:` label is the
+// controller's advisory mirror, so a disagreement is reported as a warning and
+// never changes the exit code. The pull request's author cannot rewrite that
+// label, so failing on it would hold the pull request red for someone else's
+// write. With no label, or a matching one, there is nothing to report.
+const warnings = []
 for (const label of labels.filter((name) => /^risk:T[0-3]$/.test(name))) {
-  if (label !== `risk:${computed}`) errors.push(`label ${label} does not match the computed tier risk:${computed}`)
+  if (label !== `risk:${computed}`) warnings.push(`label ${label} does not match the computed tier risk:${computed}`)
+}
+
+function reportWarnings() {
+  for (const warning of warnings) console.log(`pr-lint: warning — ${warning}; the label is advisory, the diff decides the tier`)
 }
 
 if (errors.length > 0) {
   console.error(`pr-lint: FAIL (#${prNumber})`)
   for (const error of errors) console.error(`- ${error}`)
+  reportWarnings()
   if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
     const { appendFileSync } = await import('node:fs')
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `pr-lint: FAIL (#${prNumber}) — ${errors.length} error(s); see the job log.\n`)
@@ -274,3 +285,4 @@ if (errors.length > 0) {
 
 if (mechanical.mechanical) console.log(`pr-lint: ok (#${prNumber}, mechanical release v${mechanical.version}, ${paths.length} files${trackingNote})`)
 else console.log(`pr-lint: ok (#${prNumber}, ${computed}, ${paths.length} files${trackingNote})`)
+reportWarnings()

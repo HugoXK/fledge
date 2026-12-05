@@ -502,21 +502,46 @@ test('pr-lint accepts a PR body that names the bot that wrote it', async () => {
   })
 })
 
-// A label is advisory only if a stale one cannot stay green on the next push
-// (#1511). The fixture has to return the label, or this rule is untested while
-// the script still carries it.
-test('a risk label that disagrees with the diff fails the lint that reads it', async () => {
+// #1575: the tier is computed from the diff and the `risk:` label is an
+// advisory mirror the controller writes, so a stale mirror must not hold a pull
+// request red — its author cannot fix it. It warns, and the gate stays green.
+// The fixture has to return the label, or this rule is untested while the
+// script still carries it.
+test('a risk label that disagrees with the diff warns and still passes', async () => {
   const body = `${BOT_SIGNED}\nChangelog-not-needed: fixture\n`
   const files = ['src/db.ts', 'docs/architecture.md']
   await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T0' }] }), async (env) => {
     const result = await runScript(lintScript, ['--pr', '7'], env)
-    assert.equal(result.code, 1, result.stdout)
-    assert.match(result.stderr, /label risk:T0 does not match the computed tier risk:T3/)
-  })
-  await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T3' }] }), async (env) => {
-    const result = await runScript(lintScript, ['--pr', '7'], env)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
+    assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
+  })
+})
+
+test('a matching risk label and an absent one print no warning', async () => {
+  const body = `${BOT_SIGNED}\nChangelog-not-needed: fixture\n`
+  const files = ['src/db.ts', 'docs/architecture.md']
+  for (const labels of [[{ name: 'risk:T3' }], []]) {
+    await withFakeGitHub(state({ body, files, labels }), async (env) => {
+      const result = await runScript(lintScript, ['--pr', '7'], env)
+      assert.equal(result.code, 0, result.stderr)
+      assert.match(result.stdout, /pr-lint: ok \(#7, T3/)
+      assert.doesNotMatch(result.stdout, /does not match the computed tier/)
+      assert.doesNotMatch(result.stderr, /does not match the computed tier/)
+    })
+  }
+})
+
+test('a real lint error still fails beside a mismatched label', async () => {
+  const body = 'Written-by: HugoXK\n\nChangelog-not-needed: fixture\n'
+  const files = ['src/db.ts', 'docs/architecture.md']
+  await withFakeGitHub(state({ body, files, labels: [{ name: 'risk:T0' }] }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /pr-lint: FAIL/)
+    assert.match(result.stderr, /needs "Fixes #N"/)
+    assert.match(result.stderr, /needs a "Ran:" section/)
+    assert.match(result.stdout, /risk:T0 does not match the computed tier risk:T3/)
   })
 })
 

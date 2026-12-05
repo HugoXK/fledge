@@ -395,7 +395,7 @@ is named instead of silently skipped.
 a report and a final machine-readable line:
 
 ```
-risk-tier: T2; basis: src/jobs/service.ts
+risk-tier: T2; basis: src/views/pages.ts
 ```
 
 | Tier | Paths | Merge requirement |
