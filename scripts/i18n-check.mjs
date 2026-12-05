@@ -173,9 +173,29 @@ export function templateChunks(text) {
     }
     return true
   }
+  // Comments are recorded as the forward loop skips them, so the scan back from a
+  // slash steps over one instead of reading its last word (#1591): `// do not delete`
+  // used to make the division after it look like a regex and swallow the template.
+  const comments = []
+  const commentStartingAt = (position) => {
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const [start, end] = comments[i]
+      if (position >= end) return -1
+      if (position >= start) return start
+    }
+    return -1
+  }
   const regexAllowed = () => {
     let cursor = index - 1
-    while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
+    while (cursor >= 0) {
+      const commentStart = commentStartingAt(cursor)
+      if (commentStart >= 0) {
+        cursor = commentStart - 1
+        continue
+      }
+      if (!/\s/.test(text[cursor])) break
+      cursor--
+    }
     if (cursor < 0) return true
     if ('(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])) return true
     // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
@@ -267,12 +287,16 @@ export function templateChunks(text) {
       }
       if (char === '/' && text[index + 1] === '/') {
         const end = text.indexOf('\n', index)
-        index = end < 0 ? text.length : end
+        const stop = end < 0 ? text.length : end
+        comments.push([index, stop])
+        index = stop
         continue
       }
       if (char === '/' && text[index + 1] === '*') {
         const end = text.indexOf('*/', index + 2)
-        index = end < 0 ? text.length : end + 2
+        const stop = end < 0 ? text.length : end + 2
+        comments.push([index, stop])
+        index = stop
         continue
       }
       if (char === '/' && regexAllowed()) {
@@ -321,12 +345,16 @@ export function templateChunks(text) {
     }
     if (char === '/' && text[index + 1] === '/') {
       const end = text.indexOf('\n', index)
-      index = end < 0 ? text.length : end
+      const stop = end < 0 ? text.length : end
+      comments.push([index, stop])
+      index = stop
       continue
     }
     if (char === '/' && text[index + 1] === '*') {
       const end = text.indexOf('*/', index + 2)
-      index = end < 0 ? text.length : end + 2
+      const stop = end < 0 ? text.length : end + 2
+      comments.push([index, stop])
+      index = stop
       continue
     }
     if (char === '/' && regexAllowed()) {
