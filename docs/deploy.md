@@ -2356,7 +2356,9 @@ receipt shape below the prose names what was refused:
   outside the tree as `dist-outside-root`. The manifest gate reads `statSync`,
   which follows a link, and the walk then reads whatever it resolved to, so
   without this refusal a receipt names and signs files the tagged tree never
-  held — and `--verify` answers `ok` on them;
+  held — and `--verify` answers `ok` on them. A link whose target does not
+  exist is the one exception: it reads as absent, so the build reports that
+  there is nothing to bind rather than naming a link;
 - a row count that cannot be taken: a `--evidence` path that does not exist or
   is not JSON, or JSON that is neither an array nor an object with a `rows`
   array. The build refuses with `cannot count rows of <path>` instead of signing
