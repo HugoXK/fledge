@@ -143,28 +143,36 @@ export function templateChunks(text) {
     'new', 'throw', 'yield', 'await', 'else', 'do',
   ])
   const regexAllowed = () => {
+    // The backward walk must not leave the hole that is being scanned. Template
+    // text before `${` is markup (`http://x`), and a `//` there is not a comment
+    // inside the expression (review 6203798861 T1).
+    const exprFrame = stack[stack.length - 1]
+    const floor =
+      exprFrame && exprFrame.kind === 'expr' && typeof exprFrame.start === 'number'
+        ? exprFrame.start
+        : 0
     let cursor = index - 1
-    while (cursor >= 0 && /\s/.test(text[cursor])) cursor--
-    if (cursor < 0) return true
+    while (cursor >= floor && /\s/.test(text[cursor])) cursor--
+    if (cursor < floor) return true
     if ('(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])) return true
     // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
     // the slash reads as division, the regex's `}` closes the hole early and the
     // rest of the literal is scanned as source (review 6203289824 B2).
     if (/[A-Za-z_$]/.test(text[cursor])) {
       const end = cursor + 1
-      while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
+      while (cursor >= floor && /[\w$]/.test(text[cursor])) cursor--
       const start = cursor + 1
       // `obj.delete / 2` reads a property; the word is a member name, never a
       // keyword, and the slash is division (review 6203449770 B3). Whitespace
       // after the dot is legal (`obj. delete / 2`), so skip it before the test.
       let before = start - 1
       for (;;) {
-        while (before >= 0 && /\s/.test(text[before])) before--
+        while (before >= floor && /\s/.test(text[before])) before--
         // `obj./* note */delete` and `obj.\ndelete` are property reads too: skip
         // a block comment that sits between the dot and the member name.
-        if (before >= 1 && text[before] === '/' && text[before - 1] === '*') {
+        if (before >= floor + 1 && text[before] === '/' && text[before - 1] === '*') {
           const open = text.lastIndexOf('/*', before - 1)
-          if (open < 0) break
+          if (open < floor) break
           before = open - 1
           continue
         }
@@ -173,7 +181,7 @@ export function templateChunks(text) {
         // is not inside a string, and step in front of it. Scanning the line
         // forward keeps `"x.//y"` from being read as a comment and hiding a real
         // regex on the next line.
-        const lineStart = text.lastIndexOf('\n', before) + 1
+        const lineStart = Math.max(floor, text.lastIndexOf('\n', before) + 1)
         let quote = null
         let commentStart = -1
         for (let cursor = lineStart; cursor < before; cursor++) {
@@ -206,7 +214,7 @@ export function templateChunks(text) {
         }
         break
       }
-      if (before >= 0 && text[before] === '.') return false
+      if (before >= floor && text[before] === '.') return false
       return REGEX_KEYWORDS.has(text.slice(start, end))
     }
     return false
@@ -306,6 +314,7 @@ export function templateChunks(text) {
           depth: 1,
           translated: frame.translated === true,
           group: frame.group,
+          start: index + 2,
         })
         index += 2
         continue

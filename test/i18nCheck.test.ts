@@ -199,6 +199,16 @@ test('a line comment after a dot still makes the word a property', async () => {
   assert.equal(details.filter((detail) => /"Welcome"/.test(detail)).length, 2)
 })
 
+test('template text before the hole is not a line comment inside it', async () => {
+  const body = 'export const card = (a: string, obj: { delete: number }): string => `<p>Hello ${a} http://x ${obj.delete / 2} Welcome</p>`\n'
+  const root = fixture(view(body))
+  const report = await checkI18n({ root, allowlist: emptyAllowlist() })
+  const details = report.findings.map((finding) => finding.detail)
+  assert.ok(details.some((detail) => /"Hello"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /"Welcome"/.test(detail)), details.join('\n'))
+  assert.ok(details.some((detail) => /http:\/\/x/.test(detail)), details.join('\n'))
+})
+
 test('a string containing a comment marker does not hide a real regex', async () => {
   const body = 'export const card = (): string => `<p>Hello ${(() => { const s = "x.//y"; return /}/.test(s) })()} Welcome</p>`\n'
   const root = fixture(view(body))
