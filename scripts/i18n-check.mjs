@@ -185,46 +185,124 @@ export function templateChunks(text) {
     }
     return -1
   }
-  const regexAllowed = () => {
-    let cursor = index - 1
+  // The last significant character before `from`, stepping over whitespace and
+  // the comments recorded above. -1 when nothing precedes it.
+  const previousIndex = (from) => {
+    let cursor = from - 1
     while (cursor >= 0) {
       const commentStart = commentStartingAt(cursor)
       if (commentStart >= 0) {
         cursor = commentStart - 1
         continue
       }
-      if (!/\s/.test(text[cursor])) break
+      if (!/\s/.test(text[cursor])) return cursor
       cursor--
     }
+    return -1
+  }
+  // `obj.delete / 2` reads a property; the word is a member name, never a
+  // keyword, and the slash is division (review 6203449770 B3). Whitespace and
+  // comments may sit between the dot and the name (`obj. delete`,
+  // `obj./* c */delete`, `obj.// note\ndelete`). A private member name is written
+  // `this.#delete`: the `#` is part of the name, not code between the dot and it
+  // (review 6204083351 B1).
+  const isMemberName = (nameStart) => {
+    const exprFrame = stack[stack.length - 1]
+    const start = nameStart > 0 && text[nameStart - 1] === '#' ? nameStart - 1 : nameStart
+    return Boolean(
+      exprFrame &&
+      exprFrame.kind === 'expr' &&
+      exprFrame.lastDot >= 0 &&
+      exprFrame.lastDot < start &&
+      isCommentGap(text.slice(exprFrame.lastDot + 1, start)),
+    )
+  }
+  // True when the token ending at `cursor` can end an expression, so a `/` after
+  // it divides instead of opening a regex. A keyword (`return`, `delete`,
+  // `typeof`) cannot, unless it names a property.
+  const endsExpression = (cursor) => {
+    if (cursor < 0) return false
+    const char = text[cursor]
+    if (char === ')' || char === ']' || char === '"' || char === "'" || char === '`') return true
+    if (/[0-9]/.test(char)) return true
+    if (!/[A-Za-z_$]/.test(char)) return false
+    let start = cursor
+    while (start >= 0 && /[\w$]/.test(text[start])) start--
+    start += 1
+    if (!REGEX_KEYWORDS.has(text.slice(start, cursor + 1))) return true
+    return isMemberName(start)
+  }
+  // A run of postfix `!`, `++` and `--` ends an expression when the token before
+  // the run does. Comments and whitespace may sit between the run and the slash
+  // (#1605), but a line break or a control-header `)` starts a new statement, so
+  // the `!` there is the prefix operator instead of a non-null assertion.
+  const postfixEndsExpression = (position) => {
+    let cursor = position
+    while (cursor >= 0) {
+      const char = text[cursor]
+      if (char === '!') {
+        let start = cursor
+        while (start > 0 && text[start - 1] === '!') start--
+        const before = previousIndex(start)
+        if (before < 0) return false
+        if (text.slice(before + 1, start).includes('\n')) return false
+        if (text[before] === ')' && controlEnds.has(before)) return false
+        cursor = before
+        continue
+      }
+      if ((char === '+' || char === '-') && text[cursor - 1] === char) {
+        cursor = previousIndex(cursor - 1)
+        continue
+      }
+      break
+    }
+    return endsExpression(cursor)
+  }
+  const regexAllowed = () => {
+    const cursor = previousIndex(index)
     if (cursor < 0) return true
-    if ('(,=:[!&|?{};+-*%<>~^'.includes(text[cursor])) return true
+    const char = text[cursor]
+    // #1605: `n!`, `i++` and `i--` end an expression, so a `/` after one divides.
+    // A comment between the run and the slash cannot change that. The run is
+    // consumed as a whole (`n!!`, `n!!!`), and a prefix `!` stays a regex prefix.
+    if (char === '!') return !postfixEndsExpression(cursor)
+    if ((char === '+' || char === '-') && text[cursor - 1] === char) {
+      return !postfixEndsExpression(cursor)
+    }
+    if ('(,=:[!&|?{};+-*%<>~^'.includes(char)) return true
     // `typeof /}/` and `return /x/` put a keyword before the slash. Without this,
     // the slash reads as division, the regex's `}` closes the hole early and the
     // rest of the literal is scanned as source (review 6203289824 B2).
-    if (/[A-Za-z_$]/.test(text[cursor])) {
-      const end = cursor + 1
-      while (cursor >= 0 && /[\w$]/.test(text[cursor])) cursor--
-      const start = cursor + 1
-      // `obj.delete / 2` reads a property; the word is a member name, never a
-      // keyword, and the slash is division (review 6203449770 B3). Whitespace
-      // and comments may sit between the dot and the name (`obj. delete`,
-      // `obj./* c */delete`, `obj.// note\ndelete`).
-      const exprFrame = stack[stack.length - 1]
-      // A private member name is written `this.#delete`: the `#` is part of the
-      // name, not code between the dot and it (review 6204083351 B1).
-      const nameStart = text[start - 1] === '#' ? start - 1 : start
-      if (
-        exprFrame &&
-        exprFrame.kind === 'expr' &&
-        exprFrame.lastDot >= 0 &&
-        exprFrame.lastDot < nameStart &&
-        isCommentGap(text.slice(exprFrame.lastDot + 1, nameStart))
-      ) {
-        return false
-      }
-      return REGEX_KEYWORDS.has(text.slice(start, end))
+    if (/[A-Za-z_$]/.test(char)) {
+      let start = cursor
+      while (start >= 0 && /[\w$]/.test(text[start])) start--
+      start += 1
+      if (isMemberName(start)) return false
+      return REGEX_KEYWORDS.has(text.slice(start, cursor + 1))
     }
     return false
+  }
+  // A `)` that closes an `if`/`for`/`while`/`switch`/`catch`/`with` header ends a
+  // statement head, so a `!` after it is a prefix operator even when no space
+  // separates them (#1605 review 6205310353). The forward loop skips strings,
+  // regexes, comments and template text, so only code parentheses are tracked.
+  const CONTROL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with'])
+  const controlParens = []
+  const controlEnds = new Set()
+  const trackParen = (char) => {
+    if (char === '(') {
+      const before = previousIndex(index)
+      let control = false
+      if (before >= 0 && /[A-Za-z_$]/.test(text[before])) {
+        let start = before
+        while (start >= 0 && /[\w$]/.test(text[start])) start--
+        start += 1
+        control = CONTROL_KEYWORDS.has(text.slice(start, before + 1)) && !isMemberName(start)
+      }
+      controlParens.push(control)
+      return
+    }
+    if (char === ')' && controlParens.pop() === true) controlEnds.add(index)
   }
   // A template literal opened inside a `${…}` hole is source, not part of the outer
   // markup, but its literal text can still be user-facing (`<b>Saved</b>`). It gets
@@ -303,6 +381,7 @@ export function templateChunks(text) {
         skipRegex()
         continue
       }
+      trackParen(char)
       index++
       continue
     }
@@ -361,6 +440,7 @@ export function templateChunks(text) {
       skipRegex()
       continue
     }
+    trackParen(char)
     if (char === '.') frame.lastDot = index
     if (char === '{') frame.depth++
     else if (char === '}') {
