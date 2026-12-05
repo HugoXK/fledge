@@ -57,8 +57,9 @@ export type ApprovalOutcome =
 export declare function matchApprovalLine(input: ApprovalInput): ApprovalOutcome
 
 /**
- * The tip commit's author, from GitHub's linked login, or from the policy's
- * reviewer address when no account is linked. A name or any other address
+ * The tip commit's author, from GitHub's linked login, the policy's reviewer
+ * address when no account is linked, or a name from the policy's admitted
+ * `authors` (or `writers` on a pre-split base) set. Any other name or address
  * returns the empty string: those fields are pusher-controlled (#1555 B1).
  */
 export declare function resolveTipAuthor(
