@@ -103,10 +103,25 @@ function inRelay(relay, login) {
   return relay.some((entry) => sameLogin(entry, login))
 }
 
+// #1590: `Date.parse` is lenient about the day — `2026-02-31T00:00:00Z` parses
+// to 2026-03-03, `2025-02-29` to 2025-03-01 and `T24:00:00Z` to the next day —
+// so a stamp that names no moment used to read as one. The six components are
+// what the line prints, so they are what decides: build the instant from them
+// and accept only when reading it back reproduces the same six numbers.
 function realInstant(stamp) {
   if (typeof stamp !== 'string') return false
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(stamp)) return false
-  return !Number.isNaN(Date.parse(stamp))
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?Z$/.exec(stamp)
+  if (match === null) return false
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number)
+  const built = new Date(Date.UTC(year, month - 1, day, hour, minute, second))
+  return (
+    built.getUTCFullYear() === year &&
+    built.getUTCMonth() === month - 1 &&
+    built.getUTCDate() === day &&
+    built.getUTCHours() === hour &&
+    built.getUTCMinutes() === minute &&
+    built.getUTCSeconds() === second
+  )
 }
 
 /**
