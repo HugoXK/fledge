@@ -119,3 +119,42 @@ test('a src/ change keeps its own tier and the strictest file still wins', () =>
   ], rules)
   assert.equal(withSource.tier, 'T2', 'a src file decides its own tier')
 })
+
+// #1576: the path rule was not the only consumer that saw the caller's spelling.
+// The escalation loop matched the raw `change.path`, so a deleted assertion in
+// `./test/x.test.ts` stayed T1 while the bare spelling was T2. The path names the
+// same file; the escalation must see the same path the file rule saw.
+test('#1576 a deleted assertion is T2 when the path is spelled ./test/x.test.ts', () => {
+  const result = riskModule.tierForChanges([{
+    path: './test/x.test.ts',
+    patch: apiPatch(["  assert.equal(page.statusCode, 200)"], []),
+  }], rules)
+  assert.equal(result.tier, 'T2', 'the ./ spelling must not evade the deleted-assertion escalation')
+  assert.match(result.basis, /\.\/test\/x\.test\.ts/)
+})
+
+// classify reads the patch map by the path the caller supplied. A diff header
+// names the file bare while the pull-request file list can spell it `./...`, and
+// the lookup used to miss, leaving an unread patch at T1.
+test('#1576 classify reads the patch under every spelling of the same path', () => {
+  for (const headerPath of ['test/x.test.ts', './test/x.test.ts']) {
+    const diff = unifiedDiff(headerPath, ["  assert.equal(page.statusCode, 200)"], [])
+    const result = riskModule.classify(['./test/x.test.ts'], diff, rules)
+    assert.equal(result.tier, 'T2', `a deleted assertion under ${headerPath} must be T2`)
+  }
+})
+
+test('#1576 classify keeps the script spellings at T3', () => {
+  for (const path of ['./scripts/receipt.mjs', './scripts/', 'scripts/', 'scripts//receipt.mjs']) {
+    assert.equal(riskModule.classify([path], '', rules).tier, 'T3', `${path} is under scripts/**`)
+  }
+})
+
+test('#1576 a plain source path is still T2', () => {
+  const diff = unifiedDiff('src/app.ts', ['old'], ['new'])
+  assert.equal(riskModule.classify(['src/app.ts'], diff, rules).tier, 'T2')
+  assert.equal(riskModule.tierForChanges([{
+    path: 'src/app.ts',
+    patch: apiPatch(['old'], ['new']),
+  }], rules).tier, 'T2')
+})
