@@ -121,6 +121,14 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name; GitHub is untouched. It refuses while the workspace container is still present, so a container that survived teardown is never left unrecorded |
 | GET | `/settings` | approved | Account, model providers and models, API tokens |
 | GET | `/admin/webhooks` | superadmin | Recent GitHub webhook deliveries, filters and retry state |
+| GET | `/admin/deployments` | admin | Deployment state, promotion history and the promote/rollback controls |
+| POST | `/admin/release` | superadmin + CSRF, recent auth + destructive rate limit | Dispatch the release workflow after a preflight read; refuses while the token is unset or the preflight disagrees |
+| GET | `/admin/notifications` | superadmin | The notification outbox with its per-state counts, filtered by `state` and `transport` |
+| POST | `/admin/notifications/:id/resend` | superadmin + CSRF, rate-limited | Requeue a notification that was not delivered; a delivery already in flight or already sent is refused, and the same idempotency key may produce a duplicate |
+| GET | `/admin/export/audit.csv` | admin | Export the audit search as CSV; refuses above the row cap and records the filters, row count and sha256 |
+| GET | `/admin/export/jobs.csv` | admin | Export the job search as CSV; refuses above the row cap and records the filters, row count and sha256 |
+| GET | `/admin/search` | admin | Search jobs and the audit trail across the users this admin may see, one view at a time with its own page number |
+| GET | `/admin/jobs/:jobId` | admin | Support view of one job with its events and postmortem, readable only while the owning user is inside the admin's scope |
 | GET | `/admin/trials` | admin | Trial candidates with the recent purge records and a `?trial=` filter |
 | GET | `/admin/product.csv` | superadmin | The same snapshot as a CSV download; 404 while product analytics is off |
 | GET | `/admin/product` | superadmin | Product loop metrics for 7 or 30 days, with the receiver card the push itself checks |
