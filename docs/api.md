@@ -122,6 +122,8 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/settings` | approved | Account, model providers and models, API tokens |
 | GET | `/admin/webhooks` | superadmin | Recent GitHub webhook deliveries, filters and retry state |
 | GET | `/admin/deployments` | admin | Deployment state, promotion history and the promote/rollback controls |
+| POST | `/admin/deployments/rollback` | admin + CSRF, rate-limited | Record a rollback with the command, digest and whether the resulting `/healthz` already matches |
+| POST | `/admin/deployments/promote` | admin + CSRF, rate-limited | Record a promotion; the canary gate must agree first or the promotion is blocked and audited |
 | POST | `/admin/release` | superadmin + CSRF, recent auth + destructive rate limit | Dispatch the release workflow after a preflight read; refuses while the token is unset or the preflight disagrees |
 | GET | `/admin/notifications` | superadmin | The notification outbox with its per-state counts, filtered by `state` and `transport` |
 | POST | `/admin/notifications/:id/resend` | superadmin + CSRF, rate-limited | Requeue a notification that was not delivered; a delivery already in flight or already sent is refused, and the same idempotency key may produce a duplicate |
@@ -142,6 +144,8 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/admin` | admin / super admin | Scoped pending users, quotas, jobs and audit (admins see themselves and normal users only) |
 | GET | `/admin/metrics` | owner | Product funnel, success rate, job cost, team participation, events |
 | POST | `/admin/users/:id/approve` | admin + CSRF | Approve |
+| GET | `/admin/users/:id/delete` | superadmin | Deletion preview: every count the purge will erase, and whether this account may be erased at all |
+| POST | `/admin/users/:id/resend-approval` | admin + CSRF | Resend the approval mail to a pending user; a send within the last 24 hours is not repeated |
 | GET | `/admin/users/:id` | admin | Support view of one user — repositories, jobs and audit — limited to the users an admin may see |
 | GET | `/admin/users` | admin | Redirect to the users panel on `/admin` |
 | POST | `/admin/users/:id/reject` | admin + CSRF | Reject |
@@ -152,6 +156,17 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/admin/platform/resume` | admin + CSRF | Clear the platform stop and report the repositories the next tick will consider; it re-enqueues nothing |
 | GET | `/approve/:token` | token | Confirmation page |
 | POST | `/approve/:token` | token | Apply approve/reject |
+
+## JSON routes
+
+These answer JSON rather than HTML; the sections further down carry the request
+and response shape of each.
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/admin/deployments` | admin | Deployment state as JSON — release, per-environment drift, health and readiness of the recorded rows |
+| GET | `/api/jobs/:id/context` | job bearer secret, rate-limited | The job's context manifest, or one file of it with `?path=`; finished jobs answer 409 |
+| GET | `/api/jobs/:id/credential` | job bearer secret, rate-limited | Mint the job's short-lived GitHub credential; the secret must hash to the job's callback hash |
 
 ## Management commands (internal)
 
