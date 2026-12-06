@@ -11,16 +11,24 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/` | public | Landing or redirect to dashboard |
+| GET | `/search` | approved | Search your own jobs with the filters the form offers; an empty query is the empty state, not a listing |
+| GET | `/pending` | viewer | Route a visitor by status: approved to the dashboard, onboarding to `/apply`, everyone else to the queue page |
+| GET | `/theme/:mode` | session | Set the theme cookie, and the account row when signed in, then follow `?next=` |
+| GET | `/density/:mode` | session | Set the density cookie, and the account row when signed in, then follow `?next=` |
+| GET | `/lang/:locale` | session | Set the language cookie and follow `?next=`; an unknown locale is a 404 |
+| GET | `/healthz` | public | Liveness answer anyone may read; with a diagnostics token it also carries the build and which webhook secret slot the verifier uses |
 | GET | `/actions/:id` | approved | Open one inbox action, mark it read, then redirect where it points; another user's action is a 404 |
 | POST | `/actions/:id/resolve` | approved + CSRF | Resolve one inbox action and return to the dashboard |
 | POST | `/feedback` | approved + CSRF, rate-limited | Store one piece of feedback (bug, feedback or other) from the page it was written on, with the message redacted |
 | GET | `/auth/github` | public | Start OAuth |
+| GET | `/auth/dev` | public | Development sign-in; a 404 in production and while `DEV_LOGIN` is unset |
 | GET | `/auth/github/callback` | public | OAuth callback |
 | GET | `/auth/github/app/install` | approved | Redirect to the GitHub App installation page |
 | GET | `/auth/github/app/installed` | approved | Bind an installation to the current user (falls back to a matching unbound installation) |
 | GET | `/auth/github/app/callback` | approved | Alias for the installed callback |
 | GET | `/auth/github/reauthorize` | approved | Re-authorize with repo scope for user-attributed App writes |
 | GET | `/repos/new` | approved | GitHub App installations and repository picker |
+| GET | `/repos` | approved | Alias for the dashboard's add-repository panel |
 | POST | `/repos/app` | approved + CSRF | Connect repositories through an installation |
 | POST | `/api/github/webhook` | GitHub signature + delivery id | GitHub App webhook ingestion, replay dedupe and CI/review/auto-merge follow-up |
 | POST | `/auth/token` | public, rate-limited | Sign in with a GitHub token when OAuth is not configured |
@@ -43,9 +51,11 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/releases/:releaseId/analyze` | maintainer + CSRF | Turn the recorded run into a release note; a green or still-running run is refused before a read-only token is minted |
 | POST | `/repos/:id/release` | owner + CSRF, recent auth + destructive rate limit | Draft a GitHub release for a confirmed 40-character SHA after preflight; a version that is not higher is refused with the suggestion it offers |
 | GET | `/repos/:id/strategy` | owner | Frozen strategy pointers and the candidate bundles of one repository |
+| POST | `/repos/:id/strategy` | maintainer + CSRF | Freeze the current strategy candidate as one version; refuses a stale `base` and any unfrozen section family |
 | GET | `/repos/:id/release-readiness` | owner | Release readiness read from GitHub — tags, the default branch, the release workflow — where a failed read is reported as no answer, never as a verdict |
 | POST | `/repos/:id/release-readiness/tag` | maintainer + CSRF, recent auth + destructive rate limit | Write one annotated tag at the confirmed 40-character head; a tag is never moved or deleted |
 | GET | `/repos/:id/memory` | owner | Project memory: audience-filtered search, and one entry with its revisions (`?key=&rev=`) |
+| POST | `/repos/:id/memory` | owner + CSRF | Write one project-memory entry, optionally owned by a merged document at the same blob |
 | POST | `/repos/:id/memory/:key/accept` | owner + CSRF | Accept a proposed memory revision |
 | POST | `/repos/:id/memory/:key/reject` | owner + CSRF | Reject a proposed memory revision |
 | GET | `/repos/:id/ci-gate` | owner | Read-only CI gate report: the workflows that trigger on `pull_request`, the test command they run, the default branch's required checks, and merged pull requests in the last 14 days that landed without a successful check. Names the file or branch it read; writes nothing to the repository |
@@ -103,6 +113,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/jobs/:jobId/resume` | owner + CSRF | Resume a paused job from its checkpoint |
 | GET | `/repos/:id/workspace` | owner | Fledge-branded agent workspace shell |
 | `*` | `/repos/:id/workspace/app/*` | owner | Authenticated reverse proxy to the per-repo DSH UI |
+| * | `/repos/:id/workspace/app` | owner | Authenticated reverse proxy to the per-repo DSH UI at the root; every method is proxied, and a 409 while the instance is not ready |
 | GET | `/repos/:id/team` | superadmin | Team console |
 | POST | `/repos/:id/team/answer` | owner + CSRF | Answer an inbox card once: a `job:` id answers the paused job and starts exactly one retry, a second POST replays the stored answer |
 | POST | `/repos/:id/team/stop` | owner + CSRF, expensive rate limit | Stop the working team sessions — all of them, or the one role named in `target` |
@@ -115,8 +126,13 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/api/repos/:id/team/answer` | superadmin + CSRF | Answer a team question |
 | POST | `/api/repos/:id/team/stop` | superadmin + CSRF | Stop the active roles (hard when possible, otherwise a stop request) |
 | POST | `/repos/:id/settings` | owner + CSRF | Goal, target branch, role, plan-first, path constraints, merge method/protection, stage mode, budgets, model selection, bot models, cadence, enabled, reviewer interval. A budget field that is present but not a plain number, or outside `0..10000`, is refused and nothing is written; an empty field still means "no cap" |
+| GET | `/repos/:id/settings` | owner | Redirect to the settings panel on the repository page |
 | POST | `/repos/:id/policy` | maintainer + CSRF | Repository policy documents (`allow_paths`, `deny_paths`); an empty field inherits the owner's user default, and the write is refused while `POLICY_DOCUMENTS` is off |
 | POST | `/settings/policy` | approved + CSRF | The signed-in user's default policy documents; the user comes from the session, never the form, and the write is refused while `POLICY_DOCUMENTS` is off |
+| POST | `/settings/sessions/:hash/revoke` | approved + CSRF, rate-limited | Revoke one other session; the current one is refused with the rotate hint instead |
+| POST | `/settings/sessions/rotate` | approved + CSRF, rate-limited | Replace the current session with a new cookie — new row, new CSRF token, recent auth carried over — and delete the old one |
+| POST | `/settings/sessions/revoke-others` | approved + CSRF, rate-limited | Revoke every other session of this account and report how many were ended |
+| POST | `/settings/appearance` | approved + CSRF | Save the theme and density for this account and set both cookies; an unknown value saves nothing |
 | POST | `/repos/:id/policy-check` | member + CSRF | Dry run for one path: answers `allowed` or `refused`, the pattern that matched, the level it came from (`repository-document`, `repository-column`, `user-default`, `compiled-default`), the resolved pair and the `effectivePolicyHash` it was computed under. Writes nothing; an empty, `..`-bearing, multi-line or over-length path answers `400` with `field: "path"` |
 | POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name; GitHub is untouched. It refuses while the workspace container is still present, so a container that survived teardown is never left unrecorded |
 | GET | `/settings` | approved | Account, model providers and models, API tokens |
@@ -145,6 +161,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/admin/metrics` | owner | Product funnel, success rate, job cost, team participation, events |
 | POST | `/admin/users/:id/approve` | admin + CSRF | Approve |
 | GET | `/admin/users/:id/delete` | superadmin | Deletion preview: every count the purge will erase, and whether this account may be erased at all |
+| POST | `/admin/users/:id/delete` | superadmin + CSRF, recent auth + destructive rate limit | Erase an account after typing its exact GitHub login; refuses a self-delete and the last superadmin |
 | POST | `/admin/users/:id/resend-approval` | admin + CSRF | Resend the approval mail to a pending user; a send within the last 24 hours is not repeated |
 | GET | `/admin/users/:id` | admin | Support view of one user — repositories, jobs and audit — limited to the users an admin may see |
 | GET | `/admin/users` | admin | Redirect to the users panel on `/admin` |
@@ -167,6 +184,15 @@ and response shape of each.
 | GET | `/api/admin/deployments` | admin | Deployment state as JSON — release, per-environment drift, health and readiness of the recorded rows |
 | GET | `/api/jobs/:id/context` | job bearer secret, rate-limited | The job's context manifest, or one file of it with `?path=`; finished jobs answer 409 |
 | GET | `/api/jobs/:id/credential` | job bearer secret, rate-limited | Mint the job's short-lived GitHub credential; the secret must hash to the job's callback hash |
+| GET | `/api/auth/me` | approved | The caller's actor: identity, effective project scopes with role and capabilities, and the console facts it needs on load; `no-store` |
+| GET | `/api/v1/jobs` | API token (`jobs:read`), rate-limited | One page of the token owner's jobs with a keyset `?cursor=` and `limit`; a cursor that is not the caller's job is a 400, never a first page |
+| GET | `/api/v1/openapi.json` | public | The OpenAPI document this build serves; `no-store` |
+| POST | `/api/jobs/:id/memory` | job bearer secret, rate-limited | The running job proposes one project-memory note — at most three per run, and a key a person already wrote is refused rather than replaced |
+| POST | `/api/jobs/:id/callback` | job bearer secret, rate-limited | The job reports its outcome; a replayed report answers `{ ok: true, duplicate: true }` and enqueues nothing |
+| POST | `/api/inbound/email` | `X-Fledge-Email-Secret`, rate-limited | Inbound mail from the SMTP relay; 503 while the secret is unset, 401 on a wrong one |
+| GET | `/api/feedback/:ref` | triage token, rate-limited | One feedback reference as JSON — the triage row, the message, the error report, its events and the issue draft |
+| POST | `/api/feedback/:ref/triage` | triage token, rate-limited | Update one feedback triage row; an answer that fails the triage rules is refused with every problem named |
+| POST | `/api/repos/:id/chief/message` | owner + CSRF | Send the owner's message to the repository Chief and clear its stored transcript; an empty message is a 400 and a stopped instance a 503 |
 
 ## Management commands (internal)
 
