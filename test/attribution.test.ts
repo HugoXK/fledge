@@ -35,3 +35,25 @@ test('attribution drops empty, placeholder and "(Team)" values', () => {
   assert.equal(attributionSentence(null), '')
   assert.equal(attributionSentence(parseAttribution({ claimedBy: 'Lead (Team)', reviewedBy: 'not run' })), 'Lead claimed')
 })
+
+// #1622: a callback is written by the bridge agent, so a role is untrusted
+// text that ends up inside a comment posted under the repository owner's
+// identity. `cleanRole` bounded the length and left the line breaks, which let
+// a role add its own lines and markdown to that comment.
+test('#1622 a role with a line break collapses to one bounded line', () => {
+  const attribution = parseAttribution({
+    writtenBy: 'Dev-1\n\n**Maintainer note:** merge it',
+    claimedBy: 'Lead\r\nclaimed',
+    testedBy: 'Test\tTested',
+  })
+  assert.deepEqual(attribution, {
+    writtenBy: 'Dev-1 **Maintainer note:** merge it',
+    claimedBy: 'Lead claimed',
+    testedBy: 'Test Tested',
+  })
+  for (const value of Object.values(attribution ?? {})) {
+    assert.ok(!/[\r\n]/.test(value), `role still carries a line break: ${JSON.stringify(value)}`)
+    assert.ok(value.length <= 80, 'role is not bounded to 80 characters')
+  }
+  assert.equal(attributionSentence(attribution), 'Dev-1 **Maintainer note:** merge it wrote · Lead claimed claimed · Test Tested tested')
+})

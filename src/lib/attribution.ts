@@ -11,8 +11,18 @@ export type Attribution = Partial<Record<AttributionKey, string>>
 
 const EMPTY = new Set(['not run', 'not recorded', 'none', 'n/a', 'na', 'pending', 'unknown', '-', '—', ''])
 
+// #1622: every value that reaches the automation comment is untrusted text
+// written by the bridge agent, and that comment is posted with the installation
+// token — so it reads as the repository owner's own words. A value that carries
+// `\n` or `\r` therefore adds its own lines and markdown to that comment. One
+// helper collapses whitespace and bounds the length, and every interpolated
+// field goes through it rather than through a regex of its own.
+export function collapseToLine(value: string, max = 80): string {
+  return value.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, max)
+}
+
 function cleanRole(value: string): string {
-  let text = value.trim()
+  let text = collapseToLine(value)
   for (const suffix of ['(team)', '(automation)', '(自动化)']) {
     if (text.toLowerCase().endsWith(suffix)) {
       text = text.slice(0, -suffix.length).trim()
