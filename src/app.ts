@@ -34,6 +34,7 @@ import { triageProblems } from './feedback/lifecycle.js'
 import { notifyFeedbackReporter, notifyReleasedFeedback } from './feedback/notify.js'
 import { notifyEmail } from './email/recipient.js'
 import { authenticateApiToken } from './lib/apiToken.js'
+import { EMPTY_POLICY_DOCUMENT } from './lib/policy.js'
 import { policyRouteHandlers } from './lib/policyRoutes.js'
 import { registerSettingsRoutes } from './routes/settings.js'
 import { registerGateway } from './gateway/gateway.js'
@@ -2511,7 +2512,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         // #1392: the document is passed unresolved so the page can tell "saved
         // row" from "no row yet", and the columns travel beside it as the
         // fallback `repositoryPolicy` applies — the same call the job guard makes.
-        policy: { userDefault: store.getPolicy(repo.user_id, null) ?? { allowPaths: null, denyPaths: null }, repository: store.getPolicy(repo.user_id, repo.id), columns: { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths }, defaults: { allowPaths: null, denyPaths: null } },
+        policy: { userDefault: store.getPolicy(repo.user_id, null) ?? EMPTY_POLICY_DOCUMENT, repository: store.getPolicy(repo.user_id, repo.id), columns: { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths, monthlyBudgetCny: repo.monthly_budget_cny, jobBudgetCny: repo.job_budget_cny, jobBudgetAction: repo.job_budget_action }, defaults: { allowPaths: null, denyPaths: null } },
         // #1255: the same verdict admission reads, so the page with Run now and
         // the next-run line says why both are refused instead of letting the
         // redirect's `?error=` be the first mention of it.

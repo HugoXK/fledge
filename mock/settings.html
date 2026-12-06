@@ -156,6 +156,12 @@
       <p class="fine" data-policy-field="allowPaths" data-policy-state="unset">未设置：使用编译默认（不限制）</p>
       <label>禁止修改路径（可选） <input name="denyPaths" value="" maxlength="2000" disabled /></label>
       <p class="fine" data-policy-field="denyPaths" data-policy-state="unset">未设置：使用编译默认（不限制）</p>
+      <label>默认月度预算（CNY，留空继承／不限） <input name="monthlyBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="" disabled /></label>
+      <p class="fine" data-policy-field="monthlyBudgetCny" data-policy-state="unset">未设置：使用编译默认（0，不限）</p>
+      <label>默认单任务预算（CNY，留空继承／不限） <input name="jobBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="" disabled /></label>
+      <p class="fine" data-policy-field="jobBudgetCny" data-policy-state="unset">未设置：使用编译默认（0，不限）</p>
+      <label>超限动作 <select name="jobBudgetAction" disabled><option value="" selected>继承编译默认（只提醒）</option><option value="alert">只提醒（默认）</option><option value="pause">暂停任务，可从断点恢复</option><option value="cancel">取消任务</option></select></label>
+      <p class="fine" data-policy-field="jobBudgetAction" data-policy-state="unset">未设置：继承编译默认（只提醒）</p>
       <p class="fine">策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。</p>
     </form>
   </section>

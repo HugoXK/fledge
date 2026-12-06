@@ -77,6 +77,9 @@ wins: the document the settings card saves in `policies(repo_id)` is
 authoritative when that row exists; the operator columns
 `repos.allow_paths`/`deny_paths` are the repository value only while no document
 row exists. That decision lives in one function, `repositoryPolicy()` in
+`#1647` adds the three budget numbers to the same documents and the same
+per-field precedence (`resolvePolicyBudgets()` beside `resolvePolicy()`); the
+card records the decision that a default replaces a value and never pools it.
 `src/lib/policy.ts`, and all three readers call it — the job guard through
 `guardPolicy` in `src/jobs/service.ts`, the repository page through
 `src/app.ts` into `src/views/pages.ts`, and the context bundle's `paths` at
