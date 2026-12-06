@@ -428,7 +428,7 @@ test('B1: the CLI binds the approval identity to the tip commit, not the opener'
   const lib = readFileSync(join(import.meta.dirname, '..', 'scripts', 'lib', 'approval-line.mjs'), 'utf8')
   assert.ok(cli.includes('/commits/${headSha}'), 'the CLI must read the commit the head sha names')
   assert.ok(cli.includes('resolveTipAuthor'), 'the tip identity starts at the resolved commit author')
-  assert.ok(!cli.includes('commit?.commit?.author?.name'), 'the commit name is pusher-controlled and is never read')
+  assert.ok(!cli.includes('commit?.commit?.author?.name'), 'the commit name is pusher-controlled and never decides alone')
   assert.ok(lib.includes('commit?.author?.login'), 'the tip identity starts at the linked login')
   assert.ok(!cli.includes('requiredPassEmail'), 'the CLI reads no address as an identity (#1633)')
   assert.ok(!lib.includes('requiredPassEmail'), 'and the resolver carries no address fallback')
@@ -500,8 +500,7 @@ test('the bootstrap branch skips with exit 0 without a matcher, and reaches the 
 
 // #1555 seat 2 B1: the tip author is the account GitHub linked to the commit.
 // A name and an arbitrary address are fields the pusher writes, so neither may
-// create an identity; the configured reviewer address is the one email the
-// policy itself names.
+// create an identity; since #1633 the policy names no address at all.
 test('AC10: tip attribution trusts a linked login or an admitted name, never an address', () => {
   const policy = { requiredPass: 'HugoXK-bot' }
   assert.equal(
