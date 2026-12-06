@@ -11,6 +11,9 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/` | public | Landing or redirect to dashboard |
+| GET | `/actions/:id` | approved | Open one inbox action, mark it read, then redirect where it points; another user's action is a 404 |
+| POST | `/actions/:id/resolve` | approved + CSRF | Resolve one inbox action and return to the dashboard |
+| POST | `/feedback` | approved + CSRF, rate-limited | Store one piece of feedback (bug, feedback or other) from the page it was written on, with the message redacted |
 | GET | `/auth/github` | public | Start OAuth |
 | GET | `/auth/github/callback` | public | OAuth callback |
 | GET | `/auth/github/app/install` | approved | Redirect to the GitHub App installation page |
@@ -30,6 +33,9 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/console` | approved + session | Workspace overview (repos, jobs, quota) |
 | POST | `/repos` | approved + CSRF, expensive rate limit | Add an upstream repository; Fledge checks or creates the user's fork |
 | GET | `/repos/:id` | owner | Repo detail, including the selected role, delivery board and allowed roles (`?workState=...` filters the work-item list) |
+| POST | `/repos/:id/models/apply` | owner + CSRF | Restart the workspace on the selected models; refused, by name, while a retired model is still selected |
+| POST | `/repos/:id/triage` | owner + CSRF | Queue a read-only triage job, optionally starting from one issue of this repository; a link from another repository is refused and audited |
+| GET | `/repos/:id/:action` | owner | Redirect back to the repository page; the two-segment path has no page of its own |
 | POST | `/repos/:id/security-findings/:findingId/dismiss` | maintainer + CSRF | Dismiss one security finding with a written reason; the same id appearing again is recorded as a regression |
 | POST | `/repos/:id/security-findings/:findingId/fix` | maintainer + CSRF | Record fix evidence for one security finding; the same id appearing again is recorded as a regression |
 | POST | `/repos/:id/skill-source` | maintainer + CSRF, destructive rate limit | Allow or revoke one skill bundle source; a revoked source keeps its jobs from auto-merging |
@@ -115,6 +121,9 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name; GitHub is untouched. It refuses while the workspace container is still present, so a container that survived teardown is never left unrecorded |
 | GET | `/settings` | approved | Account, model providers and models, API tokens |
 | GET | `/admin/webhooks` | superadmin | Recent GitHub webhook deliveries, filters and retry state |
+| GET | `/admin/trials` | admin | Trial candidates with the recent purge records and a `?trial=` filter |
+| GET | `/admin/product.csv` | superadmin | The same snapshot as a CSV download; 404 while product analytics is off |
+| GET | `/admin/product` | superadmin | Product loop metrics for 7 or 30 days, with the receiver card the push itself checks |
 | POST | `/admin/webhooks/:id/retry` | superadmin + CSRF | Retry one failed delivery from its stored payload |
 | GET | `/admin/metrics` | superadmin | Product funnel, delivery efficiency, daily trend, failure breakdown, cost breakdown, actionable alerts, team participation, attribution and stage metrics (`?window=7 or 30`) |
 | POST | `/settings/providers/:id/models` | approved + CSRF | Save an own model after a 1-token test; there is no `/settings/model` form post |
@@ -125,6 +134,8 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/admin` | admin / super admin | Scoped pending users, quotas, jobs and audit (admins see themselves and normal users only) |
 | GET | `/admin/metrics` | owner | Product funnel, success rate, job cost, team participation, events |
 | POST | `/admin/users/:id/approve` | admin + CSRF | Approve |
+| GET | `/admin/users/:id` | admin | Support view of one user — repositories, jobs and audit — limited to the users an admin may see |
+| GET | `/admin/users` | admin | Redirect to the users panel on `/admin` |
 | POST | `/admin/users/:id/reject` | admin + CSRF | Reject |
 | POST | `/admin/users/:id/quota` | admin / super admin + CSRF | Set quota in CNY; unlimited is super-admin-only |
 | POST | `/admin/users/:id/role` | owner + CSRF, destructive rate limit | Promote a normal user to admin or demote an admin |
