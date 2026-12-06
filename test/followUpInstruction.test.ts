@@ -34,7 +34,7 @@ test('a changes_requested review carries its body into the follow-up goal', asyn
       installation: { id: 42 },
       repository: { full_name: 'o/w' },
       review: { state: 'changes_requested', body: 'Please keep the 404 path out of this PR.' },
-      pull_request: { number: 12, html_url: prUrl, head: { ref: 'fledge/w', sha: 'abc123' }, base: { ref: 'main' } },
+      pull_request: { number: 12, html_url: prUrl, head: { ref: 'fledge/w', sha: 'a'.repeat(40) }, base: { ref: 'main' } },
     }
     const raw = Buffer.from(JSON.stringify(payload))
     const signature = `sha256=${createHmac('sha256', 'webhook-secret-251').update(raw).digest('hex')}`

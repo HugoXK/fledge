@@ -6,6 +6,7 @@ import { refusalSentenceUsesDetail } from '../lib/failure.js'
 import { isValidBranchName } from '../lib/branches.js'
 import { parseRepoRole, roleAllowed } from '../lib/repoRole.js'
 import { parseStageMode } from '../lib/stages.js'
+import { validatePathPatterns } from '../lib/pathGuard.js'
 
 // #540: the catalog is a closed map, not a registry a caller can extend. An
 // operation declares its capabilities, the target it needs and the arguments it
@@ -312,6 +313,18 @@ const repoUpdate: Operation = {
       if (typeof value !== 'string') return { status: 'failed', errorCode: 'invalid_arguments', errorMessage: `${key} must be a string` }
       const trimmed = value.trim().slice(0, 2000)
       if (trimmed !== repo[column]) {
+        // #1601: a rule that can never match denies nothing, so it is refused
+        // here rather than saved and shown as if it were in force. Only a value
+        // that differs from the stored one is new input; a legacy row is left
+        // alone so an untouched form still saves.
+        const verdict = validatePathPatterns(trimmed)
+        if (!verdict.ok) {
+          return {
+            status: 'failed',
+            errorCode: 'invalid_path_pattern',
+            errorMessage: `${key} "${verdict.pattern}" ${verdict.reason === 'empty' ? 'names no path to match' : 'carries a . or .. segment, so it can never match a file'}`,
+          }
+        }
         patch[column] = trimmed
         changed.push(column)
       }

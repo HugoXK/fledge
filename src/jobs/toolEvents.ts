@@ -32,6 +32,36 @@ const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/
 // loop or a mistake, and the span buffer would drop the job's own spans first.
 const MAX_EVENTS = 200
 
+// #1598: `Date.parse` rolls an impossible calendar date into a real one
+// (2026-02-31 becomes 2026-03-03), which would put a tool call on a day the
+// bridge never reported. A UTC instant is accepted only when it round-trips:
+// the fields are read back from the instant and must be the ones the string
+// named. The fraction is absent or exactly three digits because anything else
+// would not render back to the same bytes, and `T24:00:00Z` is refused because
+// the spec's `24:00` alias means the next day while a tool call is never stamped
+// tomorrow.
+const UTC_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z$/
+
+export function isUtcInstant(value: string): boolean {
+  const match = UTC_INSTANT.exec(value)
+  if (match === null) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  const millis = match[7] === undefined ? 0 : Number(match[7])
+  const instant = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millis))
+  return instant.getUTCFullYear() === year
+    && instant.getUTCMonth() === month - 1
+    && instant.getUTCDate() === day
+    && instant.getUTCHours() === hour
+    && instant.getUTCMinutes() === minute
+    && instant.getUTCSeconds() === second
+    && instant.getUTCMilliseconds() === millis
+}
+
 /**
  * Reads the optional `toolEvents` array from a callback body. An absent field is
  * an empty list (every callback written before this card keeps working); any
@@ -55,6 +85,7 @@ export function parseToolEvents(raw: unknown): ParsedToolEvents {
       return { ok: false, error: `toolEvents[${index}].outcome must be one of ${TOOL_OUTCOMES.join(', ')}` }
     }
     const at = typeof value.at === 'string' ? value.at : ''
+    if (!isUtcInstant(at)) return { ok: false, error: `toolEvents[${index}].at must be a real UTC instant` }
     events.push({ name, callId, outcome: outcome as ToolOutcome, at })
   }
   return { ok: true, events }

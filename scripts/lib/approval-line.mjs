@@ -153,24 +153,18 @@ export function relayIdentities(text) {
  * comment author (#1555 seat 2, blocker B1).
  *
  * Only GitHub's own resolution is trusted: `author.login` is the account the
- * service linked to the commit. When no account is linked, the address is read
- * only if it equals the policy's `requiredPassEmail`; `commit.author.name` and
- * every other address are pusher-controlled, so they can never become an
- * identity. An unattributed tip returns the empty string and can collide with
- * no comment author.
+ * service linked to the commit. When no account is linked, a name the base
+ * policy already admits in `authors` (or `writers` on a pre-split base) is that
+ * seat. An address is a field the pusher writes, so it is never an identity —
+ * the policy no longer carries a reviewer mailbox (#1633). An unattributed tip
+ * returns the empty string and can collide with no comment author.
  * @param {object} commit
- * @param {{ requiredPass?: string, requiredPassEmail?: string }} policy
+ * @param {{ requiredPass?: string, authors?: unknown, writers?: unknown }} policy
  * @returns {string}
  */
 export function resolveTipAuthor(commit, policy = {}) {
   const login = typeof commit?.author?.login === 'string' ? commit.author.login.trim() : ''
   if (login !== '') return login
-  const expected =
-    typeof policy?.requiredPassEmail === 'string' ? policy.requiredPassEmail.trim().toLowerCase() : ''
-  const reviewer = typeof policy?.requiredPass === 'string' ? policy.requiredPass.trim() : ''
-  const email =
-    typeof commit?.commit?.author?.email === 'string' ? commit.commit.author.email.trim().toLowerCase() : ''
-  if (expected !== '' && reviewer !== '' && email === expected) return reviewer
   // A Dev tip commits under an unlinked address, so GitHub returns no login.
   // The admitted seats are the curated `authors` list from the base policy: a
   // name from that list is that seat, and a name outside it is refused. The

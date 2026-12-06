@@ -2,7 +2,7 @@ import type { Config } from '../config.js'
 import type { CostReport } from '../metrics/cost.js'
 import type { ActionRow, AlertView, AuditRow, DeploymentRollbackRow, DeploymentRow, FeedbackTriageRow, JobEventRow, JobRow, ModelProviderRow, NotificationOutboxRow, NotificationRow, OwnedSearch, PostmortemRecurrenceRow, PostmortemRow, ProviderModelRow, ReleaseRow, RepoInstanceRow, RepoRow, ReviewTrendWindow, SecurityFindingRow, SessionRow, UserRow, ApiTokenRow, WorkflowFailureRow, WorkItemRow, TaskRelationRow } from '../db.js'
 import { isVerifiedFixed } from '../lib/securityFindings.js'
-import { isTerminalStatus } from '../lib/replay.js'
+import { isTerminalStatus, type ReplayDocument } from '../lib/replay.js'
 import { assetUrl } from '../lib/assetVersion.js'
 import { redactCommand, type DriftAssessment, type EnvironmentCurrent, type ReleaseSnapshot } from '../lib/deployments.js'
 import type { ReviewRoutingRow } from '../db/reviewRouting.js'
@@ -4582,6 +4582,62 @@ function readAdherence(json: string | null): AdherenceRecord | null {
     ${teamRows}
   </section></details>` : ''}`
   return layout({ title: `${t('任务', 'Job')} ${job.id}`, viewer, body, config, locale, path: `/repos/${repo.id}/jobs/${job.id}`, active: 'dashboard', notice, error })
+}
+
+// #1595: the replay page draws the exact document `replay.json` returns. It is a
+// read surface: it adds no field, calls no second assembler, and renders no
+// state-changing control. Every value is escaped, including an event's `meta`,
+// which is free-form JSON written by the job loop.
+export function replayPage(input: {
+  config: Config
+  locale: Locale
+  viewer: Viewer
+  repo: RepoRow
+  job: JobRow
+  document: ReplayDocument
+  notice?: string
+  error?: string
+}): string {
+  const { config, locale, viewer, repo, job, document } = input
+  const t = translator(locale)
+  const value = (item: unknown): string => (item === null || item === undefined ? '—' : String(item))
+  const fact = (label: string, field: string): string =>
+    `<div class="list-row"><div class="list-main"><strong>${escapeHtml(label)}</strong><small><code data-replay-field="${escapeHtml(field)}">${escapeHtml(value(document.job[field]))}</code></small></div></div>`
+  const unknownRows = document.unknown.length === 0
+    ? `<p class="muted" data-replay-unknown-empty>${escapeHtml(t('没有字段被隐藏。', 'No field was withheld.'))}</p>`
+    : `<div class="table-scroll"><table><thead><tr><th>${escapeHtml(t('字段', 'Field'))}</th><th>${escapeHtml(t('原因', 'Reason'))}</th></tr></thead><tbody>${document.unknown.map((entry) => `<tr data-replay-unknown="${escapeHtml(entry.field)}"><td><code>${escapeHtml(entry.field)}</code></td><td><code>${escapeHtml(entry.reason)}</code></td></tr>`).join('')}</tbody></table></div>`
+  const truncated = document.unknown.some((entry) => entry.field === 'events' && entry.reason === 'truncated')
+  const events = [...document.events].sort((left, right) => left.id - right.id)
+  const eventRows = events.length === 0
+    ? `<p class="muted" data-replay-events-empty>${escapeHtml(t('这个任务没有可回放的事件。', 'This job has no replayable events.'))}</p>`
+    : `<div class="table-scroll"><table><thead><tr><th>${escapeHtml(t('编号', 'ID'))}</th><th>${escapeHtml(t('事件', 'Event'))}</th><th>${escapeHtml(t('时间', 'At'))}</th><th>${escapeHtml(t('详情', 'Meta'))}</th></tr></thead><tbody>${events.map((entry) => `<tr data-replay-event="${entry.id}"><td><code>${escapeHtml(entry.id)}</code></td><td><code>${escapeHtml(entry.kind)}</code></td><td>${escapeHtml(entry.at)}</td><td><code>${escapeHtml(entry.meta === undefined ? '—' : JSON.stringify(entry.meta))}</code></td></tr>`).join('')}</tbody></table></div>`
+  const body = `<section class="card" data-replay-page>
+    <div class="row between">
+      <div>
+        <div class="eyebrow">${escapeHtml(t('回放', 'Replay'))}</div>
+        <h1><code>${escapeHtml(job.id)}</code></h1>
+        <p class="muted">${escapeHtml(repo.upstream_owner || repo.owner)}/${escapeHtml(repo.upstream_name || repo.name)} · <span data-replay-status>${escapeHtml(value(document.job.status))}</span></p>
+      </div>
+      <div class="row"><a class="btn btn-ghost" href="/repos/${escapeHtml(repo.id)}/jobs/${escapeHtml(job.id)}">${escapeHtml(t('返回任务', 'Back to job'))}</a></div>
+    </div>
+    <h2>${escapeHtml(t('任务', 'Job'))}</h2>
+    <div class="list">
+      ${fact(t('状态', 'Status'), 'status')}
+      ${fact(t('摘要', 'Summary'), 'summary')}
+      ${fact(t('错误', 'Error'), 'error')}
+      ${fact(t('错误码', 'Error code'), 'error_code')}
+      ${fact(t('提供方', 'Provider'), 'provider_label')}
+      ${fact(t('模型', 'Model'), 'provider_model')}
+      ${fact(t('重试次数', 'Retry attempt'), 'retry_attempt')}
+      ${fact(t('重试自', 'Retry of'), 'retry_of')}
+    </div>
+    <h2 class="mt-16">${escapeHtml(t('未公开的字段', 'Withheld fields'))}</h2>
+    ${unknownRows}
+    <h2 class="mt-16">${escapeHtml(t('事件', 'Events'))}</h2>
+    ${truncated ? `<p class="fine" data-replay-truncated>${escapeHtml(t('这里只列出最新的 200 条事件；更早的事件没有被载入。', 'Only the newest 200 events are shown; older events were not loaded.'))}</p>` : ''}
+    ${eventRows}
+  </section>`
+  return layout({ title: `${t('回放', 'Replay')} ${job.id}`, viewer, body, config, locale, path: `/repos/${repo.id}/jobs/${job.id}/replay`, active: 'dashboard', notice: input.notice, error: input.error })
 }
 
 // #1171: the page must not print a figure it never measured. A job that has not

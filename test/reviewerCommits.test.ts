@@ -51,7 +51,6 @@ const policy = {
   version: 2,
   reviewers: ['HugoXK-bot'],
   requiredPass: 'HugoXK-bot',
-  requiredPassEmail: 'hugo2001xk@gmail.com',
   writers: ['HugoXK', 'HugoXK-bot'],
 }
 
@@ -65,7 +64,7 @@ test('a tip whose third commit is authored by the reviewer identity fails and na
     commits: [
       commit('aaaaaaaaaaaa1', 'HugoXK', 'ke.xu@zju.edu.cn'),
       commit('bbbbbbbbbbbb2', 'HugoXK', 'ke.xu@zju.edu.cn'),
-      commit('2b37154394ab6314d47c86ba803987f99436c396', 'HugoXK-bot', 'hugo2001xk@gmail.com'),
+      commit('2b37154394ab6314d47c86ba803987f99436c396', 'HugoXK-bot', 'reviewer@example.invalid'),
     ],
   })
   assert.equal(run.status, 1, 'the push that makes the condition true must fail, not wait for a verdict round')
@@ -77,13 +76,14 @@ test('a tip whose third commit is authored by the reviewer identity fails and na
 
 test('a tip whose commits all belong to authors passes quietly', () => {
   const run = runCli({
-    policy,
+    policy: { ...policy, authors: ['HugoXK', 'HugoXK-bot', 'Fledge Platform Dev-3'] },
     commits: [
       commit('cccccccccccc1', 'HugoXK', 'ke.xu@zju.edu.cn'),
       commit('dddddddddddd2', 'HugoXK', 'ke.xu@zju.edu.cn'),
-      // An address that resolves to no account: `author` is null, and it is not
-      // the reviewer's address either, so it is an ordinary tip.
-      commit('eeeeeeeeeeee3', null, 'dev3@fledge.local', 'Dev-3'),
+      // An address that resolves to no account: `author` is null. #1633 makes the
+      // admitted name the binding, so this is an ordinary author rather than an
+      // unknown one, and the early check stays quiet.
+      commit('eeeeeeeeeeee3', null, 'dev3@fledge.invalid', 'Fledge Platform Dev-3'),
     ],
   })
   assert.equal(run.status, 0)
@@ -101,19 +101,42 @@ test('the check reads requiredPass and reviewers, not only one of them', () => {
 
   const required = runCli({
     policy: { ...policy, reviewers: [], requiredPass: 'HugoXK-bot' },
-    commits: [commit('ffffffffffff2', 'hugoxk-bot', 'hugo2001xk@gmail.com')],
+    commits: [commit('ffffffffffff2', 'hugoxk-bot', 'reviewer@example.invalid')],
   })
   assert.equal(required.status, 1, 'requiredPass alone is enough, and the match is case-insensitive')
   assert.match(required.stderr, /hugoxk-bot/i)
 })
 
-test('a commit with no linked account but the reviewer\'s address is caught', () => {
+test('#1633: a commit with no linked account that declares a reviewer name is caught', () => {
+  // The address fallback is gone; a name the policy names as a reviewer is the
+  // reviewer identity, and an unadmitted name is refused as unattributable. Both
+  // halves fail closed, so neither shape can hide a reviewer-authored commit.
+  const named = runCli({
+    policy,
+    commits: [commit('abababababab9', null, 'whatever@example.invalid', 'HugoXK-Bot')],
+  })
+  assert.equal(named.status, 1, 'the reviewer name is an identity even without a linked account')
+  assert.match(named.stderr, /hugoxk-bot/i)
+})
+
+test('#1633: a commit that cannot be attributed to an account fails the early check', () => {
   const run = runCli({
     policy,
-    commits: [commit('abababababab9', null, 'hugo2001xk@gmail.com')],
+    commits: [commit('abababababab8', null, 'someone@example.invalid', 'An Unadmitted Name')],
   })
-  assert.equal(run.status, 1, 'the unlinked-address branch of the rule fires here too')
-  assert.match(run.stderr, /hugo2001xk@gmail\.com/i)
+  assert.equal(run.status, 1, 'an unattributable author must not print "no reviewer-authored commit" and exit 0')
+  assert.match(run.stderr, /cannot be attributed to an account/)
+  assert.match(run.stderr, /independent/)
+  assert.equal(run.stdout.trim(), '')
+})
+
+test('#1633: an admitted Dev name without a linked account is still an ordinary author', () => {
+  const run = runCli({
+    policy: { ...policy, authors: ['HugoXK', 'HugoXK-bot', 'Fledge Platform Dev-1'] },
+    commits: [commit('babababababa7', null, 'dev1@fledge.invalid', 'Fledge Platform Dev-1')],
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.match(run.stdout, /no reviewer-authored commit/)
 })
 
 test('an unreadable fixture is a failure, never a silent pass', () => {

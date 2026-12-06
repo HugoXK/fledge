@@ -127,6 +127,7 @@ import {
   repoPage,
   teamPage,
   jobPage,
+  replayPage,
   metricsPage,
   appReposPage,
   workspacePage,
@@ -414,6 +415,8 @@ function managementRefusal(t: Translate, code: string, fallback: string): string
       return t('这个任务现在不能重试。', 'This job cannot be retried right now.')
     case 'invalid_arguments':
       return t('请求的内容不完整，无法执行。', 'The request is missing something this action needs.')
+    case 'invalid_path_pattern':
+      return t('路径规则写错了：一条规则不能为空，也不能带有 . 或 .. 这样的路径段，否则它永远不会匹配任何文件。', 'That path rule can never match a file: it is empty, or it carries a . or .. segment.')
     case 'work_item_not_found':
       return t('工作项不存在。', 'The work item does not exist.')
     case 'job_not_found':
@@ -4058,6 +4061,30 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     return reply.type('application/json').send(replayDocument(job, store.listJobEvents(job.id, REPLAY_EVENT_READ)))
   })
 
+  // #1595: the same document, drawn as one read-only page. The route calls the
+  // one assembler above, so the page and the JSON cannot drift; it writes no row
+  // and has no state-changing control.
+  app.get('/repos/:id/jobs/:jobId/replay', async (request, reply) => {
+    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id))
+    const job = store.getJob(String((request.params as Record<string, string>).jobId))
+    if (job === undefined || job.repo_id !== repo.id) throw httpError(404, '任务不存在。', 'JOB_NOT_FOUND')
+    const t = translator(request.locale ?? 'zh')
+    if (!isTerminalStatus(job.status)) {
+      return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?notice=${encodeURIComponent(t('任务尚未结束，回放将在结束后可用。', 'This job is not finished yet; the replay is available when it ends.'))}`)
+    }
+    const document = replayDocument(job, store.listJobEvents(job.id, REPLAY_EVENT_READ))
+    return reply.type('text/html').send(replayPage({
+      config,
+      locale: request.locale ?? 'zh',
+      viewer: viewOf(viewer),
+      repo,
+      job,
+      document,
+      notice: request.flash?.notice?.text,
+      error: request.flash?.error?.text,
+    }))
+  })
+
   // #540 slice 2: pausing goes through the same contract as cancelling. The
   // switch decides how far — `off` is the route that existed before this slice,
   // `shadow` reserves and records the command but keeps that route, and `on`
@@ -4548,7 +4575,16 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const detail = (body.detail ?? '').trim().slice(0, 4000)
     const rawIssue = (body.issueUrl ?? '').trim()
     const issueUrl = rawIssue.startsWith('https://github.com/') ? rawIssue.slice(0, 500) : null
-    const priority = Math.max(0, Math.min(100, Math.floor(Number(body.priority) || 0)))
+    // #1630: clamping rewrote a typo into a rung of the ladder and audited it as
+    // a choice, while the task door next door refuses the same field. A blank
+    // box keeps the form's documented default of 0; anything else must already
+    // be a priority.
+    const rawPriority = (body.priority ?? '').trim()
+    const priority = rawPriority === '' ? 0 : Number(rawPriority)
+    if (!Number.isInteger(priority) || priority < 0 || priority > 100) {
+      const t = translator(request.locale ?? 'zh')
+      return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('优先级必须是 0 到 100 之间的整数。', 'The priority must be an integer between 0 and 100.'))}#work`)
+    }
     const item = store.createWorkItem({ id: randomId('work'), repoId: repo.id, userId: viewer.user.id, title, detail, issueUrl, priority, state: 'proposed' })
     store.audit(viewer.user.id, 'work_item.created', `${item.id} ${repo.owner}/${repo.name} priority=${priority}`)
     return reply.redirect(`/repos/${repo.id}?notice=${encodeURIComponent('工作项已创建。')}#work`)

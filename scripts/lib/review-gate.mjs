@@ -161,18 +161,30 @@ export function incompleteList(label, read, reported) {
 // read `HugoXK` — the old check compared the verdict to `pr.user.login` and never
 // looked at the commits, so the reviewer signed work it had written.
 //
-// The field to pin is `author.login`: the API resolves a linked address to the
-// login (`commit.author` alone carries only `name` and `email`, and on those tips
-// it read "HugoXK"). An address that resolves to no account leaves `author` null,
-// and that is the one case where `commit.author.email` is compared instead.
-// `commit.author.name` is never read: it can never match a login.
+// #1633: identity is the account GitHub linked (`author.login`), and, when no
+// account is linked, a name the base policy already admits in `authors` (or
+// `writers` on a base that predates the split) — the same binding
+// `resolveTipAuthor` in `scripts/lib/approval-line.mjs` applies. The policy no
+// longer carries a personal mailbox: an address is a field the pusher writes, so
+// it cannot be the one thing that decides who authored a tip.
+//
+// Dropping that fallback must not relax #144, so it is replaced by a fail-closed
+// answer rather than a skip: a commit that resolves to neither a login nor an
+// admitted name is reported as unattributable and refused, because "nobody can
+// say who wrote this" is not "not the reviewer". `commit.author.name` is read
+// only as a seat already published in the policy; it can never match by itself.
 export function reviewerAuthoredCommit(commits, policy) {
   const names = new Set(
     [policy?.requiredPass, ...(Array.isArray(policy?.reviewers) ? policy.reviewers : [])]
       .map((name) => String(name ?? '').trim().toLowerCase())
       .filter((name) => name !== ''),
   )
-  const email = String(policy?.requiredPassEmail ?? '').trim().toLowerCase()
+  const admitted = new Set(
+    (Array.isArray(policy?.authors) ? policy.authors : Array.isArray(policy?.writers) ? policy.writers : [])
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
+      .map((entry) => String(entry ?? '').trim().toLowerCase())
+      .filter((entry) => entry !== ''),
+  )
   for (const commit of Array.isArray(commits) ? commits : []) {
     const sha = String(commit?.sha ?? '')
     const login = String(commit?.author?.login ?? '').trim().toLowerCase()
@@ -180,9 +192,10 @@ export function reviewerAuthoredCommit(commits, policy) {
       if (names.has(login)) return { sha, identity: login }
       continue
     }
-    if (email !== '' && String(commit?.commit?.author?.email ?? '').trim().toLowerCase() === email) {
-      return { sha, identity: email }
-    }
+    const name = String(commit?.commit?.author?.name ?? '').trim().toLowerCase()
+    if (name !== '' && names.has(name)) return { sha, identity: name }
+    if (name !== '' && admitted.has(name)) continue
+    return { sha, identity: '', unattributable: true }
   }
   return null
 }
@@ -515,6 +528,12 @@ export async function evaluateGate({ api, threads, repo, policy, prNumber, tier:
   const authored = reviewerAuthoredCommit(tipCommits, policy)
   if (authored !== null) {
     const at = authored.sha === '' ? '' : ` (${authored.sha.slice(0, 12)})`
+    // #1633: with the address fallback gone, an unlinked commit is only an
+    // ordinary author when the policy admits its name. Anything else has no
+    // identity, and letting it through would read "unknown" as "not the reviewer".
+    if (authored.unattributable === true) {
+      return failed(`the tip carries a commit${at} that cannot be attributed to an account: it has no linked login and no name the base policy admits, so a PASS cannot make it independently reviewed`)
+    }
     return failed(`the tip carries a commit authored by reviewer identity ${authored.identity}${at}; a PASS cannot make that work independently reviewed`)
   }
   const where = newest.source === 'review' ? `a review by ${newest.author}` : `a comment by ${newest.author}`

@@ -225,7 +225,7 @@ const { evaluateGate, COMMENT_VERDICT_FALLBACK_UNTIL } = (await import(REVIEW_GA
     api: (path: string) => Promise<unknown>
     threads?: (repo: string, prNumber: number) => Promise<unknown[]>
     repo: string
-    policy: { writers: string[]; requiredPass?: string; selfReview?: string[]; reviewers?: string[]; requiredPassEmail?: string }
+    policy: { writers: string[]; requiredPass?: string; selfReview?: string[]; reviewers?: string[] }
     prNumber: number
     tier?: string
     sha?: string
@@ -1766,7 +1766,7 @@ function reviewerCommit(overrides: Record<string, unknown> = {}): Record<string,
   return {
     sha: SHA,
     author: { login: 'HugoXK-bot' },
-    commit: { author: { name: 'HugoXK', email: 'hugo2001xk@gmail.com' } },
+    commit: { author: { name: 'HugoXK', email: 'reviewer@example.invalid' } },
     ...overrides,
   }
 }
@@ -1792,18 +1792,19 @@ test('#144: a PASS at a tip whose commit carries the reviewer login is refused',
   })
 })
 
-test('#144: the unlinked-address branch refuses on the commit email when author.login is null', async () => {
+test('#144: an unlinked commit that declares the reviewer name is refused', async () => {
   const state = initialState()
   state.policy = shippedPolicy()
   state.author = 'HugoXK'
-  // An address the author can choose freely: the API leaves `author` null, so the
-  // only field left to compare is `commit.author.email`.
-  state.commits = [reviewerCommit({ author: null, commit: { author: { name: 'Day Dreamer', email: 'hugo2001xk@gmail.com' } } })]
+  // The address fallback is gone (#1633); the remaining binding for an unlinked
+  // commit is a name the base policy already publishes. A reviewer name is still
+  // the reviewer identity, so the tip cannot pass.
+  state.commits = [reviewerCommit({ author: null, commit: { author: { name: 'HugoXK-bot', email: 'pusher@example.invalid' } } })]
   state.reviews = [reviewerPass()]
   await withFakeGitHub(state, async (env) => {
     const result = await runScript(gateScript, ['--pr', '7'], env)
-    assert.notEqual(result.code, 0, 'an unlinked reviewer address must not pass')
-    assert.match(result.stderr, /authored by reviewer identity hugo2001xk@gmail\.com/)
+    assert.notEqual(result.code, 0, 'an unlinked reviewer name must not pass')
+    assert.match(result.stderr, /authored by reviewer identity hugoxk-bot/)
   })
 })
 
@@ -1846,6 +1847,64 @@ test('#144: a normal Dev-authored tip still passes with a reviewer PASS', async 
     const result = await runScript(gateScript, ['--pr', '7'], env)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /PASS/)
+  })
+})
+
+test('#1633: a tip commit no account or admitted name can be attributed to is refused', async () => {
+  const state = initialState()
+  state.policy = shippedPolicy()
+  state.author = 'HugoXK'
+  // `author` is null (no linked account) and the name is not in `authors`, so no
+  // identity in the policy can attribute it: the check fails closed instead of
+  // treating "not the reviewer" and "unknown" as the same answer.
+  state.commits = [{ sha: SHA, author: null, commit: { author: { name: 'Day Dreamer', email: 'nobody@example.invalid' } } }]
+  state.reviews = [reviewerPass()]
+  await withFakeGitHub(state, async (env) => {
+    const result = await runScript(gateScript, ['--pr', '7'], env)
+    assert.notEqual(result.code, 0, 'an unattributable author is never independently reviewed')
+    assert.match(result.stderr, /cannot be attributed to an account/)
+    assert.match(result.stderr, /cannot make it independently reviewed/)
+  })
+})
+
+test('#1633: the removed reviewer address no longer turns an unlinked commit into a reviewer commit', async () => {
+  const state = initialState()
+  state.policy = shippedPolicy()
+  state.author = 'HugoXK'
+  // The old fallback compared this exact address; shape (b) keeps the binding on
+  // an admitted name instead, and a name nobody admitted is refused.
+  state.commits = [{ sha: SHA, author: null, commit: { author: { name: 'Day Dreamer', email: 'reviewer@example.invalid' } } }]
+  state.reviews = [reviewerPass()]
+  await withFakeGitHub(state, async (env) => {
+    const result = await runScript(gateScript, ['--pr', '7'], env)
+    assert.notEqual(result.code, 0)
+    assert.match(result.stderr, /cannot be attributed to an account/)
+  })
+})
+
+test('#1633: a Dev tip GitHub cannot link keeps passing through its admitted name', async () => {
+  const state = initialState()
+  state.policy = shippedPolicy()
+  state.author = 'HugoXK'
+  state.commits = [{ sha: SHA, author: null, commit: { author: { name: 'Fledge Platform Dev-1', email: 'dev1@fledge.invalid' } } }]
+  state.reviews = [reviewerPass()]
+  await withFakeGitHub(state, async (env) => {
+    const result = await runScript(gateScript, ['--pr', '7'], env)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /PASS/)
+  })
+})
+
+test('#1633: a commit that declares a reviewer name without a linked account is still refused', async () => {
+  const state = initialState()
+  state.policy = shippedPolicy()
+  state.author = 'HugoXK'
+  state.commits = [{ sha: SHA, author: null, commit: { author: { name: 'HugoXK-bot', email: 'dev1@fledge.invalid' } } }]
+  state.reviews = [reviewerPass()]
+  await withFakeGitHub(state, async (env) => {
+    const result = await runScript(gateScript, ['--pr', '7'], env)
+    assert.notEqual(result.code, 0, 'a reviewer name must not slip through the name binding')
+    assert.match(result.stderr, /authored by reviewer identity hugoxk-bot/)
   })
 })
 

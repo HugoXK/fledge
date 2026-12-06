@@ -207,29 +207,61 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
     if (branch !== undefined && (!isValidBranchName(branch) || branch === job.base_branch)) {
       return { ok: false, status: 400, error: 'invalid branch' }
     }
-    const followUps: ReviewFollowUp[] = job.kind === 'review' && Array.isArray(payload.followUps)
-      ? payload.followUps.flatMap((entry) => {
-          if (entry === null || typeof entry !== 'object') return []
-          const value = entry as Record<string, unknown>
-          const prUrl = repoLink(value.prUrl, 'pull')
-          const branch = typeof value.branch === 'string' ? value.branch.trim().slice(0, 300) : ''
-          if (prUrl === null || prUrl === undefined || branch === '') return []
-          return [{
-            prUrl,
-            branch,
-            ...(typeof value.baseBranch === 'string' ? { baseBranch: value.baseBranch.slice(0, 300) } : {}),
-            ...(typeof value.headSha === 'string' ? { headSha: value.headSha.slice(0, 100) } : {}),
-            ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, 300) } : {}),
-            // #794: the reviewer's own words are parsed, not dropped. The carrier
-            // (#251) bounds the line at REVIEW_INSTRUCTION_MAX and collapses it to
-            // one line, so the callback accepts the same normalised form the
-            // webhook path writes; a field the parser omits is a silent loss for
-            // every follow-up parked behind a review job. Redaction runs before
-            // the slice, like every other callback string.
-            ...(typeof value.instruction === 'string' ? { instruction: normalizeReviewInstruction(redact(value.instruction)) } : {}),
-          }]
-        }).slice(0, 10)
-      : []
+    // #1602: a follow-up entry carries a branch that nothing checked, so a name
+    // that can never start a fix was queued and refused only later, after the
+    // review job had finished and the parked row was released. The entry is
+    // refused here, where the bridge can still retry a corrected payload, and
+    // the message names the follow-up field so it cannot be confused with the
+    // top-level `invalid branch` refusal above.
+    const followUps: ReviewFollowUp[] = []
+    if (job.kind === 'review') {
+      // #1628: the shape check used to be `Array.isArray` alone, so a present
+      // field in the wrong shape (`{}`, a string, a single object) was read as
+      // "no follow-ups", the callback answered 200 and the list was lost. Only a
+      // review job schedules fixes, so only a review callback is held to this:
+      // on any other kind the field means nothing and is not part of the
+      // contract.
+      if (payload.followUps !== undefined && !Array.isArray(payload.followUps)) {
+        return { ok: false, status: 400, error: 'followUps must be an array' }
+      }
+      for (const [index, entry] of (payload.followUps ?? []).entries()) {
+        // #1628: every unusable entry is refused by name, like the branch rule
+        // below, so the bridge can retry a corrected payload while the job is
+        // still open. Dropping it took the only copy of the reviewer's request
+        // with it: the job is terminal once this callback is accepted.
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+          return { ok: false, status: 400, error: `followUps[${index}] must be an object` }
+        }
+        const value = entry as Record<string, unknown>
+        const prUrl = repoLink(value.prUrl, 'pull')
+        if (prUrl === null || prUrl === undefined) {
+          return { ok: false, status: 400, error: `followUps[${index}].prUrl must be a pull request URL in this repository` }
+        }
+        const branch = typeof value.branch === 'string' ? value.branch.trim().slice(0, 300) : ''
+        if (!isValidBranchName(branch)) {
+          return { ok: false, status: 400, error: `invalid follow-up branch: followUps[${index}].branch` }
+        }
+        const baseBranch = typeof value.baseBranch === 'string' ? value.baseBranch.slice(0, 300) : undefined
+        if (baseBranch !== undefined && !isValidBranchName(baseBranch)) {
+          return { ok: false, status: 400, error: `invalid follow-up branch: followUps[${index}].baseBranch` }
+        }
+        followUps.push({
+          prUrl,
+          branch,
+          ...(baseBranch === undefined ? {} : { baseBranch }),
+          ...(typeof value.headSha === 'string' ? { headSha: value.headSha.slice(0, 100) } : {}),
+          ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, 300) } : {}),
+          // #794: the reviewer's own words are parsed, not dropped. The carrier
+          // (#251) bounds the line at REVIEW_INSTRUCTION_MAX and collapses it to
+          // one line, so the callback accepts the same normalised form the
+          // webhook path writes; a field the parser omits is a silent loss for
+          // every follow-up parked behind a review job. Redaction runs before
+          // the slice, like every other callback string.
+          ...(typeof value.instruction === 'string' ? { instruction: normalizeReviewInstruction(redact(value.instruction)) } : {}),
+        })
+        if (followUps.length === 10) break
+      }
+    }
     const fingerprint = terminalFingerprint({ status, branch, prUrl, issueUrl, reviewScore, evidence, attribution, followUps })
     // A finished job answers a replay with the same fingerprint as a no-op and
     // any other terminal report as a conflict; see docs/decisions/0004.

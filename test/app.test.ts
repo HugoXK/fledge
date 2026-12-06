@@ -61,8 +61,8 @@ test('a failed check on a Fledge PR enqueues a follow-up job', async () => {
       check_run: {
         conclusion: 'failure',
         name: 'node-ut',
-        head_sha: 'abc',
-        pull_requests: [{ number: 7, html_url: 'https://github.com/HugoXK/system1-agents/pull/7', head: { ref: 'fledge/fix', sha: 'abc' } }],
+        head_sha: 'a'.repeat(40),
+        pull_requests: [{ number: 7, html_url: 'https://github.com/HugoXK/system1-agents/pull/7', head: { ref: 'fledge/fix', sha: 'a'.repeat(40) } }],
       },
     }
     const body = Buffer.from(JSON.stringify(payload))

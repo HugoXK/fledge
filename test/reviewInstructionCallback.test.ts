@@ -14,6 +14,10 @@ import { MemoryMailer, makeUser, testConfig } from './helpers.js'
 // half: a callback's instruction reaches the goal, the page reads it back, and a
 // review without one produces exactly the goal it produced before.
 
+// #1624: a follow-up head is a commit sha, so a fixture names a head with one
+// repeated hex digit: forty characters, and still a value the test controls.
+const head = (digit: string): string => digit.repeat(40)
+
 const RUNNER = { name: 'capture', async run() { return { status: 'running' as const } } }
 
 function repoFor(store: Store, id: string): ReturnType<Store['createRepo']> {
@@ -59,7 +63,7 @@ test('a review callback carries the reviewer’s words into the follow-up goal a
     const result = await jobs.handleCallback('job_packet_callback', secret, {
       status: 'succeeded',
       reviewScore: 55,
-      followUps: [{ prUrl, branch: 'fledge/packet-callback', headSha: 'ccc', reason: 'review requested changes', instruction: words }],
+      followUps: [{ prUrl, branch: 'fledge/packet-callback', headSha: head('c'), reason: 'review requested changes', instruction: words }],
     })
     assert.equal(result.ok, true, result.error ?? 'no error')
 
@@ -103,7 +107,7 @@ test('a review with no body produces exactly the goal it produced before', async
     const result = await jobs.handleCallback('job_packet_empty', secret, {
       status: 'succeeded',
       reviewScore: 62,
-      followUps: [{ prUrl, branch: 'fledge/packet-empty', headSha: 'ddd', reason: 'review requested changes' }],
+      followUps: [{ prUrl, branch: 'fledge/packet-empty', headSha: head('d'), reason: 'review requested changes' }],
     })
     assert.equal(result.ok, true, result.error ?? 'no error')
     const fix = store.listJobsPageForUser(repo.user_id, 50, 0).find((job) => job.trigger === 'followup')
@@ -134,7 +138,7 @@ test('a callback instruction is bounded by the carrier’s own limit', async () 
     const result = await jobs.handleCallback('job_packet_long', secret, {
       status: 'succeeded',
       reviewScore: 40,
-      followUps: [{ prUrl, branch: 'fledge/packet-long', headSha: 'eee', instruction: 'x'.repeat(REVIEW_INSTRUCTION_MAX + 500) }],
+      followUps: [{ prUrl, branch: 'fledge/packet-long', headSha: head('e'), instruction: 'x'.repeat(REVIEW_INSTRUCTION_MAX + 500) }],
     })
     assert.equal(result.ok, true, result.error ?? 'no error')
     const fix = store.listJobsPageForUser(repo.user_id, 50, 0).find((job) => job.trigger === 'followup')

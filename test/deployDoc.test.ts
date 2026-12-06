@@ -44,3 +44,21 @@ test('the normal same-repository value is never described as a refusal', () => {
     'docs/deploy.md must not describe `maintainer_can_modify: false` at all — it is the normal same-repository value (#575)',
   )
 })
+
+// #1580: a dangling `dist/` symlink is the one link shape the named refusal does
+// not cover, because `existsSync` follows the link. The runbook names the exact
+// message and the repair instead of claiming every link is refused by name.
+test('the dangling dist symlink message and repair are named exactly', () => {
+  assert.ok(
+    text.includes('no artifacts to bind: no dist directory at <root>/dist'),
+    'docs/deploy.md must quote the message a dangling dist link actually reports (#1580)',
+  )
+  assert.ok(
+    text.includes('The one exception is a **dangling** link'),
+    'docs/deploy.md must mark the dangling link as an exception, not claim every symlink is refused by name',
+  )
+  assert.ok(
+    text.includes('rm dist && npm run build'),
+    'docs/deploy.md must say how to repair the dangling link',
+  )
+})
