@@ -2898,11 +2898,20 @@ row total and the per-currency spend — the aggregate never folds buckets, beca
 `cost_usd` is in each row's own currency.
 
 The superadmin deletion (#691) sits on the same delete path. `GET
-/admin/users/:id/delete` is a read-only preview: it counts the account's
-repositories, jobs (all, running and queued), FlyBot instances, API tokens,
-GitHub installation records, error reports and feedback triage rows, names the
-configured backup keep count (`BACKUP_KEEP_ENCRYPTED`, a number of copies per
-class rather than a window in days), and says that the GitHub
+/admin/users/:id/delete` is a read-only preview that renders the purge's own
+count map rather than a second, hand-kept list (#1287): the route calls
+`Store.purgePreview(id, login)`, which seeds one entry per key of
+`PURGE_USER_TABLES` and `PURGE_REPO_TABLES`, overlays `purgeRowCounts` computed
+with the same owned-repositories query the purge uses, and adds the five rows
+counted beside them (`job_events`, `job_context_files`, `audit_log`,
+`budget_scopes`, `settings`). One row is printed per key, so a table added to
+either constant needs a label and nothing else; a key without a label throws
+instead of rendering a blank row, and the empty-state sentence sums the map.
+The numbers are the purge's semantics: `repos` counts owned repositories only,
+`api_tokens` includes revoked rows, and the running/queued statuses appear as a
+labelled breakdown of the `jobs` row instead of keys of their own. The preview
+names the configured backup keep count (`BACKUP_KEEP_ENCRYPTED`, a number of
+copies per class rather than a window in days), and says that the GitHub
 App installation itself is not uninstalled — it keeps its repository access and
 its webhooks until an operator removes it on GitHub; the preview writes no audit
 row.

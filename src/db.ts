@@ -38,6 +38,7 @@ export interface UsageDetail {
 }
 import { artifactKey, candidateRefusal, type CandidateRefusal } from './lib/evolution/artifacts.js'
 import { BUDGET_SCOPE_ACTIONS, BUDGET_SCOPE_KINDS, isBudgetScopeAction, isBudgetScopeKind } from './lib/budgetScope.js'
+import { purgeRowCounts, purgeSettingsFilter, seededPurgeCounts } from './lib/purgeCounts.js'
 import { capabilitiesForRole, deriveRepoRole, identityPrincipalId, legacyTenantId } from './identity/authorization.js'
 import { RETENTION_CLASSES, countSettingsMarkers, retentionCountSql, retentionDefaultWindows, retentionDeleteSql, settingsMarkerExpired, SETTINGS_RETENTION, type RetentionAt, type RetentionId, type RetentionWindows } from '../scripts/lib/retention.mjs'
 import type { SkillBundleSourceRow } from './lib/skillBundle.js'
@@ -1171,6 +1172,16 @@ export interface PurgeUserRowsResult {
   spend: SpendAggregate
 }
 
+// #1287: what the deletion preview shows. `counts` is the purge's own map with
+// every key of the two table constants present (a table that holds no row still
+// gets a zero, so the preview cannot shrink with the data), and `breakdown` is
+// the one slice the page keeps beside `jobs` — two statuses of the same table,
+// never keys of their own.
+export interface PurgePreview {
+  counts: Record<string, number>
+  breakdown: { running: number; queued: number }
+}
+
 export interface PurgeEvent {
   reason: string
   operator: string
@@ -1178,53 +1189,6 @@ export interface PurgeEvent {
   action?: string
 }
 
-// #690: the delete set, split by the column that names the account. The first
-// list is the set counted before the delete so the retention row can say what
-// went; almost all of it cascades from `users`, and #846 adds the two rows that
-// do not (`error_reports`, `feedback_triage` are `ON DELETE SET NULL`, so they
-// are also deleted explicitly in `purgeUserRows`). The second list names the
-// account's repositories. Module constants, because the count and the delete
-// must not drift apart.
-const PURGE_USER_TABLES = [
-  'sessions',
-  'approval_tokens',
-  'repos',
-  'jobs',
-  'repo_instances',
-  'api_tokens',
-  'quota_ledger',
-  'notifications',
-  'notification_outbox',
-  'github_installations',
-  'work_items',
-  'user_models',
-  'model_providers',
-  'principals',
-  'postmortems',
-  'repo_members',
-  'error_reports',
-  'feedback_triage',
-] as const
-
-// Rows that name one of the account's repositories but no account id: they go
-// with `repos` through the cascade, except `artifact_versions`, whose plain
-// `repo_id` column would otherwise leave a repo's artifacts behind.
-const PURGE_REPO_TABLES = [
-  'repo_models',
-  'repo_model_selection',
-  'repo_bot_models',
-  'task_relations',
-  'job_contexts',
-  'repo_rule_overrides',
-  'repo_releases',
-  'workflow_failures',
-  'project_memories',
-  'gate_sessions',
-  'projects',
-  'schedules',
-  'schedule_occurrences',
-  'artifact_versions',
-] as const
 
 export interface AlertView {
   kind: string
@@ -3683,66 +3647,23 @@ export class Store {
     return { buckets, unknownRequests: Number(unknown?.n ?? 0) }
   }
 
-  // #690: the six `settings` shapes that carry the account in the key or the
-  // value. The table has no foreign key and no user column, so neither the
-  // cascade nor the column sweep can see them. Key-carried: `quota_notified:`,
-  // `digest_sent:` and `email_test:`; value-carried: `email_reply:` and
-  // `github_app_state:` hold the account id in the first segment,
-  // `installation_sender:` holds the login.
-  private purgeSettingsFilter(userId: string, login: string): { where: string; args: unknown[] } {
-    const firstSegment = "substr(value, 1, instr(value || ':', ':') - 1)"
-    return {
-      where: `(key = ? OR key LIKE ? OR key = ? OR (key LIKE ? AND ${firstSegment} = ?) OR (key LIKE ? AND ${firstSegment} = ?) OR (key LIKE ? AND ${firstSegment} = ?))`,
-      args: [
-        `quota_notified:${userId}`,
-        `digest_sent:${userId}:%`,
-        `email_test:${userId}`,
-        'email_reply:%',
-        userId,
-        'github_app_state:%',
-        userId,
-        'installation_sender:%',
-        login,
-      ],
-    }
-  }
-
-  private purgeRowCounts(userId: string, repoIds: string[], login: string): Record<string, number> {
-    const counts: Record<string, number> = {}
-    for (const table of PURGE_USER_TABLES) {
-      counts[table] = Number(this.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`, userId)?.n ?? 0)
-    }
-    const marks = repoIds.map(() => '?').join(', ')
-    if (repoIds.length > 0) {
-      for (const table of PURGE_REPO_TABLES) {
-        counts[table] = Number(this.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE repo_id IN (${marks})`, ...repoIds)?.n ?? 0)
-      }
-      counts.job_events = Number(
-        this.get<{ n: number }>('SELECT COUNT(*) AS n FROM job_events WHERE job_id IN (SELECT id FROM jobs WHERE user_id = ?)', userId)?.n ?? 0,
-      )
-      counts.job_context_files = Number(
-        this.get<{ n: number }>(
-          `SELECT COUNT(*) AS n FROM job_context_files WHERE job_id IN (SELECT job_id FROM job_contexts WHERE repo_id IN (${marks}))`,
-          ...repoIds,
-        )?.n ?? 0,
-      )
-    }
-    counts.audit_log = Number(this.get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_log WHERE user_id = ?', userId)?.n ?? 0)
-    // #697: `budget_scopes` is keyed by a scope id, not by `user_id`, and no
-    // cascade reaches it. Count both shapes the purge deletes: the principal
-    // row and one row per repository.
-    counts.budget_scopes =
-      Number(
-        this.get<{ n: number }>("SELECT COUNT(*) AS n FROM budget_scopes WHERE kind = 'principal' AND id = ?", identityPrincipalId(userId))?.n ?? 0,
-      ) +
-      (repoIds.length === 0
-        ? 0
-        : Number(
-            this.get<{ n: number }>(`SELECT COUNT(*) AS n FROM budget_scopes WHERE kind = 'repository' AND id IN (${marks})`, ...repoIds)?.n ?? 0,
-          ))
-    const settings = this.purgeSettingsFilter(userId, login)
-    counts.settings = Number(this.get<{ n: number }>(`SELECT COUNT(*) AS n FROM settings WHERE ${settings.where}`, ...settings.args)?.n ?? 0)
-    return counts
+  // #1287: the read-only twin of `purgeRowCounts` for the deletion preview. It
+  // calls the same private method with the same owned-repositories query the
+  // purge uses, so no second count list can drift; the whole key set is seeded
+  // first, because the purge's map only gains the repo-scoped keys when the
+  // account owns a repository and the preview must not lose 14 rows for an
+  // account that has none.
+  purgePreview(userId: string, login: string): PurgePreview {
+    const repoIds = this.all<{ id: string }>('SELECT id FROM repos WHERE user_id = ?', userId).map((row) => row.id)
+    const counts = seededPurgeCounts()
+    Object.assign(counts, purgeRowCounts(this, userId, repoIds, login))
+    const byStatus = new Map(
+      this.all<{ status: string; n: number }>('SELECT status, COUNT(*) AS n FROM jobs WHERE user_id = ? GROUP BY status', userId).map((row) => [
+        row.status,
+        Number(row.n),
+      ]),
+    )
+    return { counts, breakdown: { running: byStatus.get('running') ?? 0, queued: byStatus.get('queued') ?? 0 } }
   }
 
   // #690 (delete-set choice (a), inherited by #691): the single path that erases
@@ -3757,10 +3678,10 @@ export class Store {
       const spend = this.spendForPurge(id)
       if (user === undefined) return { removed: false, rows: {}, spend }
       const repoIds = this.all<{ id: string }>('SELECT id FROM repos WHERE user_id = ?', id).map((row) => row.id)
-      const rows = this.purgeRowCounts(id, repoIds, user.login)
+      const rows = purgeRowCounts(this, id, repoIds, user.login)
       const marks = repoIds.map(() => '?').join(', ')
 
-      const settings = this.purgeSettingsFilter(id, user.login)
+      const settings = purgeSettingsFilter(id, user.login)
       this.run(`DELETE FROM settings WHERE ${settings.where}`, ...settings.args)
 
       // `events` and `audit_log` carry plain id columns, so no cascade reaches
