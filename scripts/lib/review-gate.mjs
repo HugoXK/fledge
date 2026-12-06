@@ -188,19 +188,21 @@ export function reviewerAuthoredCommit(commits, policy) {
 }
 
 
-// #1514: a T3 seat is a reviewer login, never a line of body text. `Seat:`,
-// `Reviewer:` and `Author:` are declarations the gate does not read, so one
-// account can name two seats in two bodies; the count below is taken from
-// `review.user.login` on PASS review objects at the head, and the admitted logins
-// come from the policy, so a pull request cannot widen its own seat set.
+// #1581: a T3 seat is a **declared** `Reviewer:` attestation on a PASS review at
+// the head, not a login. The Owner's ruling (2026-12-05, Chief's option 2) is that
+// one admitted login may hold two declared seats, which is the reading the merge
+// helper `check-verdict.sh` already applies: seats are deduplicated by the name a
+// body declares, so two bodies declaring one seat are one seat. A PASS that
+// declares no seat sits in its login's single implicit seat, so one login cannot
+// multiply seats without declaring them. Admission is still by login — the
+// policy's `seatLogins` (absent: `requiredPass` plus `reviewers`) names who may
+// hold a seat at all — so a pull request cannot widen its own seat set.
 //
-// The count is what the policy can actually seat. A base that predates the key
-// reads as **one** seat — the rule the gate already applied, now still counted by
-// login — because a count of two against a policy that names one login would
-// refuse every computed T3 tip from the merge that introduced it, including the
-// tips it exists to protect. The second seat arms by writing the key, and a
-// policy whose count is not a positive integer is unreadable and refused rather
-// than defaulted.
+// The count is the policy's, never a constant. A base that predates the key reads
+// as **one** seat — the rule the gate already applied — because a count of two
+// against a policy that has not armed it would refuse every computed T3 tip from
+// the merge that introduced it. A policy whose count is not a positive integer is
+// unreadable and refused rather than defaulted.
 export function t3SeatCount(policy) {
   const raw = policy?.t3Seats
   if (raw === undefined || raw === null) return { count: 1, error: '' }
@@ -212,10 +214,10 @@ export function t3SeatCount(policy) {
 }
 
 export function admittedSeatLogins(policy) {
-  // `seatLogins` is the declared seat set. Falling back to `requiredPass` plus
-  // `reviewers` keeps a policy that predates the key readable but never widens:
-  // a policy that names one reviewer login admits one seat, and the T3 branch
-  // above refuses rather than counting that login twice.
+  // `seatLogins` names the logins that may hold a seat. Falling back to
+  // `requiredPass` plus `reviewers` keeps a policy that predates the key readable
+  // without widening it: the key decides admission, `t3Seats` decides how many
+  // declared seats are required, and the two no longer have to be equal.
   const declared = Array.isArray(policy?.seatLogins) ? policy.seatLogins : null
   const names = declared !== null
     ? declared
@@ -223,26 +225,36 @@ export function admittedSeatLogins(policy) {
   return [...new Set(names.map((name) => String(name ?? '').trim().toLowerCase()).filter((name) => name !== ''))]
 }
 
-export function passSeatLogins(reviews, headSha, admitted, prAuthor = '') {
+// The seat a PASS body declares, lowercased; '' when it declares none. `Seat:`
+// is deliberately not read — it is a position note, and reading it would let one
+// body claim a second seat by relabelling itself.
+export function declaredSeatName(body) {
+  const match = /^Reviewer:[ \t]*(.+?)[ \t]*$/mu.exec(String(body ?? ''))
+  return match === null ? '' : match[1].trim().toLowerCase()
+}
+
+export function passSeatNames(reviews, headSha, admitted, prAuthor = '') {
   const seats = new Set()
-  const hinted = new Set()
+  const logins = new Set()
+  const seen = new Set()
+  const author = String(prAuthor ?? '').trim().toLowerCase()
   for (const review of Array.isArray(reviews) ? reviews : []) {
+    const login = String(review?.user?.login ?? '').trim().toLowerCase()
+    if (login !== '') seen.add(login)
     const parsed = parseConclusion(review?.body)
     if (parsed === null || parsed.verdict !== 'PASS') continue
     if (!String(headSha).startsWith(parsed.sha)) continue
-    const login = String(review?.user?.login ?? '').trim().toLowerCase()
     if (login === '') continue
     // The tip author's own PASS is not a seat: a second seat must be a second
     // reviewer, not the author agreeing with itself.
-    if (login === String(prAuthor ?? '').trim().toLowerCase()) continue
-    if (admitted !== null && !admitted.includes(login)) continue
-    seats.add(login)
+    if (login === author) continue
+    if (!admitted.includes(login)) continue
+    // The declared name is the seat; a body that declares none is that login's
+    // single implicit seat. Two bodies declaring the same seat are one seat.
+    seats.add(declaredSeatName(review?.body) || login)
+    logins.add(login)
   }
-  for (const review of Array.isArray(reviews) ? reviews : []) {
-    const login = String(review?.user?.login ?? '').trim().toLowerCase()
-    if (login !== '') hinted.add(login)
-  }
-  return { seats: [...seats], seen: [...hinted] }
+  return { seats: [...seats], logins: [...logins], seen: [...seen] }
 }
 
 // The mechanical release follows the same cadence as the planner: the first
@@ -475,25 +487,21 @@ export async function evaluateGate({ api, threads, repo, policy, prNumber, tier:
   if (!hasRan(newest.body)) return failed('the PASS has no real Ran: command; it is not a conclusion')
   if (!hasNotRun(newest.body)) return failed('the PASS has no Not run: line; it is not a conclusion')
 
-  // #1514: a T3 seat is a login, not a body line. The tier above is read from the
-  // diff, so a `risk:T2` label cannot lower this; the count comes from the policy
-  // and every seat must be a distinct `review.user.login` at this head, so one
-  // account writing two bodies is one seat. A policy that asks for more seats
-  // than the logins it names is refused at the tip instead of being defaulted
-  // down to one, because that default is exactly the hole this closes.
+  // #1581: the tier above is read from the diff, so a `risk:` label cannot lower
+  // it, and the count comes from the base policy's `t3Seats` — never a constant.
+  // Every seat must be a distinct declared `Reviewer:` name on a PASS review at
+  // this head from a login the policy admits, so one login can hold the two seats
+  // the Owner ruled for T3 while a missing declaration cannot multiply them.
   if (tier === 'T3' && newest.source === 'review') {
     const required = t3SeatCount(policy)
     if (required.error !== '') return failed(required.error)
     const admitted = admittedSeatLogins(policy)
-    const { seats, seen } = passSeatLogins(reviewObjects, headSha, admitted, author)
-    if (admitted.length < required.count) {
-      return failed(`T3 needs ${required.count} distinct reviewer logins, but the review policy names ${admitted.length} (${admitted.join(', ') || 'none'}); add every seat login to .github/agent/review-policy.json (seatLogins) before this tip can be decided`)
-    }
+    const { seats, logins, seen } = passSeatNames(reviewObjects, headSha, admitted, author)
     if (seats.length < required.count) {
       const who = seats.length === 0 ? 'none' : seats.join(', ')
-      const others = seen.filter((login) => !seats.includes(login))
-      const extra = others.length === 0 ? '' : `; reviews at this head came from ${others.join(', ')}, which the policy does not admit as seats`
-      return failed(`T3 needs ${required.count} distinct reviewer logins with a PASS review at ${headSha.slice(0, 12)}, found ${seats.length}: ${who}${extra}`)
+      const outside = seen.filter((login) => !logins.includes(login))
+      const extra = outside.length === 0 ? '' : `; reviews at this head came from ${outside.join(', ')}, which the policy does not admit as seat holders`
+      return failed(`T3 needs ${required.count} distinct declared reviewer seats with a PASS review at ${headSha.slice(0, 12)}, found ${seats.length}: ${who}${extra}`)
     }
   }
 

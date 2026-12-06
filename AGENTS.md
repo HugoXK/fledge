@@ -128,15 +128,18 @@ issue → claim → worktree/branch → red test → fix → gates → PR
    required. T0/T1 merge on green `ci-ok`. T2/T3 need a PASS at the same tip
    from a reviewer in `.github/agent/review-policy.json`; the author of the tip
    may never PASS it, so a reviewer always signs another identity's work. A
-   computed T3 needs `t3Seats` PASS reviews from that many distinct logins in
-   the policy's `seatLogins`; a seat is read from `review.user.login` on the
-   review object, never from a `Seat:` or `Reviewer:` line, so one account
-   cannot hold two seats by writing two bodies. `t3Seats` is set to the number
-   of reviewer logins the policy actually names — one today — and is raised in
-   the same write that adds the second login; a policy that asks for more seats
-   than it names, or carries an unusable count, fails the tip as a verdict
-   rather than being defaulted to one seat. The review format is fixed; see
-   below.
+   computed T3 needs `t3Seats` distinct declared seats at the tip: a seat is the
+   `Reviewer:` name a PASS body declares, carried by a review from a login the
+   policy admits (`seatLogins`, or `requiredPass` plus `reviewers` when the key
+   is absent). Seats are deduplicated by that name — two bodies declaring one
+   seat are one seat — and a PASS that declares none sits in its login's single
+   implicit seat, so one login cannot multiply seats by posting twice without
+   declaring them. The Owner ruled (2026-12-05, `#1581`) that one admitted login
+   — `HugoXK-bot` — holds the two seats T3 requires, which is the count
+   `check-verdict.sh` already applies at merge; `t3Seats` is the number of
+   declared seats, not the number of logins, and an unusable count fails the tip
+   as a verdict rather than being defaulted to one seat. The review format is
+   fixed; see below.
 8. **Merge.** Enqueue with `gh pr merge --auto --squash --match-head-commit
    <sha>` after the guard script agrees. A green T0/T1 pull request that sits in
    `CLEAN` is merged by the scheduled `merge-clean` drain instead
