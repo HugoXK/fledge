@@ -878,12 +878,18 @@ export interface PolicyRow {
   repo_id: string | null
   allow_paths: string | null
   deny_paths: string | null
+  monthly_budget_cny: number | null
+  job_budget_cny: number | null
+  job_budget_action: string | null
   updated_at: string
 }
 
 export interface PolicyFields {
   allowPaths: string | null
   denyPaths: string | null
+  monthlyBudgetCny: number | null
+  jobBudgetCny: number | null
+  jobBudgetAction: string | null
 }
 
 export interface TaskRelationRow {
@@ -1888,6 +1894,9 @@ CREATE TABLE IF NOT EXISTS policies (
   repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE,
   allow_paths TEXT,
   deny_paths TEXT,
+  monthly_budget_cny REAL,
+  job_budget_cny REAL,
+  job_budget_action TEXT,
   updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS policies_user_default_idx ON policies(user_id) WHERE repo_id IS NULL;
@@ -2836,6 +2845,7 @@ export class Store {
     this.migrateAuditColumns()
     migrateAuditAnchor(this)
     this.migrateRepoColumns()
+    this.migratePolicyColumns()
     this.migrateProviderColumns()
     this.migrateProviderModelColumns()
     this.migrateWebhookColumns()
@@ -3188,6 +3198,22 @@ export class Store {
     ]
     for (const [name, type] of additions) {
       if (!columns.has(name)) this.run(`ALTER TABLE users ADD COLUMN ${name} ${type}`)
+    }
+  }
+
+  // #1647: the three budget numbers join the documents. The table itself is new
+  // in this slice, so an installation created before it gets the columns here
+  // rather than in a second table; NULL keeps meaning "inherit", which is why the
+  // columns are nullable and carry no default.
+  private migratePolicyColumns(): void {
+    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(policies)').map((row) => row.name))
+    const additions: Array<[string, string]> = [
+      ['monthly_budget_cny', 'REAL'],
+      ['job_budget_cny', 'REAL'],
+      ['job_budget_action', 'TEXT'],
+    ]
+    for (const [name, type] of additions) {
+      if (!columns.has(name)) this.run(`ALTER TABLE policies ADD COLUMN ${name} ${type}`)
     }
   }
 
@@ -4099,10 +4125,26 @@ export class Store {
     const row = repoId === null
       ? this.get<PolicyRow>('SELECT * FROM policies WHERE user_id = ? AND repo_id IS NULL', userId)
       : this.get<PolicyRow>('SELECT * FROM policies WHERE user_id = ? AND repo_id = ?', userId, repoId)
-    return row === undefined ? undefined : { allowPaths: row.allow_paths, denyPaths: row.deny_paths }
+    return row === undefined
+      ? undefined
+      : {
+        allowPaths: row.allow_paths,
+        denyPaths: row.deny_paths,
+        monthlyBudgetCny: row.monthly_budget_cny,
+        jobBudgetCny: row.job_budget_cny,
+        jobBudgetAction: row.job_budget_action,
+      }
   }
 
-  setPolicy(input: { userId: string; repoId?: string | null; allowPaths: string | null; denyPaths: string | null }): void {
+  setPolicy(input: {
+    userId: string
+    repoId?: string | null
+    allowPaths: string | null
+    denyPaths: string | null
+    monthlyBudgetCny?: number | null
+    jobBudgetCny?: number | null
+    jobBudgetAction?: string | null
+  }): void {
     const repoId = input.repoId ?? null
     // A partial unique index cannot be an upsert target in every SQLite build, so
     // the row is replaced: the read that follows is one row either way, and the
@@ -4111,11 +4153,14 @@ export class Store {
     try {
       this.run('DELETE FROM policies WHERE user_id = ? AND repo_id IS ?', input.userId, repoId)
       this.run(
-        'INSERT INTO policies (user_id, repo_id, allow_paths, deny_paths, updated_at) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO policies (user_id, repo_id, allow_paths, deny_paths, monthly_budget_cny, job_budget_cny, job_budget_action, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         input.userId,
         repoId,
         input.allowPaths,
         input.denyPaths,
+        input.monthlyBudgetCny ?? null,
+        input.jobBudgetCny ?? null,
+        input.jobBudgetAction ?? null,
         nowIso(),
       )
       this.dialect.exec('COMMIT')

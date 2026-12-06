@@ -17,7 +17,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 
 import type { Config } from '../config.js'
 import { translator } from '../i18n.js'
-import { explainPath, type PolicyFieldValues } from './policy.js'
+import { explainPath, parseBudgetAction, parseBudgetAmount, type PolicyFieldValues } from './policy.js'
 
 const MAX_FIELD = 2000
 // #1641: the dry run checks one path, so its own ceiling is what a path can be
@@ -41,7 +41,15 @@ interface PolicyRepo {
 export interface PolicyRouteDeps {
   config: Pick<Config, 'policyDocuments'>
   store: {
-    setPolicy(input: { userId: string; repoId: string | null; allowPaths: string | null; denyPaths: string | null }): void
+    setPolicy(input: {
+      userId: string
+      repoId: string | null
+      allowPaths: string | null
+      denyPaths: string | null
+      monthlyBudgetCny?: number | null
+      jobBudgetCny?: number | null
+      jobBudgetAction?: string | null
+    }): void
     audit(userId: string | null, action: string, detail: string | null): void
     getPolicy(userId: string, repoId: string | null): PolicyFieldValues | undefined
   }
@@ -80,6 +88,36 @@ function switchOff(request: FastifyRequest): string {
   )
 }
 
+// #1647: one audit detail for the three numbers, so the record says whether a
+// budget was inherited or chosen rather than leaving it to the row's absence.
+function describeBudgets(budgets: { monthlyBudgetCny: number | null; jobBudgetCny: number | null; jobBudgetAction: string | null }): string {
+  const part = (value: number | string | null): string => (value === null ? 'inherit' : String(value))
+  return `${part(budgets.monthlyBudgetCny)}/${part(budgets.jobBudgetCny)}/${part(budgets.jobBudgetAction)}`
+}
+
+// #1647: the three budget numbers as the form wrote them. A refusal names the
+// field and says nothing was saved, exactly like the over-long path refusal
+// #1426 added — a value that is coerced into something legal is worse than a save
+// the operator can see was refused.
+function budgetFields(
+  body: Record<string, string>,
+  t: (zh: string, en: string) => string,
+): { monthlyBudgetCny: number | null; jobBudgetCny: number | null; jobBudgetAction: string | null } | { error: string } {
+  const monthly = parseBudgetAmount('monthlyBudgetCny', body.monthlyBudgetCny ?? '')
+  if ('error' in monthly) {
+    return { error: t('monthlyBudgetCny 必须是 0 或更大的整数；未保存。', 'monthlyBudgetCny must be a whole number of CNY, 0 or more; nothing was saved.') }
+  }
+  const perJob = parseBudgetAmount('jobBudgetCny', body.jobBudgetCny ?? '')
+  if ('error' in perJob) {
+    return { error: t('jobBudgetCny 必须是 0 或更大的整数；未保存。', 'jobBudgetCny must be a whole number of CNY, 0 or more; nothing was saved.') }
+  }
+  const action = parseBudgetAction(body.jobBudgetAction ?? '')
+  if ('error' in action) {
+    return { error: t('jobBudgetAction 只能是 alert、pause 或 cancel；未保存。', 'jobBudgetAction must be alert, pause or cancel; nothing was saved.') }
+  }
+  return { monthlyBudgetCny: monthly.value, jobBudgetCny: perJob.value, jobBudgetAction: action.value }
+}
+
 // #1641: what refuses a dry-run input. The three shapes are the ones that would
 // otherwise be answered for a file nobody named: nothing, a `..` segment that
 // normalises to a different path, and a value past the ceiling. A newline means
@@ -115,10 +153,12 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       const body = deps.form(request)
       const refused = overLong(body, t)
       if (refused !== null) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', refused))
+      const budgets = budgetFields(body, t)
+      if ('error' in budgets) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', budgets.error))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
-      deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths })
-      deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'}`)
+      deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths, ...budgets })
+      deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)}`)
       return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'notice', t('仓库策略已保存。', 'Repository policy saved.')))
     },
     // The user comes from the session, never from the form. A body that names
@@ -135,10 +175,12 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       }
       const refused = overLong(body, t)
       if (refused !== null) return reply.redirect(deps.banner('/settings#user-policy', 'error', refused))
+      const budgets = budgetFields(body, t)
+      if ('error' in budgets) return reply.redirect(deps.banner('/settings#user-policy', 'error', budgets.error))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
-      deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths })
-      deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'}`)
+      deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths, ...budgets })
+      deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)}`)
       return reply.redirect(deps.banner('/settings#user-policy', 'notice', t('默认策略已保存。', 'Default policy saved.')))
     },
     // #1641: the dry run. A POST because a form posts, and CSRF-checked like

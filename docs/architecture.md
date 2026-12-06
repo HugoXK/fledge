@@ -83,7 +83,16 @@ row exists. That decision lives in one function, `repositoryPolicy()` in
 enqueue (`src/jobs/service.ts`) — so the pair the page prints, the pair the guard
 enforces and the pair the sealed contract hands the agent cannot drift apart;
 giving any of them a different source than the page is the defect `#1428`
-closed. Above the repository half the resolver precedence is per field, not per
+closed.
+
+`#1647` adds the three budget numbers to the same documents and the same
+per-field precedence (`resolvePolicyBudgets()` beside `resolvePolicy()`); the
+card records the decision that a default replaces a value and never pools it.
+The four readers of a budget are the monthly admission check, the checkpoint and
+the post-finish notice in `src/jobs/service.ts`, and the repository page — all
+four call the resolver, so an inherited number is enforced where it is printed.
+
+Above the repository half the resolver precedence is per field, not per
 document: repository, else the user default,
 else the compiled default, so a repository that overrides only `deny_paths`
 still inherits the user's `allow_paths`. An empty value counts as absent and
