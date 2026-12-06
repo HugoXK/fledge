@@ -4462,3 +4462,41 @@ paused branch sits before the budget, active-job and idle reasons, because
 explicit command, not the cadence, and it settles under its own command key.
 Resuming does not create an occurrence or move the cursor either, so the only
 thing it changes is whether the next instant dispatches.
+
+## Admin export and search hardening (#1659–#1665)
+
+The admin search and its two CSV exports share one filter builder —
+`auditWhere`/`jobWhere` in `src/db.ts`. `%` and `_` are escaped by
+`likePattern`/`likePrefix`, and every `LIKE` carries `ESCAPE '\'`, so a typed
+wildcard matches the character itself and the page count, the page rows and the
+exported rows answer the same question.
+
+`csvCell` in `src/app.ts` prefixes a cell whose first character is `=`, `+`,
+`-`, `@`, TAB or CR with an apostrophe **before** the quoting rule runs, so a
+spreadsheet shows the text instead of evaluating it. A cell that was already
+quoted keeps one layer of quotes, and the header row is written verbatim. All
+three downloads (`/admin/product.csv`, `/admin/export/audit.csv`,
+`/admin/export/jobs.csv`) send `cache-control: no-store`, because the body is
+scoped to the viewer's visibility list.
+
+The window reader is `parseWindowDays` in `src/lib/queryRange.ts`. An absent or
+empty value is the route's own default — 7 days for `/dashboard` and
+`/api/read/metrics`, 30 for `/admin/product`, `/admin/product.csv` and
+`/admin/metrics` — and any other value is a 400: `7` and `30` are the only
+accepted values, never a silent clamp. Admin refusals write `admin.window_refused`
+with `route=`, the lossy `window=<len>ch#<8 hex>` and `accepted=7,30`; an invalid
+`/api/read/metrics` window answers `{error:{type:'invalid_window'}}`, and the
+dashboard answers the error page without an audit row.
+
+`adminDateRange` reads `from`/`to` as real calendar days, not a ten-character
+shape: `2026-13-45`, `2026-02-30` and `2026-12-01T00:00:00Z` are refused with a
+400 before the count runs, on both `/admin/search` and the audit export, and the
+refusal keeps `admin.search_refused` with `parameter=from|to` and the lossy
+value. `from` starts at `T00:00:00.000Z` and `to` ends at `T23:59:59.999Z`, so
+the last day is included.
+
+The exports page by key cursor, never by `OFFSET`: audit rows by `(at, id)` and
+jobs by `(created_at, rowid)`. A row written between two pages is newer than the
+cursor and therefore outside the counted set, so it cannot shift the window and
+make one row appear twice while another is skipped; `rows=` in the export trail
+stays the number of data lines actually written.
