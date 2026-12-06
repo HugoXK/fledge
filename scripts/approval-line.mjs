@@ -108,12 +108,11 @@ try {
   const detail = error instanceof Error ? error.message : String(error)
   fail('api-error', `could not read the tip commit ${headSha}: ${detail}`)
 }
-// Only a linked login, the configured reviewer address, or a curated author
-// seat is an identity; any other name and email are pusher-controlled
-// (#1555 B1).
+// Only a linked login or a curated author seat is an identity; every address is
+// pusher-controlled, and the policy no longer carries a reviewer mailbox at all
+// (#1555 B1, #1633).
 const tipAuthor = resolveTipAuthor(commit, {
   requiredPass: policyDoc?.requiredPass,
-  requiredPassEmail: policyDoc?.requiredPassEmail,
   authors: policyDoc?.authors,
   writers: policyDoc?.writers,
 })

@@ -57,14 +57,15 @@ export type ApprovalOutcome =
 export declare function matchApprovalLine(input: ApprovalInput): ApprovalOutcome
 
 /**
- * The tip commit's author, from GitHub's linked login, the policy's reviewer
- * address when no account is linked, or a name from the policy's admitted
- * `authors` (or `writers` on a pre-split base) set. Any other name or address
- * returns the empty string: those fields are pusher-controlled (#1555 B1).
+ * The tip commit's author, from GitHub's linked login or, when no account is
+ * linked, a name from the policy's admitted `authors` (or `writers` on a
+ * pre-split base) set. Any other name or address returns the empty string:
+ * those fields are pusher-controlled, and the policy carries no address (#1555
+ * B1, #1633).
  */
 export declare function resolveTipAuthor(
   commit: unknown,
-  policy?: { requiredPass?: string; requiredPassEmail?: string; authors?: unknown; writers?: unknown },
+  policy?: { requiredPass?: string; authors?: unknown; writers?: unknown },
 ): string
 
 /** True when a T3 tip has no identity the policy admits. */
