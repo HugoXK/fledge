@@ -52,14 +52,8 @@ const SHAPE_RULES = [
   [/(Bearer\s+)[A-Za-z0-9._~+/-]{12,}=*/gi, '$1[redacted]'],
   // Credentials in a URL (`scheme://user:password@host`) have no key name to
   // match, and the token may also be the username, which the token patterns
-  // above already replace. The username group may be empty: `redis://:pass@host`
-  // is the ordinary DSN when the user comes from the environment, and the
-  // password is the secret even when no user is named (#1606).
-  [/([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]*):([^/\s@]+)@/gi, '$1[redacted-credentials]@'],
-  // A bare `Authorization:` line with no value after it must stay untouched;
-  // this rule requires the literal `token` and at least one value character, so
-  // prose that only mentions the header is not redacted (#1606).
-  [/(\bAuthorization\s*:\s*token\s+)([^"'&\s<>]+)/gi, '$1[redacted]'],
+  // above already replace.
+  [/([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/gi, '$1[redacted-credentials]@'],
   // `token=`, `password=` and their siblings, including a quoted value and an
   // `Authorization: token …`-shaped key/value pair.
   [

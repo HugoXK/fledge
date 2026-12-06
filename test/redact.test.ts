@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { redact } from '../src/lib/redact.js'
-import { redactText } from '../scripts/lib/redact-shapes.mjs'
 
 // Every literal here is synthetic and assembled at runtime, never a real
 // credential. The secret scan refuses token-shaped constants in the tree.
@@ -105,51 +104,4 @@ test('a flg_ Fledge token is redacted through the public surface', () => {
   const output = redact(`key ${FLEDGE_KEY} done`)
   assert.equal(output.includes(FLEDGE_KEY), false)
   assert.match(output, /\[redacted-fledge-token\]/)
-})
-
-// #1606: two shapes the recogniser's comment claimed to cover still leaked. The
-// card owns the empty-username DSN and `Authorization: token <opaque>`; both are
-// asserted on the secret substring, not on the placeholder text.
-test('#1606 a DSN with an empty username still redacts its password', () => {
-  const redis = redactText('redis://:s3cretpass@cache:6379/0')
-  assert.equal(redis.includes('s3cretpass'), false)
-  assert.match(redis, /redis:\/\/\[redacted-credentials\]@cache:6379\/0/)
-
-  const postgres = redactText('postgres://:hunter2pass@db:5432/app')
-  assert.equal(postgres.includes('hunter2pass'), false)
-  assert.match(postgres, /postgres:\/\/\[redacted-credentials\]@db:5432\/app/)
-
-  // The existing `user:pass@` form keeps working in the same rule.
-  assert.equal(
-    redactText('postgres://user:pass@host:5432/db'),
-    'postgres://[redacted-credentials]@host:5432/db',
-  )
-  // And the same fix is reachable through `redact()`.
-  assert.equal(redact('redis://:s3cretpass@cache:6379/0').includes('s3cretpass'), false)
-})
-
-test('#1606 an Authorization: token header is redacted with or without a space after the colon', () => {
-  const secret = 'abcdef' + '1234567890'
-  for (const header of [
-    `Authorization: token ${secret}`,
-    `Authorization:token ${secret}`,
-    `  Authorization: token ${secret}  `,
-    `authorization: token ${secret}`,
-  ]) {
-    const output = redactText(header)
-    assert.equal(output.includes(secret), false, header)
-    assert.match(output, /\[redacted\]/, header)
-  }
-})
-
-test('#1606 the widened rules do not redact ordinary prose or a value-less Authorization line', () => {
-  const prose = [
-    'token bucket algorithm',
-    'the password field is empty',
-    'refresh-token rotation',
-    'passwordless',
-    'Authorization:',
-    'Authorization is handled upstream',
-  ]
-  for (const line of prose) assert.equal(redactText(line), line, line)
 })

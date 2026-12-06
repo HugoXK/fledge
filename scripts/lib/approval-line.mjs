@@ -67,7 +67,7 @@ export function classifyChangedFiles(files, rules) {
   return { ok: true, tier: result.tier, basis: result.basis }
 }
 
-const LINE = /^\s*Owner approval(?: \(retrospective\))? ([0-9a-fA-F]{40}) — by (\S+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})) (\S.*?)\s*$/
+const LINE = /^\s*Owner approval(?: \(retrospective\))? ([0-9a-fA-F]{40}) — by (\S+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z) (\S.*?)\s*$/
 const PHRASE = /\bOwner approval\b/
 const SHA = /\b[0-9a-fA-F]{40}\b/
 const PLACEHOLDER = /[<>]|\bhex\b|\bUTC\b/
@@ -105,30 +105,7 @@ function inRelay(relay, login) {
 
 function realInstant(stamp) {
   if (typeof stamp !== 'string') return false
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(stamp)
-  if (match === null) return false
-  const [, year, month, day, hour, minute, second, zone] = match
-  const y = Number(year)
-  const m = Number(month)
-  const d = Number(day)
-  const hh = Number(hour)
-  const mm = Number(minute)
-  const ss = Number(second)
-  if (m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59) return false
-  const built = new Date(Date.UTC(y, m - 1, d, hh, mm, ss))
-  if (
-    built.getUTCFullYear() !== y ||
-    built.getUTCMonth() !== m - 1 ||
-    built.getUTCDate() !== d ||
-    built.getUTCHours() !== hh ||
-    built.getUTCMinutes() !== mm ||
-    built.getUTCSeconds() !== ss
-  ) return false
-  if (zone !== 'Z') {
-    const offset = /^([+-])(\d{2}):(\d{2})$/.exec(zone)
-    if (offset === null) return false
-    if (Number(offset[2]) > 23 || Number(offset[3]) > 59) return false
-  }
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(stamp)) return false
   return !Number.isNaN(Date.parse(stamp))
 }
 
