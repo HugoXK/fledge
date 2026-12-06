@@ -4575,7 +4575,16 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const detail = (body.detail ?? '').trim().slice(0, 4000)
     const rawIssue = (body.issueUrl ?? '').trim()
     const issueUrl = rawIssue.startsWith('https://github.com/') ? rawIssue.slice(0, 500) : null
-    const priority = Math.max(0, Math.min(100, Math.floor(Number(body.priority) || 0)))
+    // #1630: clamping rewrote a typo into a rung of the ladder and audited it as
+    // a choice, while the task door next door refuses the same field. A blank
+    // box keeps the form's documented default of 0; anything else must already
+    // be a priority.
+    const rawPriority = (body.priority ?? '').trim()
+    const priority = rawPriority === '' ? 0 : Number(rawPriority)
+    if (!Number.isInteger(priority) || priority < 0 || priority > 100) {
+      const t = translator(request.locale ?? 'zh')
+      return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('优先级必须是 0 到 100 之间的整数。', 'The priority must be an integer between 0 and 100.'))}#work`)
+    }
     const item = store.createWorkItem({ id: randomId('work'), repoId: repo.id, userId: viewer.user.id, title, detail, issueUrl, priority, state: 'proposed' })
     store.audit(viewer.user.id, 'work_item.created', `${item.id} ${repo.owner}/${repo.name} priority=${priority}`)
     return reply.redirect(`/repos/${repo.id}?notice=${encodeURIComponent('工作项已创建。')}#work`)
