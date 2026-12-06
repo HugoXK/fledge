@@ -39,7 +39,7 @@ test('#1633: the policy carries no personal mailbox, in the key or in the note',
     !('requiredPassEmail' in policy),
     'identity is the linked login or an admitted name; a personal address is not a policy key',
   )
-  assert.ok(!raw.includes('gmail.com'), 'the note string must not carry the mailbox either')
+  assert.ok(!raw.includes('@'), 'the note string must not carry a mailbox either')
 })
 
 test('a Dev-3, Dev-4 and Dev-5 body pass the shipped policy', () => {
