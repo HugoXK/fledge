@@ -264,6 +264,7 @@ const MESSAGES: Record<string, string> = {
   '请输入仓库名确认删除。': 'Type the repository name to confirm deletion.',
   '请选择至少一个模型。': 'Choose at least one model.',
   '这个 delivery 没有可重试的 payload。': 'This delivery has no payload to retry.',
+  '这个 delivery 正在重试中或已经处理过。': 'This delivery is already retrying or has been processed.',
   '这个工作项已经结束。': 'This work item is already finished.',
   '这个工作项还没有 PR。': 'This work item has no pull request yet.',
   '这封邮件刚刚发送过，24 小时内不重复发送。': 'This email was sent moments ago; it is not sent again within 24 hours.',

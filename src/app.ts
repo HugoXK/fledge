@@ -5864,14 +5864,28 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const id = String((request.params as Record<string, string>).id)
     const delivery = store.getWebhookDelivery(id)
     if (delivery === undefined) throw httpError(404, 'Webhook delivery 不存在。', 'WEBHOOK_NOT_FOUND')
-    if (delivery.status !== 'failed') return reply.redirect('/admin/webhooks?error=' + encodeURIComponent('只有失败的 delivery 可以重试。'))
+    // #1672: `payload_json` arrived through a migration, so historical rows can
+    // be NULL. `?? '{}'` used to replay that as an empty body, report success and
+    // erase the stored error — a failed delivery looked retried when nothing was.
+    const storedPayload = delivery.payload_json
+    if (storedPayload === null || storedPayload.trim() === '') {
+      return reply.redirect('/admin/webhooks?error=' + encodeURIComponent('这个 delivery 没有可重试的 payload。'))
+    }
     let body: Record<string, unknown>
     try {
-      body = JSON.parse(delivery.payload_json ?? '{}') as Record<string, unknown>
+      const parsed: unknown = JSON.parse(storedPayload)
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('payload is not an object')
+      body = parsed as Record<string, unknown>
     } catch {
       return reply.redirect('/admin/webhooks?error=' + encodeURIComponent('这个 delivery 没有可重试的 payload。'))
     }
-    store.claimWebhookDelivery(delivery.delivery_id, delivery.event, delivery.action)
+    // #1674: `claimWebhookDelivery` is the one place that knows which rows may be
+    // retried — a `failed` row, and a `processing` row whose five minute lease
+    // expired. Refusing `status !== 'failed'` here made that lease recovery
+    // unreachable and left a stuck delivery with no way back from the console.
+    if (!store.claimWebhookDelivery(delivery.delivery_id, delivery.event, delivery.action)) {
+      return reply.redirect('/admin/webhooks?error=' + encodeURIComponent('这个 delivery 正在重试中或已经处理过。'))
+    }
     try {
       await processGithubWebhook(delivery.event, body, delivery.delivery_id)
       store.audit(viewer.user.id, 'admin.webhook_retry', `${delivery.delivery_id}: ${delivery.event}`)
@@ -6137,6 +6151,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!limits.take('login', `deployment-promote:${rateLimitKey(request)}`)) return htmlPage(reply, 429, errorPage(config, request.viewer ?? null, 429, '请求过多', '请稍后再试。', request.locale))
     const viewer = approvedCsrfGuard(request)
     if (!isAdminRole(viewer.user.role)) throw httpError(403, '仅管理员可以记录部署。', 'ADMIN_ONLY')
+    // #1673: a recorded deployment is the evidence the drift panel and
+    // `/api/admin/deployments` read, so writing one needs the same fresh
+    // confirmation a release dispatch already needs.
+    if (requireRecentAuth(request, reply, viewer, 'deployment.promote')) return reply
     const parsed = parsePromotionForm(form(request), viewer.user.login)
     if (!parsed.ok) return reply.redirect(`/admin/deployments?error=${encodeURIComponent(parsed.error)}`)
     const input = parsed.value
@@ -6164,6 +6182,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!limits.take('login', `deployment-rollback:${rateLimitKey(request)}`)) return htmlPage(reply, 429, errorPage(config, request.viewer ?? null, 429, '请求过多', '请稍后再试。', request.locale))
     const viewer = approvedCsrfGuard(request)
     if (!isAdminRole(viewer.user.role)) throw httpError(403, '仅管理员可以记录回滚。', 'ADMIN_ONLY')
+    // #1673: same gate, same reason: a rollback row rewrites what production is
+    // recorded to run.
+    if (requireRecentAuth(request, reply, viewer, 'deployment.rollback')) return reply
     const parsed = parseRollbackForm(form(request), store.listDeployments(null, 500), viewer.user.login)
     if (!parsed.ok) return reply.redirect(`/admin/deployments?error=${encodeURIComponent(parsed.error)}`)
     const input = parsed.value
@@ -6307,11 +6328,18 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/admin/users/:id/private-models', async (request, reply) => {
+    // #1668: opening HTTP/private model endpoints moves repository content to an
+    // address Fledge does not control, so it is paced and re-authenticated like
+    // the other permission changes below.
+    if (!limits.take('destructive', `admin-private-models:${rateLimitKey(request)}`)) return refuseTooMany(request, reply)
     const viewer = approvedCsrfGuard(request)
     if (viewer.user.role !== 'superadmin') throw httpError(403, '仅超级管理员可访问。', 'SUPERADMIN_ONLY')
     const id = String((request.params as Record<string, string>).id)
     const user = store.userById(id)
     if (user === undefined || user.role === 'superadmin') throw httpError(403, '不能修改这个账号。', 'ROLE_PROTECTED')
+    // #525's rule, applied to the switch that widens the egress surface: the
+    // superadmin cookie on its own must not open it.
+    if (requireRecentAuth(request, reply, viewer, 'admin.user.private_models')) return reply
     const allow = form(request).allow === '1'
     store.setUserAllowPrivateModels(id, allow)
     store.audit(id, 'admin.private_models', `allow=${allow} by @${viewer.user.login}`)
