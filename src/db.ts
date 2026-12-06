@@ -2619,8 +2619,15 @@ function durationMs(start: string | null, end: string | null): number | null {
 // One definition of "newest job" for a pull request. created_at is a
 // millisecond string, so two rows for the same PR can tie; rowid is the only
 // stable tie-break, and both callers must order the same way.
+function newestOrder(alias: string, column: string): string {
+  return `${alias}.${column} DESC, ${alias}.rowid DESC`
+}
+
+// #232/#1667: one definition of "newest first" for every paged read. A
+// millisecond timestamp is not unique, so the rowid is the only stable
+// tie-break: without it the same row can sit on two pages or on none.
 function newestJobOrder(alias: string): string {
-  return `${alias}.created_at DESC, ${alias}.rowid DESC`
+  return newestOrder(alias, 'created_at')
 }
 
 // #458: `summary` and `error` are the two free-text columns a runner can echo a
@@ -7685,7 +7692,7 @@ export class Store {
     if (filters.status !== undefined && filters.status !== '') { where.push('status = ?'); params.push(filters.status) }
     if (filters.event !== undefined && filters.event !== '') { where.push('event = ?'); params.push(filters.event) }
     const clause = where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`
-    return this.all(`SELECT * FROM webhook_deliveries ${clause} ORDER BY received_at DESC LIMIT ? OFFSET ?`, ...params, limit, offset) as never
+    return this.all(`SELECT * FROM webhook_deliveries ${clause} ORDER BY ${newestOrder('webhook_deliveries', 'received_at')} LIMIT ? OFFSET ?`, ...params, limit, offset) as never
   }
 
   countWebhookDeliveries(filters: { status?: string; event?: string }): number {

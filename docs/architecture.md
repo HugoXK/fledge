@@ -786,6 +786,20 @@ and a skipped check never read the same. The writer of that field is the drill's
   pages, and collapse long free text behind a details control instead of
   truncating one raw line. A second hand-written list in a view is how `scope`
   and `verify` went missing from a form once already.
+- **Admin webhook and deployment guards** (`src/app.ts`, `src/db.ts`):
+  `/admin/webhooks` pages deliveries by `received_at DESC, rowid DESC`, one
+  definition shared with the job reads, so two deliveries recorded in the same
+  millisecond cannot appear on two pages or on none. The retry button refuses a
+  delivery whose stored payload is missing, blank or not a JSON object before it
+  touches the row, keeping the failed status and the stored error, and it recovers
+  a `processing` delivery whose five minute lease expired by letting
+  `claimWebhookDelivery` take it over — the same takeover GitHub's own redelivery
+  gets — while a live lease and a finished row stay refused. Opening private/HTTP
+  model access for an account, and recording a deployment or a rollback, now take
+  a fresh GitHub confirmation (`admin.user.private_models`, `deployment.promote`,
+  `deployment.rollback`) and the private-model switch also takes the destructive
+  budget, so a stale admin cookie cannot widen the egress surface or write the
+  rows the drift panel and `/api/admin/deployments` report as fact.
 - **Admin CSV exports**: both `/admin/export/jobs.csv` and
   `/admin/export/audit.csv` write one `admin.jobs_export` / `admin.audit_export`
   row once the body is known — `filters=` echoes the allow-listed codes and ISO
