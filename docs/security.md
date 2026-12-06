@@ -285,9 +285,12 @@ budget:
 
 The three budgets live in `src/lib/rateLimit.ts` as one `RouteLimiters`, keyed by
 `rateLimitKey` and prefixed with the route's own bucket, so two routes in the
-same class never share a counter. They come from config (`RATE_LIMIT_LOGIN_MAX`,
-`RATE_LIMIT_DESTRUCTIVE_MAX`, `RATE_LIMIT_EXPENSIVE_MAX` and each
-`_WINDOW_MS`), with the defaults above, so tightening a window is a deployment
+same class never share a counter. They come from config, with the defaults
+above: `RATE_LIMIT_LOGIN_MAX` / `RATE_LIMIT_LOGIN_WINDOW_MS`,
+`RATE_LIMIT_DESTRUCTIVE_MAX` / `RATE_LIMIT_DESTRUCTIVE_WINDOW_MS` and
+`RATE_LIMIT_EXPENSIVE_MAX` / `RATE_LIMIT_EXPENSIVE_WINDOW_MS`, all set in
+`.env.example`. A window is the `_WINDOW_MS` key beside its budget, and both are
+floored (`max` at 1, window at 1 000 ms), so tightening a limit is a deployment
 change rather than a source edit. A refused browser mutation answers the same
 bilingual `请求过多` / `Too many requests` page the sign-in routes return, never
 a bare status a form post cannot explain.
