@@ -587,3 +587,19 @@ test('AC10: a T3 tip with no admitted identity fails closed before the matcher',
   assert.equal(self.ok, false)
   assert.equal(self.code, APPROVAL_REFUSALS.PR_AUTHOR)
 })
+
+// #1590: `Date.parse` rolls an impossible day into the next month, so
+// `2026-02-31T00:00:00Z` used to read as a real instant and buy an approval the
+// timestamp it never names. `realInstant` must decide the calendar it prints.
+test('#1590 an impossible calendar date is not a real instant', () => {
+  for (const at of ['2026-02-31T00:00:00Z', '2026-04-31T00:00:00Z', '2025-02-29T00:00:00Z', '2026-12-05T24:00:00Z']) {
+    const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', at))] })
+    assert.equal(result.ok, false, `${at} must not approve`)
+    assert.equal(result.code, APPROVAL_REFUSALS.BAD_TIMESTAMP, `${at} must refuse as bad-timestamp`)
+  }
+})
+
+test('#1590 a real leap day still approves', () => {
+  const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', '2024-02-29T12:34:56Z'))] })
+  assert.equal(result.ok, true, 'the calendar fix must not refuse a stamp that exists')
+})
