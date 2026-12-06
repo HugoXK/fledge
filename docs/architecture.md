@@ -304,6 +304,7 @@ an event name its id in brackets — `events[<id>].meta`, the shape #1384 emits 
 and the envelope's top-level order is the declared one: `schema`, `job`,
 `unknown`, `events` (#1431).
 
+
 Page messages are not per-page markup. `notificationStack` in
 `src/views/layout.ts` renders every `notice`/`error` a route hands the layout as
 one `section.banner-stack` with a single `aria-live="polite"` region inside it,
@@ -790,6 +791,13 @@ and a skipped check never read the same. The writer of that field is the drill's
   CRUD/transaction/constraint/migration cases through `Store` and through the
   port. The database file is the only state; the mail outbox is a development
   artifact.
+- **Identity** lives in `src/db/users.ts` behind the `Users` facade: the six
+  tables `users`, `sessions`, `approval_tokens`, `api_tokens`, `user_models` and
+  `gate_sessions` are read and written there over the one already-open
+  connection, and `Store` keeps same-signature methods that delegate, so no call
+  site moves. `migrateIdentity()` stays in `Store` because it spans `users` and
+  `repos` and owns that cross-domain transaction; it reads the user half through
+  the facade.
 - **Sessions** are random 32-byte tokens, stored as SHA-256 hashes; the cookie is
   HttpOnly/SameSite=Lax.
 - **Job terminal transitions** are conditional writes (`UPDATE … WHERE status IN
