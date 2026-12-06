@@ -1865,7 +1865,7 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
       ? 'busy'
       : instance.status === 'ready'
         ? 'good'
-        : instance.status === 'failed' ? 'bad' : 'busy'
+        : instance.status === 'failed' || instance.status === 'teardown_failed' ? 'bad' : 'busy'
   const instanceHealthStatus = config.flybot.instanceImage === ''
     ? t('未启用', 'not enabled')
     : instance === undefined ? t('未创建', 'not created') : statusLabel(t, instance.status)
@@ -1883,14 +1883,14 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
     pageMessages.push({ level: 'info', key: 'instance-missing', text: t('工作区尚未创建。保存仓库后会自动初始化；也可以手动启动。', 'The workspace has not been created yet. It starts automatically after the repository is saved, or you can start it manually.') })
   } else if (instance.status !== 'ready') {
     pageMessages.push({
-      level: instance.status === 'failed' ? 'error' : 'warning',
+      level: instance.status === 'failed' || instance.status === 'teardown_failed' ? 'error' : 'warning',
       key: 'instance-status',
       text: `${t('工作区：', 'Workspace: ')}${instanceHealthStatus} · ${instanceHealthReason}`,
     })
   }
   const instanceActions = config.flybot.instanceImage === ''
     ? ''
-    : instance === undefined || instance.status === 'failed' || instance.status === 'stopped'
+    : instance === undefined || instance.status === 'failed' || instance.status === 'stopped' || instance.status === 'teardown_failed'
       ? `<form method="post" action="/repos/${escapeHtml(repo.id)}/instance">${csrf(viewer)}<button class="btn" type="submit">${escapeHtml(t('启动工作区', 'Start workspace'))}</button>${infoTip(t('工作区就绪后，团队才能开始工作。', 'The team can start work once the workspace is ready.'))}</form>`
       : instance.status === 'ready'
         ? `<form method="post" action="/repos/${escapeHtml(repo.id)}/instance/stop" data-confirm="${escapeHtml(t('停止这个仓库的工作区？正在运行的工作会中断。', 'Stop the workspace for this repository? Running work will be interrupted.'))}">${csrf(viewer)}<button class="btn btn-ghost" type="submit">${escapeHtml(t('停止工作区', 'Stop workspace'))}</button>${infoTip(t('停止会中断正在运行的工作。', 'Stopping interrupts running work.'))}</form>`
@@ -2514,7 +2514,7 @@ export function teamPage(input: {
   const stateErrorHtml = stateError === undefined ? '' : renderState({ kind: 'error', title: t('读取团队状态失败。', 'Could not read the team state.'), body: stateError, action: { href: `/repos/${escapeHtml(repo.id)}/team`, label: t('重试', 'Try again') } })
   const instanceActions = config.flybot.instanceImage === ''
     ? ''
-    : instance === undefined || instance.status === 'failed' || instance.status === 'stopped'
+    : instance === undefined || instance.status === 'failed' || instance.status === 'stopped' || instance.status === 'teardown_failed'
       ? `<form method="post" action="/repos/${escapeHtml(repo.id)}/instance">${csrf(viewer)}<button class="btn" type="submit">${escapeHtml(t('启动 FlyBot', 'Start FlyBot'))}</button></form>`
       : instance.status === 'ready'
         ? ''

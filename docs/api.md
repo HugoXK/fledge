@@ -56,7 +56,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/role` | owner + CSRF | Select `maintainer` or `developer` for this user-repository connection |
 | POST | `/repos/:id/plan` | owner + CSRF | Enqueue a plan-only job (no code, branch or PR) |
 | POST | `/repos/:id/instance` | owner + CSRF | Start the per-repository FlyBot instance |
-| POST | `/repos/:id/instance/stop` | owner + CSRF | Stop the per-repository FlyBot instance |
+| POST | `/repos/:id/instance/stop` | owner + CSRF | Stop the per-repository FlyBot instance; if docker cannot remove the container the answer is an error, and the row keeps the failure instead of reading `stopped` |
 | POST | `/repos/:id/refresh` | owner + CSRF | Re-check the upstream, fork and permissions |
 | POST | `/repos/:id/enable` | owner + CSRF | Enable the repository connection |
 | POST | `/repos/:id/disable` | owner + CSRF | Disable scheduling and cancel active jobs |
@@ -89,7 +89,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/settings` | owner + CSRF | Goal, target branch, role, plan-first, path constraints, merge method/protection, stage mode, budgets, model selection, bot models, cadence, enabled, reviewer interval |
 | POST | `/repos/:id/policy` | maintainer + CSRF | Repository policy documents (`allow_paths`, `deny_paths`); an empty field inherits the owner's user default, and the write is refused while `POLICY_DOCUMENTS` is off |
 | POST | `/settings/policy` | approved + CSRF | The signed-in user's default policy documents; the user comes from the session, never the form, and the write is refused while `POLICY_DOCUMENTS` is off |
-| POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name; GitHub is untouched |
+| POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name; GitHub is untouched. It refuses while the workspace container is still present, so a container that survived teardown is never left unrecorded |
 | GET | `/settings` | approved | Account, model providers and models, API tokens |
 | GET | `/admin/webhooks` | superadmin | Recent GitHub webhook deliveries, filters and retry state |
 | POST | `/admin/webhooks/:id/retry` | superadmin + CSRF | Retry one failed delivery from its stored payload |

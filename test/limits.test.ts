@@ -160,7 +160,7 @@ test('a stopped instance holds no slot, so a user at the cap can restart it', as
     assert.equal(store.countRepoInstances(), 0, 'nor toward the global ceiling')
     let provisions = 0
     built.instances.provision = async () => { provisions += 1 }
-    built.instances.stop = async () => undefined
+    built.instances.stop = async () => true
     const { cookie, csrf } = sessionFor(built, user)
     const response = await built.app.inject({
       method: 'POST', url: `/repos/${repo.id}/instance`,
