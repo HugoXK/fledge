@@ -30,6 +30,16 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/console` | approved + session | Workspace overview (repos, jobs, quota) |
 | POST | `/repos` | approved + CSRF, expensive rate limit | Add an upstream repository; Fledge checks or creates the user's fork |
 | GET | `/repos/:id` | owner | Repo detail, including the selected role, delivery board and allowed roles (`?workState=...` filters the work-item list) |
+| POST | `/repos/:id/skill-source` | maintainer + CSRF, destructive rate limit | Allow or revoke one skill bundle source; a revoked source keeps its jobs from auto-merging |
+| POST | `/repos/:id/releases/:releaseId/check` | maintainer + CSRF | Read the stored release's workflow run and record what it found |
+| POST | `/repos/:id/releases/:releaseId/analyze` | maintainer + CSRF | Turn the recorded run into a release note; a green or still-running run is refused before a read-only token is minted |
+| POST | `/repos/:id/release` | owner + CSRF, recent auth + destructive rate limit | Draft a GitHub release for a confirmed 40-character SHA after preflight; a version that is not higher is refused with the suggestion it offers |
+| GET | `/repos/:id/strategy` | owner | Frozen strategy pointers and the candidate bundles of one repository |
+| GET | `/repos/:id/release-readiness` | owner | Release readiness read from GitHub — tags, the default branch, the release workflow — where a failed read is reported as no answer, never as a verdict |
+| POST | `/repos/:id/release-readiness/tag` | maintainer + CSRF, recent auth + destructive rate limit | Write one annotated tag at the confirmed 40-character head; a tag is never moved or deleted |
+| GET | `/repos/:id/memory` | owner | Project memory: audience-filtered search, and one entry with its revisions (`?key=&rev=`) |
+| POST | `/repos/:id/memory/:key/accept` | owner + CSRF | Accept a proposed memory revision |
+| POST | `/repos/:id/memory/:key/reject` | owner + CSRF | Reject a proposed memory revision |
 | GET | `/repos/:id/ci-gate` | owner | Read-only CI gate report: the workflows that trigger on `pull_request`, the test command they run, the default branch's required checks, and merged pull requests in the last 14 days that landed without a successful check. Names the file or branch it read; writes nothing to the repository |
 | GET | `/repos/:id/gate` | owner | Gate page: stored sessions, the plan each one hashed, and the create form for a confirmed plan |
 | POST | `/repos/:id/gate/sessions` | maintainer + CSRF | Store a proposed gate plan; refuses a stale `baseSha` and writes nothing to the repository |
@@ -42,6 +52,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/schedule` | approved | Schedule preview page: a mode picker (interval, daily, weekdays, weekly, monthly, advanced cron), local times and DST skips |
 | GET | `/api/schedule/preview` | approved | The same preview as JSON |
 | GET | `/repos/:id/schedule` | owner | Schedule console: the stored schedule, the planner's next run, the newest decided instant (state, reason, attempts, lease) and the last success; an unknown value prints `unknown` |
+| POST | `/repos/:id/schedule/run-now` | owner + CSRF | Run the stored schedule now as the actor's role; a refusal redirects with the console's code and parameter, never the service's Chinese-only sentence |
 | POST | `/repos/:id/schedule` | owner + CSRF | Save the console form (cron or interval, zone, window); audits `schedule.saved` and writes nothing when the form is refused |
 | POST | `/repos/:id/schedule/remove` | owner + CSRF | Delete the schedule so the repository returns to its legacy interval; audits `schedule.removed` |
 | POST | `/repos/:id/schedule/pause` | maintainer + CSRF | Pause the schedule: the worker records passing instants as `skipped` with reason `paused` and dispatches nothing until it is resumed; audits `schedule.pause` |
@@ -78,6 +89,8 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/repos/:id/workspace` | owner | Fledge-branded agent workspace shell |
 | `*` | `/repos/:id/workspace/app/*` | owner | Authenticated reverse proxy to the per-repo DSH UI |
 | GET | `/repos/:id/team` | superadmin | Team console |
+| POST | `/repos/:id/team/answer` | owner + CSRF | Answer an inbox card once: a `job:` id answers the paused job and starts exactly one retry, a second POST replays the stored answer |
+| POST | `/repos/:id/team/stop` | owner + CSRF, expensive rate limit | Stop the working team sessions — all of them, or the one role named in `target` |
 | GET | `/api/repos/:id/team` | superadmin | Team state JSON (polling fallback) |
 | GET | `/api/repos/:id/team/events` | superadmin | Server-Sent Events snapshot stream |
 | POST | `/repos/:id/team/guidance` | superadmin + CSRF | Send guidance to a role |
