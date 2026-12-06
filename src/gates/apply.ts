@@ -1,4 +1,4 @@
-import type { GithubClient } from '../repos/github.js'
+import type { SourceProvider } from '../repos/source.js'
 import { composeGatePullRequest, GATE_CONTRACT_PATH, GATE_SCRIPT_PATH, RELEASE_WORKFLOW_PATH, type ComposedFile } from './compose.js'
 import type { GatePlan } from './plan.js'
 
@@ -12,7 +12,7 @@ const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/
 const MAX_EXISTING_READS = 20
 
 export type GateApplyClient = Pick<
-  GithubClient,
+  SourceProvider,
   'getBranch' | 'getContentAtRef' | 'createBranch' | 'putFile' | 'createPullRequest'
 >
 

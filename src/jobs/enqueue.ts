@@ -8,7 +8,7 @@ import type { RepoRow, Store } from '../db.js'
 import type { EnqueueRefusalCode } from '../lib/failure.js'
 import { log } from '../lib/log.js'
 import { duplicateOutcome, issueNumberFromText } from '../lib/duplicates.js'
-import { GithubClient } from '../repos/github.js'
+import { sourceForToken } from '../repos/source.js'
 import type { GithubApp } from '../repos/app.js'
 import { repoGithubToken } from '../repos/token.js'
 import type { Runner } from './runner.js'
@@ -36,7 +36,7 @@ export async function duplicatePreflight(deps: EnqueueDeps, repo: RepoRow, goal:
   if (issue === null) return { ok: true }
   try {
     const token = await repoGithubToken(repo, deps.config, deps.githubApp, deps.store)
-    const client = new GithubClient(token, deps.config.github.apiBase)
+    const client = sourceForToken(token, deps.config.github.apiBase)
     const outcome = await duplicateOutcome(
       issue,
       repository,

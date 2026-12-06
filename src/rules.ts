@@ -1,4 +1,4 @@
-import type { GithubClient } from './repos/github.js'
+import type { SourceProvider } from './repos/source.js'
 import { sha256Hex } from './lib/secrets.js'
 
 export const RULE_PATHS = ['.fledge/rules.md', '.fledge/review.md', '.fledge/develop.md'] as const
@@ -87,7 +87,7 @@ function validateText(path: string, content: string): void {
   if (content.includes('\0')) throw new RulesError('rules_invalid', path, `${path} contains a NUL byte`)
 }
 
-async function readRule(client: GithubClient, owner: string, name: string, commit: string, path: string): Promise<RuleFile | null> {
+async function readRule(client: SourceProvider, owner: string, name: string, commit: string, path: string): Promise<RuleFile | null> {
   const file = await client.getContentAtRef(owner, name, path, commit)
   if (file === null) return null
   if (file.type !== 'file') throw new RulesError('rules_invalid', path, `${path} is a ${file.type}, not a regular file`)
@@ -96,7 +96,7 @@ async function readRule(client: GithubClient, owner: string, name: string, commi
   return { path, sha256: file.sha === '' ? sha256Hex(file.content) : file.sha, bytes: Buffer.byteLength(file.content), content: file.content, layer: 'repository' }
 }
 
-async function readSkills(client: GithubClient, owner: string, name: string, commit: string): Promise<SkillFile[]> {
+async function readSkills(client: SourceProvider, owner: string, name: string, commit: string): Promise<SkillFile[]> {
   const entries = await client.listDirectory(owner, name, SKILLS_DIR, commit)
   if (entries === null) return []
   const directories = entries.filter((entry) => entry.type === 'dir').map((entry) => entry.name).sort()
@@ -123,7 +123,7 @@ async function readSkills(client: GithubClient, owner: string, name: string, com
 }
 
 export async function loadRepoRules(
-  client: GithubClient,
+  client: SourceProvider,
   owner: string,
   name: string,
   commit: string,

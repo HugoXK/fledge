@@ -5,6 +5,7 @@ import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
 import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
+import type { SourceProvider } from './source.js'
 
 const DEFAULT_API = 'https://api.github.com'
 const SEGMENT = /^[A-Za-z0-9_.-]+$/
@@ -234,7 +235,7 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return truncated ? `${text}\n[log truncated at ${maxBytes} bytes]` : text
 }
 
-export class GithubClient {
+export class GithubClient implements SourceProvider {
   constructor(
     private readonly token: string,
     private readonly apiBase = DEFAULT_API,
