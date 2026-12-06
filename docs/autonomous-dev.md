@@ -694,10 +694,10 @@ whatever identity opened the pull request (`#1555`, amendment 2 of the shape-A
 decision). A line counts only when it sits in a comment whose author is in the
 base policy's relay list (`relay`, or `writers` while no `relay` key exists) and
 is **not** the tip commit's author — the `author.login` of the commit the head
-sha names; when no account is linked, `commit.author.email` is read only if it
-equals the policy's `requiredPassEmail`, or the name is one of the admitted
-`authors` from the base policy (the curated Dev seats, whose `.invalid` addresses
-GitHub cannot link). At T3 a tip that matches none of those has no identity to
+sha names; when no account is linked, the name is read only if it is one of the
+admitted `authors` from the base policy (the curated Dev seats, whose `.invalid`
+addresses GitHub cannot link). The policy carries no address at all (`#1633`): an
+email is a field the pusher writes, so it never becomes an identity. At T3 a tip that matches none of those has no identity to
 compare, so the check refuses with `api-error` rather than letting a reviewer
 approve work it wrote under an unadmitted name; below T3 the tier requires no
 line and an unattributed tip still passes. A comment whose `updated_at` differs
@@ -1355,6 +1355,9 @@ fails at the push that makes the condition true: a tip carrying a commit whose
 be independently reviewed, and no verdict at any SHA can turn that green. It reads
 the same `reviewerAuthoredCommit()` the gate reads, from the **base** ref, and it
 is an early warning rather than a required context — `review-gate` still decides.
+A commit that resolves to neither a linked login nor a name the base policy
+admits is unattributable, and both readers fail closed on it instead of reading
+"nobody can say who wrote this" as "not the reviewer" (`#1633`).
 Every commit on the tip is authored by an admitted identity — a name in `authors`
 in `.github/agent/review-policy.json`, never the reviewer address
 `hugo2001xk@gmail.com`, which GitHub resolves to `HugoXK-bot`; `AGENTS.md`

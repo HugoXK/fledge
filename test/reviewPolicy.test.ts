@@ -24,14 +24,22 @@ const body = (name: string): string => `Written-by: ${name}\n\nRan:\n- \`npm run
 test('the review policy pins the required PASS identity and keeps the owner as a writer', () => {
   const policy = JSON.parse(readFileSync(new URL('../.github/agent/review-policy.json', import.meta.url), 'utf8')) as {
     requiredPass?: string
-    requiredPassEmail?: string
     writers?: string[]
     reviewers?: string[]
   }
   assert.equal(policy.requiredPass, 'HugoXK-bot')
-  assert.equal(policy.requiredPassEmail, 'hugo2001xk@gmail.com')
   assert.deepEqual(policy.writers, ['HugoXK', 'HugoXK-bot'])
   assert.deepEqual(policy.reviewers, ['HugoXK-bot'])
+})
+
+test('#1633: the policy carries no personal mailbox, in the key or in the note', () => {
+  const raw = readFileSync(new URL('../.github/agent/review-policy.json', import.meta.url), 'utf8')
+  const policy = JSON.parse(raw) as Record<string, unknown>
+  assert.ok(
+    !('requiredPassEmail' in policy),
+    'identity is the linked login or an admitted name; a personal address is not a policy key',
+  )
+  assert.doesNotMatch(raw, /gmail\.com/, 'the note string must not carry the mailbox either')
 })
 
 test('a Dev-3, Dev-4 and Dev-5 body pass the shipped policy', () => {

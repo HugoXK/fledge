@@ -100,5 +100,13 @@ if (authored === null) {
   process.exit(0)
 }
 
-const at = authored.sha === '' ? '' : `${authored.sha}`
-fail(`reviewer-authored commit${at === '' ? '' : ` ${at}`} by ${authored.identity}; re-author it before review, because the reviewer identity cannot PASS work it wrote`)
+const at = authored.sha === '' ? '' : ` ${authored.sha}`
+// #1633: the address fallback is gone, so an unlinked commit is an ordinary
+// author only when the base policy admits its name. "No identity" is a failure
+// here too: exiting 0 would print `no reviewer-authored commit` for a tip nobody
+// can attribute, which is the fail-open direction this check exists to prevent.
+if (authored.unattributable === true) {
+  fail(`commit${at} cannot be attributed to an account: it has no linked login and no name the base policy admits, so it cannot be called independent of the reviewer`)
+}
+
+fail(`reviewer-authored commit${at} by ${authored.identity}; re-author it before review, because the reviewer identity cannot PASS work it wrote`)

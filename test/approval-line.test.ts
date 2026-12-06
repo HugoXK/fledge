@@ -430,7 +430,8 @@ test('B1: the CLI binds the approval identity to the tip commit, not the opener'
   assert.ok(cli.includes('resolveTipAuthor'), 'the tip identity starts at the resolved commit author')
   assert.ok(!cli.includes('commit?.commit?.author?.name'), 'the commit name is pusher-controlled and is never read')
   assert.ok(lib.includes('commit?.author?.login'), 'the tip identity starts at the linked login')
-  assert.ok(cli.includes('requiredPassEmail'), 'the one email fallback is the policy address')
+  assert.ok(!cli.includes('requiredPassEmail'), 'the CLI reads no address as an identity (#1633)')
+  assert.ok(!lib.includes('requiredPassEmail'), 'and the resolver carries no address fallback')
   assert.ok(cli.includes('tipAuthor'), 'the tip identity must reach the matcher')
   assert.ok(!cli.includes('pulled.user'), 'the pull request opener must never decide an approval')
 })
@@ -501,28 +502,29 @@ test('the bootstrap branch skips with exit 0 without a matcher, and reaches the 
 // A name and an arbitrary address are fields the pusher writes, so neither may
 // create an identity; the configured reviewer address is the one email the
 // policy itself names.
-test('AC10: tip attribution trusts a linked login or the configured reviewer email only', () => {
-  const policy = { requiredPass: 'HugoXK-bot', requiredPassEmail: 'hugo2001xk@gmail.com' }
+test('AC10: tip attribution trusts a linked login or an admitted name, never an address', () => {
+  const policy = { requiredPass: 'HugoXK-bot' }
   assert.equal(
     resolveTipAuthor({ author: { login: 'HugoXK-bot' }, commit: { author: { email: 'x@y', name: 'HugoXK' } } }, policy),
     'HugoXK-bot',
   )
+  // #1633: an address is pusher-controlled and the policy names none, so a
+  // commit with no linked account and no admitted name has no identity at all.
   assert.equal(
-    resolveTipAuthor({ author: null, commit: { author: { email: 'HUGO2001XK@gmail.com', name: 'anything' } } }, policy),
-    'HugoXK-bot',
+    resolveTipAuthor({ author: null, commit: { author: { email: 'reviewer@example.invalid', name: 'anything' } } }, policy),
+    '',
   )
   assert.equal(
     resolveTipAuthor({ author: null, commit: { author: { email: 'dev-1@fledge.invalid', name: 'HugoXK-bot' } } }, policy),
     '',
   )
-  assert.equal(resolveTipAuthor({ author: null, commit: { author: { email: 'hugo2001xk@gmail.com' } } }, {}), '')
+  assert.equal(resolveTipAuthor({ author: null, commit: { author: { email: 'reviewer@example.invalid' } } }, {}), '')
   assert.equal(resolveTipAuthor({ author: null, commit: { author: { name: 'HugoXK-bot' } } }, policy), '')
 })
 
 test('AC10: an admitted author seat is an identity, an unadmitted name is not', () => {
   const policy = {
     requiredPass: 'HugoXK-bot',
-    requiredPassEmail: 'hugo2001xk@gmail.com',
     authors: ['HugoXK', 'HugoXK-bot', 'Fledge Platform Dev-1'],
   }
   assert.equal(
@@ -550,7 +552,6 @@ test('AC10: an admitted author seat is an identity, an unadmitted name is not', 
 test('AC10: a T3 tip with no admitted identity fails closed before the matcher', () => {
   const policy = {
     requiredPass: 'HugoXK-bot',
-    requiredPassEmail: 'hugo2001xk@gmail.com',
     authors: ['HugoXK', 'HugoXK-bot', 'Fledge Platform Dev-1'],
   }
   const forged = resolveTipAuthor(
