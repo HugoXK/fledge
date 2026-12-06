@@ -48,6 +48,9 @@ const FORM_ACTIONS = [
   '/repos/:id/settings',
   // #1393: the policy-document save is its own form inside the settings card.
   '/repos/:id/policy',
+  // #1641: the read-only dry run sits beside that save and posts one path, so
+  // the inventory grows by exactly this one entry.
+  '/repos/:id/policy-check',
   // #523: the triage start is a repository-page form like the run and plan
   // starts, so the page's action inventory grows by exactly this one entry.
   '/repos/:id/triage',

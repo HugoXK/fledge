@@ -2312,6 +2312,15 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
             ? ''
             : `<p class="fine" data-policy-save-denied="note">${escapeHtml(t('只有 maintainer 可以保存仓库策略；developer 与 viewer 只读。', 'Only a maintainer can save the repository policy; a developer or viewer reads it.'))}</p>`}`}
       </form>
+      <form method="post" action="/repos/${escapeHtml(repo.id)}/policy-check" class="form" data-policy-check-form="1">
+        <label>${escapeHtml(t('检查一个路径（只读，不写入）', 'Check one path (read only, writes nothing)'))} <input name="path" maxlength="1000" placeholder="${escapeHtml(t('例如 src/jobs/service.ts', 'e.g. src/jobs/service.ts'))}" /></label>
+        <p class="fine">${escapeHtml(t('回答会说明是否被拒绝、命中了哪个模式、它来自哪一层（仓库策略文档 / 运维列 / 用户默认 / 编译默认），以及这次回答依据的策略哈希。', 'The answer names the decision, the pattern that matched, the level it came from (repository document, operator column, user default or compiled default) and the policy hash it was computed under.'))}</p>
+        ${policyOff
+          ? `<p class="fine" data-policy-check-off="1">${escapeHtml(t('策略文档未启用（POLICY_DOCUMENTS=off）；这次检查按下面“高级：运维设置”的两个路径字段回答，不读取任何策略文档。', 'Policy documents are off (POLICY_DOCUMENTS=off); this check answers from the two path fields under “Advanced: operator settings” below and reads no policy document.'))}</p>`
+          : ''}
+        ${csrf(viewer)}
+        <button class="btn" type="submit">${escapeHtml(t('检查路径', 'Check path'))}</button>
+      </form>
     </div>`
   // #1226: the settings column is one typed model, rendered by settingsCards().
   const settingsColumn = settingsCards({

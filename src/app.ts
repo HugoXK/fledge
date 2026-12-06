@@ -5157,6 +5157,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
 
   const policyRoutes = policyRouteHandlers({ config, store, form, ownedRepo, approvedCsrfGuard, banner: withMessageParam }) // #1393: bodies in lib; the registrations below are what the route sweep reads
   app.post('/repos/:id/policy', { config: { rateLimit: destructiveLimit } }, policyRoutes.repo)
+  // #1641: the dry run answers one path against the pair the guard would read
+  // and writes nothing, so it takes the read door and no rate-limit window. The
+  // registration is literal here because the route sweep reads this file.
+  app.post('/repos/:id/policy-check', policyRoutes.check)
   // #1225: the settings registrations live in their own module and declare how
   // they are authorised; the policy handler above is shared with the repository
   // route, so the module receives it instead of a second copy.
