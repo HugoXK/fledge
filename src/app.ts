@@ -4929,7 +4929,13 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   app.post('/repos/:id/instance/stop', { config: { rateLimit: destructiveLimit } }, async (request, reply) => {
     const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true, true)
     if (requireRecentAuth(request, reply, viewer, 'flybot.instance.stop')) return reply
-    await instances.stop(repo.id)
+    // #1618: a teardown that failed means the container may still be running, so
+    // the page must not answer "stopped" over it; the row keeps the failure and
+    // the same confirmation can be submitted again.
+    const stopped = await instances.stop(repo.id)
+    if (!stopped) {
+      return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(translator(request.locale ?? 'zh')('工作区容器没能删除，可能仍在运行；请在主机上处理后重试。', 'The workspace container could not be removed and may still be running; fix it on the host and retry.'))}`)
+    }
     await jobs.cancelRepoJobs(repo.id, 'FlyBot 实例已停止', 'BRIDGE_ERROR')
     store.audit(viewer.user.id, 'flybot.instance.stopped', `${repo.owner}/${repo.name}`)
     return reply.redirect(`/repos/${repo.id}?notice=${encodeURIComponent(translator(request.locale ?? 'zh')('工作区已停止。', 'Workspace stopped.'))}`)
@@ -5221,7 +5227,14 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       const token = job.platform_token_hash === null ? undefined : store.findApiToken(job.platform_token_hash)
       if (token !== undefined) store.revokeApiToken(token.id, token.user_id)
     }
-    await instances.remove(repo.id)
+    // #1618: `remove()` refuses while the container is still there. Deleting the
+    // row first would leave a running container and its data on the host with
+    // nothing left that names it.
+    try {
+      await instances.remove(repo.id)
+    } catch {
+      return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(translator(request.locale ?? 'zh')('工作区容器没能删除，仓库没有删除；请在主机上处理后重试。', 'The workspace container could not be removed, so the repository was not deleted; fix it on the host and retry.'))}#danger`)
+    }
     store.deleteRepo(repo.id)
     store.audit(viewer.user.id, 'repo.deleted', `${repo.owner}/${repo.name}`)
     return reply.redirect(`/dashboard?notice=${encodeURIComponent('仓库连接已删除；GitHub 仓库不受影响。')}`)

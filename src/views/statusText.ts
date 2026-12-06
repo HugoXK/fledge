@@ -44,6 +44,7 @@ export function statusLabel(t: Translate, status: string): string {
     starting: t('启动中', 'Starting'),
     provisioning: t('初始化中', 'Provisioning'),
     stopped: t('已停止', 'Stopped'),
+    teardown_failed: t('清理失败', 'Teardown failed'),
     starting_container: t('启动容器', 'Starting container'),
   }
   return labels[status] ?? status
@@ -56,6 +57,14 @@ export function statusLabel(t: Translate, status: string): string {
 // empty error there means a failed check, never a healthy one.
 export function instanceReason(t: Translate, status: string, error: string | null | undefined): string {
   if (status === 'ready') return t('健康检查正常', 'Health check ok')
+  // #1618: a teardown that failed is not a health failure — the container may
+  // still be running and the row is what still knows its name.
+  if (status === 'teardown_failed') {
+    const detail = String(error ?? '').trim()
+    return detail === ''
+      ? t('清理失败，容器可能仍在运行', 'Teardown failed; the container may still be running')
+      : t(`清理失败，容器可能仍在运行：${detail}`, `Teardown failed; the container may still be running: ${detail}`)
+  }
   if (status === 'stopped') return t('实例已停止，不会接受新任务', 'The instance is stopped and takes no new jobs')
   if (status === 'starting') return t('实例正在创建，还未就绪', 'The instance is being created and is not ready yet')
   if (status === 'provisioning') return t('实例正在初始化，还未就绪', 'The instance is being provisioned and is not ready yet')

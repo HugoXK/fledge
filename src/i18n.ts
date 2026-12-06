@@ -178,6 +178,8 @@ const MESSAGES: Record<string, string> = {
   '工作区初始化中。': 'Workspace is initializing.',
   '这个部署没有启用仓库工作区。': 'This deployment does not enable workspaces.',
   '工作区已停止。': 'Workspace stopped.',
+  '工作区容器没能删除，仓库没有删除；请在主机上处理后重试。': 'The workspace container could not be removed, so the repository was not deleted; fix it on the host and retry.',
+  '工作区容器没能删除，可能仍在运行；请在主机上处理后重试。': 'The workspace container could not be removed and may still be running; fix it on the host and retry.',
   'FlyBot 实例未就绪': 'FlyBot instance is not ready.',
   '已批准': 'Approved',
   '已拒绝': 'Rejected',

@@ -2914,7 +2914,13 @@ cancel jobs, stop and remove instances, revoke tokens, then
 `Store.purgeUserRows(id, { reason: 'admin.deleted', operator: 'superadmin',
 action: 'admin.user.deleted' })`. Every step is idempotent, so a failure
 (recorded as `admin.user.delete_failed` with the step name only) leaves the
-account visible and the same confirm retries. The user page's danger zone links
+account visible and the same confirm retries. The `stop_instances` step is
+reachable because `InstanceManager.stop()` reports whether the container is
+actually gone: a docker command that fails writes `teardown_failed` with a
+bounded, path-free `last_error` and one `flybot.instance.teardown_failed` audit
+row, the health sweep skips that status so it cannot be recovered into `ready`,
+and `remove()` throws instead of erasing the row and the data directory while
+the container still exists. The user page's danger zone links
 to the preview; `adminDeleteUserPage` renders both languages, the counts, the
 backup warning and the blocked state.
 

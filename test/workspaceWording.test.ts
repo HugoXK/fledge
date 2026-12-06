@@ -113,7 +113,7 @@ test('the notice after starting the workspace names the workspace', async () => 
   try {
     h.config.flybot.instanceImage = 'fledge-flybot:test'
     h.built.instances.provision = async () => undefined
-    h.built.instances.stop = async () => undefined
+    h.built.instances.stop = async () => true
     const user = makeUser(h.store, { login: 'start-notice', status: 'approved' })
     const repo = repoRow(h.store, user.id, 'repo_start_notice', 'start')
     const { cookie, csrf } = sessionFor(h.built, user)
@@ -143,7 +143,7 @@ test('the notice after starting the workspace names the workspace', async () => 
 test('the notice after stopping the workspace names the workspace', async () => {
   const h = await harness()
   try {
-    h.built.instances.stop = async () => undefined
+    h.built.instances.stop = async () => true
     const user = makeUser(h.store, { login: 'stop-notice', status: 'approved' })
     const repo = repoRow(h.store, user.id, 'repo_stop_notice', 'stop')
     h.store.saveRepoInstance(instanceRow(user.id, repo.id, 'ready'))

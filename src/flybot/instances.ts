@@ -140,10 +140,16 @@ export function clearStaleDshLock(dataDir: string): void {
   } catch {}
 }
 
+export type DockerRunner = (args: string[], timeout?: number) => Promise<string>
+
 export class InstanceManager {
   constructor(
     private readonly store: Store,
     private readonly config: Config,
+    // #1618: the teardown rules are only testable if the docker call is a seam.
+    // Production passes nothing and keeps the `execFileAsync` behaviour; a test
+    // passes a fake and never invokes a real docker.
+    private readonly dockerRunner: DockerRunner | null = null,
   ) {}
 
   private readonly provisioning = new Set<string>()
@@ -164,6 +170,7 @@ export class InstanceManager {
   }
 
   private async docker(args: string[], timeout = 120_000): Promise<string> {
+    if (this.dockerRunner !== null) return this.dockerRunner(args, timeout)
     const { stdout } = await execFileAsync('docker', args, { timeout, maxBuffer: 16 * 1024 * 1024 })
     return stdout.trim()
   }
@@ -985,7 +992,10 @@ server.listen(3081, '0.0.0.0')
     let ready = 0
     let failed = 0
     for (const instance of this.store.listRepoInstances()) {
-      if (instance.status === 'stopped' || instance.status === 'provisioning') continue
+      // #1618: a teardown that failed leaves a container that may still be running.
+      // Probing it would find it answering and write `ready`, turning a failed
+      // delete into a live instance.
+      if (instance.status === 'stopped' || instance.status === 'provisioning' || instance.status === 'teardown_failed') continue
       try {
         await this.probeInstance(instance)
         await this.refreshTeam(instance.repo_id).catch((error) => log.warn('team session refresh failed', { repo: instance.repo_id, error: String(error) }))
@@ -1028,21 +1038,47 @@ server.listen(3081, '0.0.0.0')
     return { ready, failed, total: ready + failed }
   }
 
-  async stop(repoId: string, update = true): Promise<void> {
+  // #1618: teardown cannot fail silently. Every destructive docker call used to
+  // be `.catch(() => {})` and the row was then written `stopped`, so a container
+  // that survived `docker rm -f` was untracked forever — nothing lists
+  // containers by label, and `healthSweep()` skips the status the row was
+  // given. `stop()` now reports whether the container is actually gone, records
+  // the failing command on the row (bounded, and with the data-directory path
+  // removed) and in one audit row, and leaves a status the sweep will not
+  // resurrect as `ready`.
+  async stop(repoId: string, update = true): Promise<boolean> {
     const instance = this.store.getRepoInstance(repoId)
-    if (instance === undefined) return
+    if (instance === undefined) return true
     for (const pid of [instance.bridge_pid, instance.log_pid]) {
       if (pid !== null && pid !== undefined) {
         try { process.kill(pid, 'SIGTERM') } catch {}
       }
     }
-    await this.docker(['stop', '-t', '5', instance.container]).catch(() => {})
-    await this.docker(['rm', '-f', instance.container]).catch(() => {})
-    await this.docker(['network', 'rm', instance.network]).catch(() => {})
+    const failures: string[] = []
+    for (const args of [['stop', '-t', '5', instance.container], ['rm', '-f', instance.container], ['network', 'rm', instance.network]]) {
+      try {
+        await this.docker(args)
+      } catch (error) {
+        // A container or network that is already absent is the state this call
+        // wants, so a second stop is still a no-op rather than a failure.
+        if (/no such (container|network|object)|not found/i.test(String(error))) continue
+        failures.push(this.teardownDetail(instance, args, error))
+      }
+    }
     this.revokeTokens(repoId, instance.user_id)
+    if (failures.length > 0) {
+      const detail = failures.join('; ').slice(0, 500)
+      if (update) {
+        this.store.updateRepoInstance(repoId, { status: 'teardown_failed', last_error: detail, updated_at: nowIso() })
+      }
+      this.store.audit(instance.user_id, 'flybot.instance.teardown_failed', `${repoId}: ${detail}`)
+      log.warn('instance teardown failed', { repo: repoId, error: detail })
+      return false
+    }
     if (update) {
       this.store.updateRepoInstance(repoId, {
         status: 'stopped',
+        last_error: null,
         chief_session: null,
         team_json: null,
         bridge_pid: null,
@@ -1050,14 +1086,25 @@ server.listen(3081, '0.0.0.0')
         updated_at: nowIso(),
       })
     }
+    return true
   }
 
   async remove(repoId: string): Promise<void> {
     const instance = this.store.getRepoInstance(repoId)
-    if (instance !== undefined) {
-      await this.stop(repoId, false)
-      try { rmSync(instance.data_dir, { recursive: true, force: true }) } catch {}
-      this.store.deleteRepoInstance(repoId)
-    }
+    if (instance === undefined) return
+    // #1618: the row and the data directory are the only record of a container
+    // this server can still remove, so a failed teardown keeps both and reports
+    // the failure to the caller instead of erasing the evidence.
+    const gone = await this.stop(repoId)
+    if (!gone) throw new Error(`workspace container ${instance.container} could not be removed`)
+    try { rmSync(instance.data_dir, { recursive: true, force: true }) } catch {}
+    this.store.deleteRepoInstance(repoId)
+  }
+
+  // The failing command and docker's own words, bounded for the column, with
+  // the data directory removed because it names the host path of a user.
+  private teardownDetail(instance: RepoInstanceRow, args: string[], error: unknown): string {
+    const text = String(error instanceof Error ? error.message : error).split(instance.data_dir).join('<data_dir>')
+    return `docker ${args.join(' ')}: ${text}`.slice(0, 200)
   }
 }
