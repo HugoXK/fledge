@@ -102,6 +102,7 @@ import { compileContextBundle, readContextBundle } from '../lib/contextBundle.js
 import { evaluateAdherence, type AdherenceRecord } from '../lib/instructions.js'
 import { playbookFor, teamLabelFor, type TeamRole } from '../flybot/playbook.js'
 import type { JobKind, RepoRef, Runner } from './runner.js'
+import { runnerHealth } from './runner.js'
 import type { InstanceManager } from '../flybot/instances.js'
 
 export const DEFAULT_GOAL =
@@ -1012,7 +1013,12 @@ export class Jobs {
   }
 
   private async preflight(repo: RepoRow, baseBranch: string, trigger: string): Promise<{ ok: boolean; baseSha?: string; warning?: string; temporal?: TemporalDelta; error?: string; code?: EnqueueRefusalCode; detail?: string }> {
-    if (this.runner.name !== 'flybot') return { ok: true }
+    // #1242: an adapter that reports a lifecycle answers for itself, so the
+    // service no longer has to name one. A runner with no lifecycle is a double
+    // that dispatches nowhere: keep reading its name, because a double built as
+    // the bridge is how the preflight failure paths are tested.
+    const health = this.runner.health === undefined ? null : await runnerHealth(this.runner)
+    if (health === null ? this.runner.name !== 'flybot' : !health.live) return { ok: true }
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
       const client = new GithubClient(token, this.config.github.apiBase)
