@@ -53,6 +53,7 @@ import { parseVerification } from './lib/verification.js'
 import { cachedRouterProbe } from './lib/routerHealth.js'
 import { registerIncidentRoute } from './lib/incidentRoute.js'
 import { previewQuery, queryText } from './lib/queryText.js'
+import { dayEnd, dayStart, parseCalendarDay, parseWindowDays } from './lib/queryRange.js'
 import { changeStoryAttribution, readChangeStory, type ChangeStory } from './lib/changeStory.js'
 import { DEFAULT_TRIAGE_GOAL, Jobs } from './jobs/service.js'
 import { reviewRoutingForJob } from './jobs/reviewRouting.js'
@@ -1548,7 +1549,12 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   app.get('/dashboard', async (request, reply) => {
     const viewer = requireApproved(request)
     const view = viewOf(viewer)
-    const windowDays = queryText(request, 'window') === '30' ? 30 : 7
+    const windowDays = parseWindowDays(queryText(request, 'window'), 7)
+    if (windowDays === 'invalid') {
+      const locale = request.locale ?? 'zh'
+      const t = translator(locale)
+      return htmlPage(reply, 400, errorPage(config, viewOf(viewer), 400, t('时间窗口无效', 'Invalid window'), t('window 只能是 7 或 30 天。', 'window must be 7 or 30 days.'), locale))
+    }
     const since = new Date(Date.now() - windowDays * 86_400_000).toISOString()
     const personal = store.personalMetrics(viewer.user.id, since)
     const alerts = store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' })
@@ -1670,9 +1676,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     )
   })
 
-  app.get('/api/read/metrics', async (request, _reply) => {
+  app.get('/api/read/metrics', async (request, reply) => {
     const viewer = requireApproved(request)
-    const windowDays = queryText(request, 'window') === '30' ? 30 : 7
+    const windowDays = parseWindowDays(queryText(request, 'window'), 7)
+    if (windowDays === 'invalid') return reply.code(400).send({ error: { type: 'invalid_window', message: 'window must be 7 or 30' } })
     const since = new Date(Date.now() - windowDays * 86_400_000).toISOString()
     if (viewer.user.role === 'superadmin' && viewer.preview !== true) {
       return {
@@ -5436,7 +5443,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   app.get('/admin/product', async (request, reply) => {
     const viewer = requireSuperAdmin(request)
     if (viewer.preview === true) return reply.redirect('/console')
-    const windowDays = queryText(request, 'window') === '7' ? 7 : 30
+    const windowDays = parseWindowDays(queryText(request, 'window'), 30)
+    if (windowDays === 'invalid') return windowRefusal(request, reply, viewer, '/admin/product')
     const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1_000).toISOString()
     return reply.type('text/html').send(productPage({
       config,
@@ -5463,10 +5471,12 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!store.productAnalyticsEnabled()) {
       return htmlPage(reply, 404, errorPage(config, request.viewer ?? null, 404, '页面不存在', '回路统计已关闭，没有可导出的记录。', request.locale))
     }
-    const windowDays = queryText(request, 'window') === '7' ? 7 : 30
+    const windowDays = parseWindowDays(queryText(request, 'window'), 30)
+    if (windowDays === 'invalid') return windowRefusal(request, reply, viewer, '/admin/product.csv')
     const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1_000).toISOString()
     return reply
       .type('text/csv; charset=utf-8')
+      .header('cache-control', 'no-store')
       .header('content-disposition', `attachment; filename="product-loop-${windowDays}d.csv"`)
       .send(loopCsv(store.productLoopMetrics(since), windowDays, since))
   })
@@ -5474,7 +5484,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   app.get('/admin/metrics', async (request, reply) => {
     const viewer = requireSuperAdmin(request)
     if (viewer.preview === true) return reply.redirect('/console')
-    const windowDays = queryText(request, 'window') === '7' ? 7 : 30
+    const windowDays = parseWindowDays(queryText(request, 'window'), 30)
+    if (windowDays === 'invalid') return windowRefusal(request, reply, viewer, '/admin/metrics')
     const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1_000).toISOString()
     return reply.type('text/html').send(metricsPage({
       config,
@@ -5512,6 +5523,52 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (viewer.preview === true) return false
     if (viewer.user.role === 'superadmin') return true
     return user.id === viewer.user.id || user.role === 'user'
+  }
+
+  // #1662: a window the page does not offer is refused, not silently answered as
+  // 7 or 30. The refusal keeps an audit row, with the typed value recorded in the
+  // #459 lossy shape: a crafted link must not be able to write itself into the
+  // trail verbatim.
+  const windowRefusal = (request: FastifyRequest, reply: FastifyReply, viewer: ReturnType<typeof requireAdmin>, route: string): FastifyReply => {
+    const raw = (queryText(request, 'window') ?? '').slice(0, 20)
+    store.audit(viewer.user.id, 'admin.window_refused', `route=${route} ${lossyFilter('window', raw)} accepted=7,30`)
+    const locale = request.locale ?? 'zh'
+    const t = translator(locale)
+    return htmlPage(reply, 400, errorPage(config, viewOf(viewer), 400, t('时间窗口无效', 'Invalid window'), t('window 只能是 7 或 30 天。', 'window must be 7 or 30 days.'), locale))
+  }
+
+  // #1665: the admin from/to are calendar days, not a date-shaped string. The
+  // old reader accepted `2026-13-45` and then compared it as text, and it
+  // appended `T23:59:59.999Z` to anything ten characters long, so a malformed
+  // `to=` matched every row. Both admin routes share this reader.
+  const adminDateRange = (request: FastifyRequest): { ok: true; from: string; to: string; fromDay: string; toDay: string } | { ok: false; parameter: 'from' | 'to'; value: string } => {
+    const rawFrom = (queryText(request, 'from') ?? '').slice(0, 20)
+    const rawTo = (queryText(request, 'to') ?? '').slice(0, 20)
+    const fromDay = parseCalendarDay(rawFrom === '' ? undefined : rawFrom)
+    if (fromDay === 'invalid') return { ok: false, parameter: 'from', value: rawFrom }
+    const toDay = parseCalendarDay(rawTo === '' ? undefined : rawTo)
+    if (toDay === 'invalid') return { ok: false, parameter: 'to', value: rawTo }
+    return {
+      ok: true,
+      from: fromDay === undefined ? '' : dayStart(fromDay),
+      to: toDay === undefined ? '' : dayEnd(toDay),
+      fromDay: fromDay ?? '',
+      toDay: toDay ?? '',
+    }
+  }
+
+  const rangeRefusal = (request: FastifyRequest, reply: FastifyReply, viewer: ReturnType<typeof requireAdmin>, route: string, refusal: { parameter: 'from' | 'to'; value: string }): FastifyReply => {
+    store.audit(viewer.user.id, 'admin.search_refused', `route=${route} parameter=${refusal.parameter} ${lossyFilter('value', refusal.value)}`)
+    const locale = request.locale ?? 'zh'
+    const t = translator(locale)
+    return htmlPage(reply, 400, errorPage(
+      config,
+      viewOf(viewer), 400,
+      t('日期无效', 'Invalid date'),
+      t(`${refusal.parameter} 必须是真实存在的 YYYY-MM-DD 日期。`, `${refusal.parameter} must be a real YYYY-MM-DD calendar day.`),
+      locale,
+      { href: '/admin/search', label: t('返回搜索', 'Back to search') },
+    ))
   }
 
   // The admin page owns the Users section; `/admin/users` is a link/bookmark
@@ -5593,15 +5650,15 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const status = (queryText(request, 'status') ?? '').slice(0, 30)
     const kind = (queryText(request, 'kind') ?? '').slice(0, 30)
     const action = (queryText(request, 'action') ?? '').slice(0, 80)
-    const from = (queryText(request, 'from') ?? '').slice(0, 20)
-    const to = (queryText(request, 'to') ?? '').slice(0, 20)
+    const range = adminDateRange(request)
+    if (!range.ok) return rangeRefusal(request, reply, viewer, '/admin/search', range)
     const view = queryText(request, 'view') === 'audit' ? 'audit' : 'jobs'
     const perPage = 20
     const page = (name: string, total: number): number => {
       const n = Number(queryText(request, name))
       return Number.isFinite(n) && n >= 1 ? Math.min(Math.floor(n), Math.max(1, Math.ceil(total / perPage))) : 1
     }
-    const auditFilters = { q, action, from, to: to === '' ? '' : (to.length === 10 ? `${to}T23:59:59.999Z` : to) }
+    const auditFilters = { q, action, from: range.from, to: range.to }
     const priority = (queryText(request, 'priority') ?? '').slice(0, 10)
     const jobFilters = { q, status, kind, priority }
     const auditTotal = store.countSearchAudit(userIds, auditFilters)
@@ -5616,7 +5673,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       jobs: store.searchJobs(userIds, jobFilters, perPage, (jobsPage - 1) * perPage),
       audit: store.searchAudit(userIds, auditFilters, perPage, (auditPage - 1) * perPage),
       usersById,
-      filters: { q, status, kind, priority, action, from, to, view },
+      filters: { q, status, kind, priority, action, from: range.fromDay, to: range.toDay, view },
       jobsPage,
       jobsTotal,
       auditPage, auditTotal,
@@ -5628,9 +5685,14 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     }))
   })
 
+  // #1659: a cell a spreadsheet evaluates is neutralised before the quoting
+  // rules run, so a payload that starts with `=`, `+`, `-`, `@`, TAB or CR is
+  // exported as text. A cell that was already quoted keeps exactly one layer of
+  // quotes, and the header never passes through here.
   const csvCell = (value: unknown): string => {
     const text = String(value ?? '')
-    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+    const guarded = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
+    return /[",\n\r]/.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded
   }
 
   // #416: a CSV that silently stopped at the row cap read as a complete document.
@@ -5680,11 +5742,15 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // The cap test asserts whole bodies, so the read is paged but the document is
   // still assembled before sending: no single store call materialises the cap.
   const EXPORT_PAGE_ROWS = 500
-  const assembleCsv = <T>(header: string, total: number, read: (limit: number, offset: number) => T[], line: (row: T) => string): { csv: string; rows: number } => {
+  // #1663: pages are read by key cursor, never by OFFSET. A row written while the
+  // export runs moves every later OFFSET window, which is how one row was read
+  // twice and another skipped; a cursor compares against the key it just read, so
+  // a newer insert is simply outside the counted set.
+  const assembleCsv = <T>(header: string, total: number, read: (limit: number) => T[], line: (row: T) => string): { csv: string; rows: number } => {
     const parts: string[] = [header]
     let seen = 0
     while (seen < total) {
-      const page = read(Math.min(EXPORT_PAGE_ROWS, total - seen), seen)
+      const page = read(Math.min(EXPORT_PAGE_ROWS, total - seen))
       if (page.length === 0) break
       for (const row of page) {
         parts.push(line(row))
@@ -5711,25 +5777,32 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const viewer = requireAdmin(request)
     if (viewer.preview === true) return reply.code(403).send({ error: 'preview' })
     const userIds = adminVisibleUserIds(viewer)
-    const to = (queryText(request, 'to') ?? '').slice(0, 20)
-    const filters = { q: (queryText(request, 'q') ?? '').slice(0, 200), action: (queryText(request, 'action') ?? '').slice(0, 80), from: (queryText(request, 'from') ?? '').slice(0, 20), to: to === '' ? '' : (to.length === 10 ? `${to}T23:59:59.999Z` : to) }
+    const range = adminDateRange(request)
+    if (!range.ok) return rangeRefusal(request, reply, viewer, '/admin/export/audit.csv', range)
+    const filters = { q: (queryText(request, 'q') ?? '').slice(0, 200), action: (queryText(request, 'action') ?? '').slice(0, 80), from: range.from, to: range.to }
     const matched = store.countSearchAudit(userIds, filters)
     if (matched > EXPORT_ROW_CAP) return refuseLargeExport(request, reply, viewer, 'audit', matched)
+    let cursor: { at: string; id: number } | null = null
     const built = assembleCsv(
       'at,user_id,action,detail',
       matched,
-      (limit, offset) => store.searchAudit(userIds, filters, limit, offset),
+      (limit) => {
+        const rows = store.searchAuditAfter(userIds, filters, limit, cursor)
+        const last = rows[rows.length - 1]
+        if (last !== undefined) cursor = { at: last.at, id: last.id }
+        return rows
+      },
       (row) => [row.at, row.user_id ?? '', row.action, row.detail ?? ''].map(csvCell).join(','),
     )
     store.audit(viewer.user.id, 'admin.audit_export', exportTrailDetail({
-      filters: [filters.from === '' ? '' : `from=${filters.from}`, filters.to === '' ? '' : `to=${filters.to}`],
+      filters: [range.fromDay === '' ? '' : `from=${range.fromDay}`, range.toDay === '' ? '' : `to=${range.toDay}`],
       q: filters.q,
       action: filters.action,
       rows: built.rows,
       scope: exportScope(userIds),
       sha256: createHash('sha256').update(built.csv).digest('hex'),
     }))
-    return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', 'attachment; filename="fledge-audit.csv"').send(built.csv)
+    return reply.header('content-type', 'text/csv; charset=utf-8').header('cache-control', 'no-store').header('content-disposition', 'attachment; filename="fledge-audit.csv"').send(built.csv)
   })
 
   app.get('/admin/export/jobs.csv', async (request, reply) => {
@@ -5739,10 +5812,16 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const filters = { q: (queryText(request, 'q') ?? '').slice(0, 200), status: (queryText(request, 'status') ?? '').slice(0, 30), kind: (queryText(request, 'kind') ?? '').slice(0, 30), priority: (queryText(request, 'priority') ?? '').slice(0, 10) }
     const matched = store.countSearchJobs(userIds, filters)
     if (matched > EXPORT_ROW_CAP) return refuseLargeExport(request, reply, viewer, 'jobs', matched)
+    let cursor: { created_at: string; rowid: number } | null = null
     const built = assembleCsv(
       'id,repo_id,user_id,status,kind,trigger,created_at,finished_at,pr_url,issue_url,cost_usd',
       matched,
-      (limit, offset) => store.searchJobs(userIds, filters, limit, offset),
+      (limit) => {
+        const rows = store.searchJobsAfter(userIds, filters, limit, cursor)
+        const last = rows[rows.length - 1]
+        if (last !== undefined) cursor = { created_at: last.created_at, rowid: last.row_cursor }
+        return rows
+      },
       (row) => [row.id, row.repo_id, row.user_id, row.status, row.kind, row.trigger, row.created_at, row.finished_at ?? '', row.pr_url ?? '', row.issue_url ?? '', row.cost_usd].map(csvCell).join(','),
     )
     store.audit(viewer.user.id, 'admin.jobs_export', exportTrailDetail({
@@ -5752,7 +5831,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       scope: exportScope(userIds),
       sha256: createHash('sha256').update(built.csv).digest('hex'),
     }))
-    return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', 'attachment; filename="fledge-jobs.csv"').send(built.csv)
+    return reply.header('content-type', 'text/csv; charset=utf-8').header('cache-control', 'no-store').header('content-disposition', 'attachment; filename="fledge-jobs.csv"').send(built.csv)
   })
 
   app.get('/admin/webhooks', async (request, reply) => {

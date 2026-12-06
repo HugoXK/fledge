@@ -845,6 +845,12 @@ function likePattern(q: string): string {
   return `%${q.replace(/[\\%_]/g, (char) => `\\${char}`)}%`
 }
 
+// The prefix form: `action LIKE 'bulk\%%' ESCAPE '\'` matches actions that start
+// with the literal text `bulk%`, not every action that starts with `bulk`.
+function likePrefix(q: string): string {
+  return `${q.replace(/[\\%_]/g, (char) => `\\${char}`)}%`
+}
+
 function postmortemRepositories(value: string | null | undefined): string[] {
   try {
     const parsed: unknown = JSON.parse(value ?? '[]')
@@ -8254,21 +8260,25 @@ export class Store {
     return Number(this.get<{ n: number }>(`SELECT COUNT(*) AS n FROM audit_log WHERE user_id IN (${marks})`, ...userIds)?.n ?? 0)
   }
 
-  private auditFilter(userIds: string[] | null, filters: { q?: string; action?: string; from?: string; to?: string }, limit: number, offset: number, count: boolean): { sql: string; params: Array<string | number> } {
+  // #1660: the admin search was the last LIKE caller that treated a typed `%`
+  // or `_` as a wildcard. The page count and both exports share this builder, so
+  // they cannot disagree about what matched.
+  private auditWhere(userIds: string[] | null, filters: { q?: string; action?: string; from?: string; to?: string }): { where: string; params: Array<string | number> } | null {
+    if (userIds !== null && userIds.length === 0) return null
     const clauses: string[] = []
     const params: Array<string | number> = []
     if (userIds !== null) {
-      if (userIds.length === 0) return { sql: count ? 'SELECT 0 AS n' : 'SELECT * FROM audit_log WHERE 0', params: [] }
       clauses.push(`user_id IN (${userIds.map(() => '?').join(', ')})`)
       params.push(...userIds)
     }
     if (filters.q !== undefined && filters.q !== '') {
-      clauses.push('(action LIKE ? OR detail LIKE ?)')
-      params.push(`%${filters.q}%`, `%${filters.q}%`)
+      const like = likePattern(filters.q)
+      clauses.push("(action LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
+      params.push(like, like)
     }
     if (filters.action !== undefined && filters.action !== '') {
-      clauses.push('action LIKE ?')
-      params.push(`${filters.action}%`)
+      clauses.push("action LIKE ? ESCAPE '\\'")
+      params.push(likePrefix(filters.action))
     }
     if (filters.from !== undefined && filters.from !== '') {
       clauses.push('at >= ?')
@@ -8278,9 +8288,14 @@ export class Store {
       clauses.push('at <= ?')
       params.push(filters.to)
     }
-    const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`
-    if (count) return { sql: `SELECT COUNT(*) AS n FROM audit_log${where}`, params }
-    return { sql: `SELECT * FROM audit_log${where} ORDER BY id DESC LIMIT ? OFFSET ?`, params: [...params, limit, offset] }
+    return { where: clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`, params }
+  }
+
+  private auditFilter(userIds: string[] | null, filters: { q?: string; action?: string; from?: string; to?: string }, limit: number, offset: number, count: boolean): { sql: string; params: Array<string | number> } {
+    const base = this.auditWhere(userIds, filters)
+    if (base === null) return { sql: count ? 'SELECT 0 AS n' : 'SELECT * FROM audit_log WHERE 0', params: [] }
+    if (count) return { sql: `SELECT COUNT(*) AS n FROM audit_log${base.where}`, params: base.params }
+    return { sql: `SELECT * FROM audit_log${base.where} ORDER BY id DESC LIMIT ? OFFSET ?`, params: [...base.params, limit, offset] }
   }
 
   searchAudit(userIds: string[] | null, filters: { q?: string; action?: string; from?: string; to?: string }, limit: number, offset: number): AuditRow[] {
@@ -8293,17 +8308,34 @@ export class Store {
     return Number(this.get<{ n: number }>(query.sql, ...query.params)?.n ?? 0)
   }
 
-  private jobFilter(userIds: string[] | null, filters: { q?: string; status?: string; kind?: string; priority?: string }, limit: number, offset: number, count: boolean): { sql: string; params: Array<string | number> } {
+  // #1663: the export reads by cursor, not OFFSET. A row written between two
+  // pages is newer than the cursor, so it cannot shift the window and make one
+  // row be read twice while another is skipped.
+  searchAuditAfter(userIds: string[] | null, filters: { q?: string; action?: string; from?: string; to?: string }, limit: number, after: { at: string; id: number } | null): AuditRow[] {
+    const base = this.auditWhere(userIds, filters)
+    if (base === null) return []
+    const clauses = base.where === '' ? [] : [base.where.slice(' WHERE '.length)]
+    const params = [...base.params]
+    if (after !== null) {
+      clauses.push('(at < ? OR (at = ? AND id < ?))')
+      params.push(after.at, after.at, after.id)
+    }
+    const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`
+    return this.all<AuditRow>(`SELECT * FROM audit_log${where} ORDER BY at DESC, id DESC LIMIT ?`, ...params, limit)
+  }
+
+  private jobWhere(userIds: string[] | null, filters: { q?: string; status?: string; kind?: string; priority?: string }): { where: string; params: Array<string | number> } | null {
+    if (userIds !== null && userIds.length === 0) return null
     const clauses: string[] = []
     const params: Array<string | number> = []
     if (userIds !== null) {
-      if (userIds.length === 0) return { sql: count ? 'SELECT 0 AS n' : 'SELECT * FROM jobs WHERE 0', params: [] }
       clauses.push(`user_id IN (${userIds.map(() => '?').join(', ')})`)
       params.push(...userIds)
     }
     if (filters.q !== undefined && filters.q !== '') {
-      clauses.push(`(goal LIKE ? OR summary LIKE ? OR pr_url LIKE ? OR issue_url LIKE ? OR repo_id IN (SELECT id FROM repos WHERE lower(owner || '/' || name) LIKE ?))`)
-      params.push(`%${filters.q}%`, `%${filters.q}%`, `%${filters.q}%`, `%${filters.q}%`, `%${filters.q}%`)
+      const like = likePattern(filters.q)
+      clauses.push(`(goal LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR pr_url LIKE ? ESCAPE '\\' OR issue_url LIKE ? ESCAPE '\\' OR repo_id IN (SELECT id FROM repos WHERE lower(owner || '/' || name) LIKE ? ESCAPE '\\'))`)
+      params.push(like, like, like, like, like)
     }
     if (filters.status !== undefined && filters.status !== '') {
       clauses.push('status = ?')
@@ -8314,9 +8346,14 @@ export class Store {
       params.push(filters.kind)
     }
     if (filters.priority !== undefined) clauses.push(...this.priorityClause(filters.priority, params))
-    const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`
-    if (count) return { sql: `SELECT COUNT(*) AS n FROM jobs${where}`, params }
-    return { sql: `SELECT * FROM jobs${where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`, params: [...params, limit, offset] }
+    return { where: clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`, params }
+  }
+
+  private jobFilter(userIds: string[] | null, filters: { q?: string; status?: string; kind?: string; priority?: string }, limit: number, offset: number, count: boolean): { sql: string; params: Array<string | number> } {
+    const base = this.jobWhere(userIds, filters)
+    if (base === null) return { sql: count ? 'SELECT 0 AS n' : 'SELECT * FROM jobs WHERE 0', params: [] }
+    if (count) return { sql: `SELECT COUNT(*) AS n FROM jobs${base.where}`, params: base.params }
+    return { sql: `SELECT * FROM jobs${base.where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`, params: [...base.params, limit, offset] }
   }
 
   searchJobs(userIds: string[] | null, filters: { q?: string; status?: string; kind?: string; priority?: string }, limit: number, offset: number): JobRow[] {
@@ -8327,6 +8364,22 @@ export class Store {
   countSearchJobs(userIds: string[] | null, filters: { q?: string; status?: string; kind?: string; priority?: string }): number {
     const query = this.jobFilter(userIds, filters, 0, 0, true)
     return Number(this.get<{ n: number }>(query.sql, ...query.params)?.n ?? 0)
+  }
+
+  // The export page read. `row_cursor` is the implicit rowid, which is the
+  // second half of the `ORDER BY created_at DESC, rowid DESC` key: two jobs can
+  // share a millisecond, so the timestamp alone is not a cursor.
+  searchJobsAfter(userIds: string[] | null, filters: { q?: string; status?: string; kind?: string; priority?: string }, limit: number, after: { created_at: string; rowid: number } | null): Array<JobRow & { row_cursor: number }> {
+    const base = this.jobWhere(userIds, filters)
+    if (base === null) return []
+    const clauses = base.where === '' ? [] : [base.where.slice(' WHERE '.length)]
+    const params = [...base.params]
+    if (after !== null) {
+      clauses.push('(created_at < ? OR (created_at = ? AND rowid < ?))')
+      params.push(after.created_at, after.created_at, after.rowid)
+    }
+    const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`
+    return this.all<JobRow & { row_cursor: number }>(`SELECT *, rowid AS row_cursor FROM jobs${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`, ...params, limit)
   }
 
   // #362: the owner-facing search. It takes no user list — every clause is anchored
