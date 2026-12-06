@@ -69,6 +69,18 @@ export function matchesPath(file: string, pattern: string): boolean {
   return normalizedFile === normalizedPattern || normalizedFile.startsWith(`${normalizedPattern}/`)
 }
 
+// #1641: the dry run names the rule that matched, not only the class, so the
+// comparison `matchesPath` already carries is exposed once here instead of being
+// written a second time beside it. The patterns are the ones `splitPathPatterns`
+// returned — stored order — so two rules that both match are reported the same
+// way every time.
+export function matchingPattern(file: string, patterns: string[]): string | null {
+  for (const pattern of patterns) {
+    if (matchesPath(file, pattern)) return pattern
+  }
+  return null
+}
+
 export function checkPathGuard(
   files: string[],
   allowInput: string | null | undefined,

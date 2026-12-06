@@ -17,8 +17,13 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 
 import type { Config } from '../config.js'
 import { translator } from '../i18n.js'
+import { explainPath, type PolicyFieldValues } from './policy.js'
 
 const MAX_FIELD = 2000
+// #1641: the dry run checks one path, so its own ceiling is what a path can be
+// and not what a table of patterns can be. A longer value is refused rather
+// than truncated: a truncated path would be answered for a file nobody named.
+const MAX_PATH = 1000
 
 interface PolicyViewer {
   user: { id: string }
@@ -29,6 +34,8 @@ interface PolicyRepo {
   owner: string
   name: string
   user_id: string
+  allow_paths: string | null
+  deny_paths: string | null
 }
 
 export interface PolicyRouteDeps {
@@ -36,6 +43,7 @@ export interface PolicyRouteDeps {
   store: {
     setPolicy(input: { userId: string; repoId: string | null; allowPaths: string | null; denyPaths: string | null }): void
     audit(userId: string | null, action: string, detail: string | null): void
+    getPolicy(userId: string, repoId: string | null): PolicyFieldValues | undefined
   }
   form: (request: FastifyRequest) => Record<string, string>
   ownedRepo: (request: FastifyRequest, id: string, mutating?: boolean, maintainOnly?: boolean) => { viewer: PolicyViewer; repo: PolicyRepo }
@@ -72,7 +80,29 @@ function switchOff(request: FastifyRequest): string {
   )
 }
 
-export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; user: Handler } {
+// #1641: what refuses a dry-run input. The three shapes are the ones that would
+// otherwise be answered for a file nobody named: nothing, a `..` segment that
+// normalises to a different path, and a value past the ceiling. A newline means
+// a batch, and this door answers one path per request, so it is refused instead
+// of silently judging only the first or the last line.
+function pathRefusal(value: string, t: (zh: string, en: string) => string): string | null {
+  if (value === '') return t('请填写一个路径。', 'A path is required.')
+  if (value.length > MAX_PATH) {
+    return t(
+      `path 超过 ${String(MAX_PATH)} 字符上限，未检查。请缩短后再试。`,
+      `path is longer than the ${String(MAX_PATH)} character limit and was not checked; shorten it and try again.`,
+    )
+  }
+  if (/[\r\n]/.test(value)) {
+    return t('一次只检查一个路径；请去掉换行后重试。', 'One path per request; remove the line breaks and try again.')
+  }
+  if (value.split('/').some((segment) => segment === '..')) {
+    return t('路径不能包含 .. 段；请写仓库内的相对路径。', 'A path cannot contain a .. segment; write the path relative to the repository root.')
+  }
+  return null
+}
+
+export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; user: Handler; check: Handler } {
   const enabled = deps.config.policyDocuments === 'on'
   return {
     // The repository override belongs to the repository owner, not to the
@@ -110,6 +140,30 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths })
       deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'}`)
       return reply.redirect(deps.banner('/settings#user-policy', 'notice', t('默认策略已保存。', 'Default policy saved.')))
+    },
+    // #1641: the dry run. A POST because a form posts, and CSRF-checked like
+    // every other form on this surface, but it writes nothing — no policy row,
+    // no job, no event and no audit entry — so it takes the read door: any
+    // member of the repository may ask, and only a member at all (a non-member
+    // gets the same 404 as a missing repository). The answer comes from
+    // `explainPath`, which runs the same resolver and the same guard the
+    // enforcement path runs, so a dry run cannot disagree with what a job would
+    // enforce.
+    check: async (request, reply) => {
+      deps.approvedCsrfGuard(request)
+      const { repo } = deps.ownedRepo(request, String((request.params as Record<string, string>).id))
+      const t = translator(request.locale ?? 'zh')
+      const path = (deps.form(request).path ?? '').trim()
+      const refused = pathRefusal(path, t)
+      if (refused !== null) return reply.code(400).send({ error: refused, field: 'path' })
+      return reply.send(explainPath({
+        mode: deps.config.policyDocuments,
+        path,
+        document: deps.store.getPolicy(repo.user_id, repo.id),
+        columns: { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths },
+        user: deps.store.getPolicy(repo.user_id, null) ?? { allowPaths: null, denyPaths: null },
+        defaults: { allowPaths: null, denyPaths: null },
+      }))
     },
   }
 }

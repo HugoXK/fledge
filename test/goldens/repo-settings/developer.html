@@ -116,5 +116,12 @@
         <p class="fine" data-policy-enforced-line="repo">任务守卫此刻生效 <code data-policy-enforced="allowPaths">不限制</code> · <code data-policy-enforced="denyPaths">不限制</code>（取自下面“高级：运维设置”的两个路径字段；策略文档未启用）</p>
         <p class="fine">策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。</p>
       </form>
+      <form method="post" action="/repos/repo_golden_developer/policy-check" class="form" data-policy-check-form="1">
+        <label>检查一个路径（只读，不写入） <input name="path" maxlength="1000" placeholder="例如 src/jobs/service.ts" /></label>
+        <p class="fine">回答会说明是否被拒绝、命中了哪个模式、它来自哪一层（仓库策略文档 / 运维列 / 用户默认 / 编译默认），以及这次回答依据的策略哈希。</p>
+        <p class="fine" data-policy-check-off="1">策略文档未启用（POLICY_DOCUMENTS=off）；这次检查按下面“高级：运维设置”的两个路径字段回答，不读取任何策略文档。</p>
+        <input type="hidden" name="csrf" value="test-csrf-token" />
+        <button class="btn" type="submit">检查路径</button>
+      </form>
     </div>
   </section>

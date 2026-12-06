@@ -125,7 +125,8 @@ With the switch off nothing is written and a refusal claims no digest: a job tha
 resolved no document records none, and no backfill invents one for a row that
 predates the column. The digest covers the resolved pair only — there is no
 history table, so an operator verifying an old decision recomputes the hash from
-the two policy documents as they read today, and no dry-run surface exists.
+the two policy documents as they read today, and the dry run below answers the
+same question before a job runs.
 
 The settings surface (`#1393`) edits those two documents and makes the level
 visible instead of pre-filling a value: the repository page marks each field as
@@ -138,6 +139,26 @@ resolves the same documents; the user-default form posts to `/settings/policy`,
 takes the user from the session (a body naming another user is refused) and
 validates CSRF. With the switch off both controls render disabled with the
 reason, and both routes refuse the write rather than only hiding the form.
+
+The dry run (`#1641`) answers *would this path be refused, and by which rule*
+without running a job. `POST /repos/:id/policy-check` takes one `path`, reads the
+pair through `guardPolicy` and the verdict through `checkPathGuard` — the two
+functions the enforcement path calls, so the answer cannot disagree with the
+guard — and replies with `decision`, `reason` (`denied` for a deny rule that
+matched, `not_allowed` for no allow rule that covered the path), the `pattern`
+that matched, the `level` that supplied it (`repository-document`,
+`repository-column`, `user-default`, `compiled-default`, plus `plan` for a
+caller that has one) and the `effectivePolicyHash` of the pair it judged. The
+level is the part the guard alone cannot say, and it is the reason the door
+exists: one refusal is a repository document to edit and a different repository
+to edit when the user default is what denies the path. It writes nothing — no
+policy row, no job, no event, no audit entry — so it takes the read door
+(`ownedRepo` without `mutating`), keeps CSRF because a form posts it, and takes
+no rate-limit window. With `POLICY_DOCUMENTS=off` it answers from the operator
+columns and names `repository-column`, and the card says the switch is off
+instead of hiding the form; the input is bounded (one path, no newline, no `..`
+segment, at most 1000 characters), because a truncated or batched value would be
+answered for a file nobody named.
 
 Switched on, the repository page's *in force for the job guard right now* line
 prints the resolved pair — the values the guard is handed — and says a job's own

@@ -188,6 +188,11 @@ const ORDINARY_ROUTE_LIST = [
   // job starts and nothing is destroyed, so it is ordinary like the write above.
   'POST /settings/appearance',
   'POST /notifications/read',
+  // #1641: the policy dry run is a POST because a form posts, and it writes
+  // nothing at all — no policy row, no job, no event, no audit entry — so it is
+  // ordinary by decision and takes no window. It is listed rather than implied
+  // for the same reason the write beside it is.
+  'POST /repos/:id/policy-check',
   // #633: resolving an action is the decision the action asked for; it changes
   // one row the caller owns and nothing else.
   'POST /actions/:id/resolve',

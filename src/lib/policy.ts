@@ -7,6 +7,7 @@
 // the repository values the guard reads today, so the feature can land without a
 // call-site change and without an observable difference.
 
+import { checkPathGuard, matchingPattern } from './pathGuard.js'
 import { sha256Hex } from './secrets.js'
 
 export type PolicyDocumentsMode = 'off' | 'on'
@@ -105,4 +106,102 @@ export const POLICY_HASH_PREFIX = 'policy-v1:'
  */
 export function effectivePolicyHash(pair: { allow: string[]; deny: string[] }): string {
   return sha256Hex(`${POLICY_HASH_PREFIX}${JSON.stringify({ allow: pair.allow, deny: pair.deny })}`)
+}
+
+/**
+ * The door a deciding value came from. Ordered from the narrowest to the widest,
+ * which is also the precedence `resolvePolicy` applies; `plan` sits outside the
+ * order because a plan narrows the resolved pair rather than supplying it.
+ */
+export type PolicyLevel = 'plan' | 'repository-document' | 'repository-column' | 'user-default' | 'compiled-default'
+
+/**
+ * Which level supplied one field's value. This mirrors `resolvePolicy`'s
+ * presence chain exactly — present repository value, else a present user
+ * default, else the compiled default — and `test/policyDryRun.test.ts` holds the
+ * two against each other, because an answer that names the wrong door sends the
+ * operator to the wrong settings page. An empty string counts as absent, the
+ * same rule the resolver applies.
+ */
+function fieldLevel(
+  mode: PolicyDocumentsMode,
+  repositoryLevel: PolicyLevel,
+  own: string | null,
+  fallback: string | null,
+): PolicyLevel {
+  if (mode === 'off') return repositoryLevel
+  if (present(own) !== null) return repositoryLevel
+  if (present(fallback) !== null) return 'user-default'
+  return 'compiled-default'
+}
+
+export interface ExplainPathInput {
+  mode: PolicyDocumentsMode
+  path: string
+  /** The repository's policy document as stored, `undefined` when it never saved one. */
+  document: PolicyFieldValues | undefined
+  /** The operator columns, the repository half while the switch is off or no document exists. */
+  columns: PolicyFieldValues
+  user: PolicyFieldValues
+  defaults: PolicyFieldValues
+  /** The per-plan narrowing a job carries; the dry-run door has no plan and omits it. */
+  plan?: PolicyFieldValues
+}
+
+export interface PathExplanation {
+  path: string
+  decision: 'allowed' | 'refused'
+  /** `denied` for a deny rule that matched, `not_allowed` for no allow rule that covered the path. */
+  reason: 'denied' | 'not_allowed' | null
+  pattern: string | null
+  level: PolicyLevel
+  allow: string[]
+  deny: string[]
+  hash: string
+}
+
+const NO_PLAN: PolicyFieldValues = { allowPaths: null, denyPaths: null }
+
+/**
+ * #1641: what a dry run answers. It reads the pair through `guardPolicy` and the
+ * verdict through `checkPathGuard` — the two functions the enforcement path
+ * calls — so a dry run cannot disagree with the guard, and it writes nothing.
+ * The level is the only thing the guard does not already say: it names which
+ * door supplied the field whose pattern decided the answer, because "this
+ * repository denies it" and "your user default denies it and this repository
+ * inherits" are one refusal and two different repairs.
+ */
+export function explainPath(input: ExplainPathInput): PathExplanation {
+  const repository = repositoryPolicy(input.mode, input.document, input.columns)
+  const repositoryLevel: PolicyLevel = input.mode === 'on' && input.document !== undefined
+    ? 'repository-document'
+    : 'repository-column'
+  const plan = input.plan ?? NO_PLAN
+  const pair = guardPolicy({ mode: input.mode, repository, user: input.user, defaults: input.defaults, plan })
+  // The same precedence `guardPolicy` applies to a plan: a field the plan names
+  // wins, including an empty one, which is why the level check is `!== null`.
+  const allowLevel = plan.allowPaths === null
+    ? fieldLevel(input.mode, repositoryLevel, repository.allowPaths, input.user.allowPaths)
+    : 'plan'
+  const denyLevel = plan.denyPaths === null
+    ? fieldLevel(input.mode, repositoryLevel, repository.denyPaths, input.user.denyPaths)
+    : 'plan'
+  const guard = checkPathGuard([input.path], pair.allowPaths, pair.denyPaths)
+  const judged = guard.files[0] ?? input.path
+  const hash = effectivePolicyHash({ allow: guard.allow, deny: guard.deny })
+  const violation = guard.violations[0]
+  if (violation === undefined) {
+    return { path: judged, decision: 'allowed', reason: null, pattern: matchingPattern(judged, guard.allow), level: allowLevel, allow: guard.allow, deny: guard.deny, hash }
+  }
+  const fromAllow = violation.reason === 'not_allowed'
+  return {
+    path: judged,
+    decision: 'refused',
+    reason: violation.reason,
+    pattern: matchingPattern(judged, fromAllow ? guard.allow : guard.deny),
+    level: fromAllow ? allowLevel : denyLevel,
+    allow: guard.allow,
+    deny: guard.deny,
+    hash,
+  }
 }
