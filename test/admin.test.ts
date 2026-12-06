@@ -551,15 +551,23 @@ test('an injected filter value cannot add rows, scope or sha256 tokens to the ex
     assert.equal(page.statusCode, 200)
     const footer = /<p class="fine" data-last-export>([^<]*)<\/p>/.exec(page.body)
     assert.ok(footer !== null, 'the search page shows the last export')
-    assert.match(footer[1] ?? '', new RegExp(`rows ${String(dataLines)}(?:\\s|$)`), 'the footer reads the real row count')
+    assert.match(footer[1] ?? '', new RegExp(`(?:行数|rows) ${String(dataLines)}(?:\\s|·)`), 'the footer reads the real row count')
     assert.match(footer[1] ?? '', new RegExp(`sha256 ${digest.slice(0, 8)}`), 'and the digest of the file it names')
-    assert.doesNotMatch(footer[1] ?? '', /rows 1(?:\\s|$)/, 'never the injected row count')
+    assert.doesNotMatch(footer[1] ?? '', /(?:行数|rows) 1(?:\\s|·)/, 'never the injected row count')
 
     // A plain value still passes through verbatim.
     const plain = await built.app.inject({ method: 'GET', url: '/admin/export/jobs.csv?status=failed&kind=iterate', headers: { cookie } })
     assert.equal(plain.statusCode, 200)
     const plainDetail = store.searchAudit(null, { action: 'admin.jobs_export' }, 1, 0)[0]?.detail ?? ''
     assert.match(plainDetail, /filters=status=failed,kind=iterate/, 'an allow-listed code is still echoed verbatim')
+
+    // Acceptance 2: the other code shapes and the calendar days stay verbatim too.
+    const priority = await built.app.inject({ method: 'GET', url: '/admin/export/jobs.csv?status=failed&priority=P1', headers: { cookie } })
+    assert.equal(priority.statusCode, 200)
+    assert.match(store.searchAudit(null, { action: 'admin.jobs_export' }, 1, 0)[0]?.detail ?? '', /filters=status=failed,priority=P1/, 'an upper-case code is still a code')
+    const ranged = await built.app.inject({ method: 'GET', url: '/admin/export/audit.csv?from=2026-12-01&to=2026-12-06', headers: { cookie } })
+    assert.equal(ranged.statusCode, 200)
+    assert.match(store.searchAudit(null, { action: 'admin.audit_export' }, 1, 0)[0]?.detail ?? '', /filters=from=2026-12-01,to=2026-12-06/, 'calendar days are still echoed verbatim')
   } finally {
     await built.close()
   }

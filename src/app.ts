@@ -5729,9 +5729,30 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
 
   const exportScope = (userIds: string[] | null): string => userIds === null ? 'scope=all' : `scope=users:${String(userIds.length)}`
 
+  // #1669: every filter above is read from the query string, so a hand-edited
+  // request can carry `rows=1 scope=all sha256=<hex>` inside a value. Echoed
+  // verbatim, that becomes a second token and `lastExportOf` reads it first, so
+  // the trail stops proving which file was sent. A value is echoed only when it
+  // matches the shape the control that emits it produces: a code for
+  // status/kind/priority, a calendar day or ISO instant for from/to. Anything
+  // else is recorded lossily, the same rule `q` and `action` already use.
+  const FILTER_CODE = /^[A-Za-z0-9_.-]{1,32}$/
+  const FILTER_DAY = /^\d{4}-\d{2}-\d{2}$/
+  const FILTER_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/
+  const shapedFilter = (entry: string): string => {
+    const eq = entry.indexOf('=')
+    const name = eq < 0 ? '' : entry.slice(0, eq)
+    const value = eq < 0 ? '' : entry.slice(eq + 1)
+    const shaped = name !== '' && FILTER_CODE.test(name) && (name === 'from' || name === 'to'
+      ? FILTER_DAY.test(value) || FILTER_INSTANT.test(value)
+      : FILTER_CODE.test(value))
+    if (shaped) return `${name}=${value}`
+    return lossyFilter(name === '' ? 'filter' : name, name === '' ? entry : value)
+  }
+
   const exportTrailDetail = (input: { filters: string[]; q: string; action?: string; rows: number; scope: string; sha256: string }): string => {
     const parts: string[] = []
-    const echoed = input.filters.filter((value) => value !== '')
+    const echoed = input.filters.filter((value) => value !== '').map(shapedFilter)
     if (echoed.length > 0) parts.push(`filters=${echoed.join(',')}`)
     if (input.q !== '') parts.push(lossyFilter('q', input.q))
     if (input.action !== undefined && input.action !== '') parts.push(lossyFilter('action', input.action))
