@@ -1600,24 +1600,26 @@ migration invented under pressure. `DATABASE_URL` unset — the default, and wha
 ```sh
 npm run db:migrate -- --status                 # reads DATABASE_URL; writes nothing
 npm run db:migrate -- --apply                  # applies every pending migration
+npm run db:migrate -- --adopt-digests          # fills the digest of rows that predate them
 npm run db:migrate -- --status --url postgres://user:pass@host:5432/fledge
 ```
 
-Both `--status` and `--apply` accept `--url`, and it falls back to
+All three accept `--url`, and it falls back to
 `DATABASE_URL`. `--` is required: without it npm eats the flags. The exit codes
 are the contract an operator script reads:
 
 | exit | meaning |
 |---|---|
 | 0 | the schema is current, or was just brought current |
-| 3 | migrations are pending, or the database's schema version is newer than this build |
-| 2 | usage (`--status` and `--apply` together, unknown flag) |
+| 3 | migrations are pending, a recorded file no longer matches its row, or the database's schema version is newer than this build |
+| 2 | usage (two of `--status`, `--apply`, `--adopt-digests` together, unknown flag) |
 | 1 | the database refused the connection or a statement failed |
 
-`--apply` holds a session advisory lock for the whole run, so two operators who
-start it at the same moment converge: the second waits, then finds nothing to do
-and exits 0. `IF NOT EXISTS` alone is not enough — PostgreSQL checks existence and
-inserts the table's type row separately, and two concurrent creates race there.
+`--apply` and `--adopt-digests` hold a session advisory lock for the whole run,
+so two operators who start it at the same moment converge: the second waits,
+then finds nothing to do and exits 0. `IF NOT EXISTS` alone is not enough —
+PostgreSQL checks existence and inserts the table's type row separately, and two
+concurrent creates race there.
 
 The runtime image carries `db/postgres`, so the boot guard in the image names a
 pending migration instead of answering ENOENT. `db:migrate` itself is a checkout
@@ -1625,15 +1627,27 @@ command: `src/` is not in the image and `tsx` is a development dependency.
 
 A process **never** migrates on startup. `src/index.ts` runs
 `guardPostgresStartup()` before it listens: pending migrations print the command
-above and exit 1, and a schema newer than the build is refused the same way
+above and exit 1, a migration file that no longer matches its recorded row is
+refused as drift the same way, and a schema newer than the build is refused
 rather than run against a table whose columns it does not know. A current schema
 still exits 1, with the reason naming the missing piece — this build ships the
 schema and the runner only; the Postgres store adapter is `#1388` b2, and until
 it lands `DATABASE_URL` must stay unset.
 
 The migrations are plain SQL in `db/postgres/`, named `NNNN-slug.sql`, applied in
-version order and recorded in `fledge_migrations` (`version`, `name`,
-`applied_at`). `db/postgres/0001-jobs-and-events.sql` carries `jobs` and
+version order and recorded in `fledge_migrations` (`version`, `name`, `digest`,
+`applied_at`). The digest is the sha256 of the file's bytes, so "this version ran"
+is checked against "these are the bytes that ran": a migration file edited after
+its row was written is refused as drift — by `--status`, by `--apply` and by the
+boot guard — with a sentence naming the version and the file, because the
+database keeps the shape the old file produced and re-running the new one is not
+a repair. Restore the file if it was edited by mistake; if the edit is intended,
+`--adopt-digests` **records the current bytes**, which asserts that the database
+already has what they describe. Adoption writes only rows whose digest is NULL
+and never rewrites a recorded digest, so it is idempotent and cannot erase the
+drift it was not asked about. A row migrated before digests existed prints as
+`unknown` beside the adoption command; unknown is not drift and does not block a
+run. `db/postgres/0001-jobs-and-events.sql` carries `jobs` and
 `events`, with `jobs_one_active_per_repo`, a partial unique index on `repo_id`
 where `status IN ('queued','running')` — the one-active-job invariant the SQLite
 store enforces in code, restated where a second writer would otherwise be able to

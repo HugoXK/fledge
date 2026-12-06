@@ -13,11 +13,14 @@ import { fileURLToPath } from 'node:url'
 
 import { Store } from '../src/db.js'
 import {
+  ADOPT_DIGESTS_COMMAND,
   MIGRATIONS_DIR,
   MIGRATION_COMMAND,
   MIGRATIONS_TABLE,
+  MigrationDriftError,
   PendingMigrationsError,
   SchemaNewerError,
+  adoptMigrationDigests,
   applyMigrations,
   assertSchemaCurrent,
   loadMigrations,
@@ -34,7 +37,12 @@ import { makeUser } from './helpers.js'
 class FakeDatabase implements MigrationDatabase {
   readonly statements: string[] = []
   versions: number[] = []
+  /** What each recorded version wrote: a row from before this build has no digest. */
+  readonly names = new Map<number, string>()
+  readonly digests = new Map<number, string | null>()
   hasTable = false
+  /** False for a table created by a build that recorded no digest at all. */
+  hasDigestColumn = true
   failOn: string | null = null
   /** Another runner creates the bookkeeping table first: our CREATE loses the race. */
   raceCreate = false
@@ -55,14 +63,45 @@ class FakeDatabase implements MigrationDatabase {
       this.hasTable = true
       return { rows: [] }
     }
-    if (/SELECT version FROM fledge_migrations/.test(sql)) return { rows: this.versions.map((version) => ({ version })) }
+    if (/SELECT version, name, digest FROM fledge_migrations/.test(sql)) {
+      // A real server answers `column "digest" does not exist`; the reader must
+      // still work on a table an older build created.
+      if (!this.hasDigestColumn) throw Object.assign(new Error('column "digest" does not exist'), { code: '42703' })
+      return {
+        rows: this.versions.map((version) => ({
+          version,
+          name: this.names.get(version) ?? 'unknown',
+          digest: this.digests.get(version) ?? null,
+        })),
+      }
+    }
+    if (/SELECT version, name FROM fledge_migrations/.test(sql)) {
+      return { rows: this.versions.map((version) => ({ version, name: this.names.get(version) ?? 'unknown' })) }
+    }
     if (/INSERT INTO fledge_migrations/.test(sql)) {
       const version = Number(params[0])
-      if (this.raceInsertVersion === version && !this.versions.includes(version)) this.versions.push(version)
+      if (this.raceInsertVersion === version && !this.versions.includes(version)) {
+        this.versions.push(version)
+        this.names.set(version, String(params[1]))
+        this.digests.set(version, (params[2] as string | null) ?? null)
+      }
       // `ON CONFLICT (version) DO NOTHING ... RETURNING` records nothing, and
       // returns no row, when another runner got there first.
       if (this.versions.includes(version)) return { rows: [] }
       this.versions.push(version)
+      this.names.set(version, String(params[1]))
+      this.digests.set(version, (params[2] as string | null) ?? null)
+      return { rows: [{ version }] }
+    }
+    if (/ALTER TABLE fledge_migrations ADD COLUMN IF NOT EXISTS digest/.test(sql)) {
+      this.hasDigestColumn = true
+      return { rows: [] }
+    }
+    if (/UPDATE fledge_migrations SET digest/.test(sql)) {
+      const version = Number(params[1])
+      const current = this.digests.get(version) ?? null
+      if (!this.versions.includes(version) || current !== null) return { rows: [] }
+      this.digests.set(version, String(params[0]))
       return { rows: [{ version }] }
     }
     return { rows: [] }
@@ -262,6 +301,180 @@ test('a current database refuses startup by naming the adapter this build lacks'
     assert.match(error.message, /Unset DATABASE_URL/)
     return true
   })
+})
+
+// --- digests (#1646) ---------------------------------------------------------
+//
+// A version row says that a file ran; the digest says which bytes ran. The cases
+// below pin the three answers that follow: an edited file is drift, a renamed
+// file is drift, and a row from a build that recorded no digest is *unknown* —
+// not drift, not matching, and fixable by exactly one operator command.
+
+function recordedDatabase(migrations = loadMigrations()): FakeDatabase {
+  const database = new FakeDatabase()
+  database.hasTable = true
+  database.versions = migrations.map((migration) => migration.version)
+  for (const migration of migrations) {
+    database.names.set(migration.version, migration.name)
+    database.digests.set(migration.version, migration.digest)
+  }
+  return database
+}
+
+test('an edited migration file is drift: status and the guard refuse by version, file and command', async () => {
+  const migrations = loadMigrations()
+  const edited = migrations[1]!
+  const database = recordedDatabase(migrations)
+  database.digests.set(edited.version, 'f'.repeat(64))
+
+  const status = await migrationStatus(database)
+  assert.deepEqual(status.pending, [], 'the version is recorded, so nothing looks pending — which is the bug')
+  assert.equal(status.drift?.version, edited.version)
+  assert.equal(status.drift?.file, edited.file)
+  assert.equal(status.drift?.reason, 'digest')
+
+  await assert.rejects(assertSchemaCurrent(database), (error: unknown) => {
+    assert.ok(error instanceof MigrationDriftError, `expected MigrationDriftError, got ${String(error)}`)
+    assert.ok(error.message.includes(edited.file), 'the refusal names the file')
+    assert.ok(error.message.includes(`version ${String(edited.version)}`), 'and the version')
+    assert.ok(error.message.includes(ADOPT_DIGESTS_COMMAND), 'and the command that resolves it')
+    return true
+  })
+  await assert.rejects(guardPostgresStartup(database), MigrationDriftError, 'drift is refused before the missing adapter is named')
+  assert.deepEqual(database.writes(), [], 'reading the record writes nothing')
+})
+
+test('a renamed migration file is drift even when its bytes are unchanged', async () => {
+  const migrations = loadMigrations()
+  const renamed = migrations[0]!
+  const database = recordedDatabase(migrations)
+  database.names.set(renamed.version, 'the-old-name')
+
+  const status = await migrationStatus(database)
+  assert.deepEqual(status.pending, [], 'a rename is not a pending version')
+  assert.equal(status.drift?.reason, 'name', 'the recorded name is compared, not only the bytes')
+  await assert.rejects(assertSchemaCurrent(database), MigrationDriftError)
+})
+
+test('a row recorded before digests is unknown, not drift, and the read path still works', async () => {
+  const migrations = loadMigrations()
+  const database = recordedDatabase(migrations)
+  // The table itself predates the column, so the row carries no digest at all.
+  database.hasDigestColumn = false
+  database.digests.clear()
+
+  const status = await migrationStatus(database)
+  assert.deepEqual(status.unknown, migrations.map((migration) => migration.version), 'every row is unknown')
+  assert.equal(status.drift, null, 'unknown is not drift')
+  assert.deepEqual(status.pending, [], 'and it does not read as pending either')
+  await assertSchemaCurrent(database)
+  assert.deepEqual(database.writes(), [], 'an unknown row must not make --status write the column')
+})
+
+test('adoption writes a digest for exactly the unknown rows and never rewrites a recorded one', async () => {
+  const migrations = loadMigrations()
+  const unknown = migrations[1]!
+  const recorded = migrations[2]!
+  const unchangedDigest = 'a'.repeat(64)
+  const database = recordedDatabase(migrations)
+  database.digests.set(unknown.version, null)
+  database.digests.set(recorded.version, unchangedDigest)
+
+  const first = await adoptMigrationDigests(database)
+  assert.deepEqual(first.adopted, [unknown.version], 'exactly the row with no digest')
+  assert.equal(database.digests.get(unknown.version), unknown.digest, 'the current file bytes are adopted')
+  assert.equal(database.digests.get(recorded.version), unchangedDigest, 'a recorded digest is never rewritten')
+
+  const second = await adoptMigrationDigests(database)
+  assert.deepEqual(second.adopted, [], 'the second run has nothing to adopt')
+  assert.equal(database.statements.filter((sql) => /^\s*UPDATE\s/i.test(sql)).length, 1, 'and issues no second UPDATE')
+
+  // Adoption fixed the unknown row and left the drift alone: the drift still refuses.
+  await assert.rejects(assertSchemaCurrent(database), MigrationDriftError)
+})
+
+test('adoption adds the digest column to a table an older build created', async () => {
+  const migrations = loadMigrations()
+  const database = recordedDatabase(migrations)
+  database.hasDigestColumn = false
+  database.digests.clear()
+
+  const adopted = await adoptMigrationDigests(database)
+  assert.deepEqual(adopted.adopted, migrations.map((migration) => migration.version))
+  assert.equal(database.hasDigestColumn, true, 'the column is added by the command that writes')
+  const status = await migrationStatus(database)
+  assert.deepEqual(status.unknown, [])
+  assert.equal(status.drift, null)
+  assert.deepEqual(status.pending, [])
+})
+
+test('an applied version with a matching digest is skipped, and only the pending file runs', async () => {
+  const migrations = loadMigrations()
+  const last = migrations[migrations.length - 1]!
+  const database = recordedDatabase(migrations.slice(0, -1))
+
+  const result = await applyMigrations(database)
+  assert.deepEqual(result.ran, [last.version], 'the pending version is this run\'s work')
+  assert.equal(result.alreadyCurrent, false)
+  assert.ok(database.statements.includes(last.sql), 'the pending file ran')
+  for (const migration of migrations.slice(0, -1)) {
+    assert.ok(!database.statements.includes(migration.sql), `${migration.file} matched its digest, so it was not executed`)
+  }
+  assert.deepEqual(database.ddl(), [], 'the bookkeeping table already exists')
+
+  const current = recordedDatabase(migrations)
+  const second = await applyMigrations(current)
+  assert.equal(second.alreadyCurrent, true, 'every version matches its digest, so nothing is pending')
+  assert.deepEqual(second.ran, [])
+  assert.deepEqual(current.writes(), [], 'a matching database gets reads only')
+  assert.deepEqual(second.unknown, [])
+  assert.equal(second.drift, null)
+})
+
+test('the refusal order is pending, then drift, then newer', async () => {
+  const migrations = loadMigrations()
+  // A pending version next to a drifted one: the missing migration is the
+  // operator's first fix, so it must be the sentence they read.
+  const pendingDatabase = recordedDatabase(migrations)
+  const missing = migrations[1]!
+  pendingDatabase.versions = pendingDatabase.versions.filter((version) => version !== missing.version)
+  pendingDatabase.digests.set(migrations[0]!.version, 'b'.repeat(64))
+  await assert.rejects(assertSchemaCurrent(pendingDatabase), PendingMigrationsError)
+
+  // A drifted version next to one this build cannot read: the drift is the
+  // answer, not "your database is newer".
+  const driftedDatabase = recordedDatabase(migrations)
+  driftedDatabase.versions = [...driftedDatabase.versions, migrations.length + 1]
+  driftedDatabase.names.set(migrations.length + 1, 'from-a-newer-build')
+  driftedDatabase.digests.set(migrations.length + 1, 'c'.repeat(64))
+  driftedDatabase.digests.set(migrations[0]!.version, 'b'.repeat(64))
+  await assert.rejects(assertSchemaCurrent(driftedDatabase), MigrationDriftError)
+})
+
+test('apply refuses a drifted database instead of running its pending files', async () => {
+  const migrations = loadMigrations()
+  const missing = migrations[migrations.length - 1]!
+  const database = recordedDatabase(migrations.slice(0, -1))
+  database.digests.set(migrations[0]!.version, 'b'.repeat(64))
+
+  await assert.rejects(applyMigrations(database), MigrationDriftError)
+  assert.deepEqual(database.writes(), [], 'no migration ran and nothing was recorded')
+  assert.ok(!database.statements.includes(missing.sql), 'the pending file was not executed either')
+})
+
+test('db:migrate names the adoption command and refuses two questions at once', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const cli = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url))
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, 'scripts/db-migrate.ts', ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, DATABASE_URL: '' },
+  })
+
+  const both = run('--status', '--adopt-digests')
+  assert.equal(both.status, 2)
+  assert.match(both.stderr, /--status and --adopt-digests are different questions/)
+  assert.match(both.stderr, /--adopt-digests/, 'the usage line names the flag, so the operator can find it')
 })
 
 // The SQLite half of the admission-control promise. The Postgres index mirrors
