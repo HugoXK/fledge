@@ -5005,6 +5005,28 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!isValidBranchName(targetBranch)) {
       return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('目标分支格式不正确。')}#repo-settings`)
     }
+    // #1626: a budget is a number or nothing. `Number(value) || 0` turned a
+    // pasted `1O0` or a comma decimal into `0`, and `0` is this page's own word
+    // for "no cap" — the row was deleted and the page reported the save as a
+    // success, so the operator learned about the typo from the spend. A value
+    // the operator typed is stored as the number they typed or the whole save is
+    // refused; an empty field keeps meaning "no cap", because the form posts the
+    // field on every save and an ordinary clear must not turn into an error.
+    const parseBudget = (raw: string | undefined): number | null => {
+      const text = (raw ?? '').trim()
+      if (text === '') return 0
+      if (!/^[0-9]*\.?[0-9]+$/.test(text)) return null
+      const value = Number(text)
+      if (!Number.isFinite(value) || value < 0 || value > 10_000) return null
+      return value
+    }
+    const budgetFields = ['monthlyBudget', 'jobBudget', 'repoBudget', 'principalBudget'] as const
+    const budgets = new Map<string, number>()
+    for (const field of budgetFields) {
+      const value = parseBudget(body[field])
+      if (value === null) return refuseField(field)
+      budgets.set(field, value)
+    }
     // #524: the same POST writes the pre-merge policy, and the auto-merge gate
     // above left that half reachable from a stale session. `require_protection`
     // and `stage_mode` each switch off a check the merge path depends on, the
@@ -5061,8 +5083,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       auto_merge: canMaintain && body.autoMerge === '1' ? 1 : 0,
       plan_required: body.planRequired === '1' ? 1 : 0,
       merge_method: body.mergeMethod === 'merge' || body.mergeMethod === 'rebase' ? body.mergeMethod : 'squash',
-      monthly_budget_cny: Math.max(0, Math.min(10000, Number(body.monthlyBudget) || 0)),
-      job_budget_cny: Math.max(0, Math.min(10000, Number(body.jobBudget) || 0)),
+      monthly_budget_cny: budgets.get('monthlyBudget')!,
+      job_budget_cny: budgets.get('jobBudget')!,
       job_budget_action: body.jobBudgetAction === 'pause' || body.jobBudgetAction === 'cancel' ? body.jobBudgetAction : 'alert',
       auto_iterate: body.auto === '1' ? 1 : 0,
       enabled: body.enabled === '1' ? 1 : 0,
@@ -5077,13 +5099,13 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     store.setBudgetScope({
       kind: 'repository',
       id: repo.id,
-      capCny: Math.max(0, Math.min(10000, Number(body.repoBudget) || 0)),
+      capCny: budgets.get('repoBudget')!,
       action: scopeAction(body.repoBudgetAction),
     })
     store.setBudgetScope({
       kind: 'principal',
       id: identityPrincipalId(repo.user_id),
-      capCny: Math.max(0, Math.min(10000, Number(body.principalBudget) || 0)),
+      capCny: budgets.get('principalBudget')!,
       action: scopeAction(body.principalBudgetAction),
     })
     const policyWritten = Array.isArray(outcome.result.changed)
