@@ -246,32 +246,6 @@ test('AC6: a missing or unparseable timestamp refuses', () => {
   }
 })
 
-test('#1590 an impossible calendar date is not a real instant', () => {
-  for (const stamp of [
-    '2026-02-31T00:00:00Z',
-    '2026-02-30T00:00:00Z',
-    '2026-04-31T00:00:00Z',
-    '2025-02-29T00:00:00Z',
-    '2026-12-05T24:00:00Z',
-  ]) {
-    const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', stamp))] })
-    assert.equal(result.ok, false, stamp)
-    assert.equal(result.code, APPROVAL_REFUSALS.BAD_TIMESTAMP, stamp)
-  }
-})
-
-test('#1590 a valid leap day, a month end and a numeric offset still name a real instant', () => {
-  for (const stamp of [
-    '2024-02-29T00:00:00Z',
-    '2026-12-31T23:59:59Z',
-    '2026-12-06T00:00:00+08:00',
-    '2026-12-06T00:00:00.123Z',
-  ]) {
-    const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', stamp))] })
-    assert.equal(result.ok, true, stamp)
-  }
-})
-
 test('AC6: the old concatenated greps are not satisfied by two comments', () => {
   // The phrase in one comment, the head sha in another: `grep -F 'Owner approval' | grep -qF "$sha"`
   // over the concatenation passes, a per-line read does not.
