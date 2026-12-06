@@ -30,6 +30,8 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/console` | approved + session | Workspace overview (repos, jobs, quota) |
 | POST | `/repos` | approved + CSRF, expensive rate limit | Add an upstream repository; Fledge checks or creates the user's fork |
 | GET | `/repos/:id` | owner | Repo detail, including the selected role, delivery board and allowed roles (`?workState=...` filters the work-item list) |
+| POST | `/repos/:id/security-findings/:findingId/dismiss` | maintainer + CSRF | Dismiss one security finding with a written reason; the same id appearing again is recorded as a regression |
+| POST | `/repos/:id/security-findings/:findingId/fix` | maintainer + CSRF | Record fix evidence for one security finding; the same id appearing again is recorded as a regression |
 | POST | `/repos/:id/skill-source` | maintainer + CSRF, destructive rate limit | Allow or revoke one skill bundle source; a revoked source keeps its jobs from auto-merging |
 | POST | `/repos/:id/releases/:releaseId/check` | maintainer + CSRF | Read the stored release's workflow run and record what it found |
 | POST | `/repos/:id/releases/:releaseId/analyze` | maintainer + CSRF | Turn the recorded run into a release note; a green or still-running run is refused before a read-only token is minted |
@@ -75,6 +77,13 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/api/inbox/events` | approved | Server-Sent Events stream of the user's inbox |
 | POST | `/repos/:id/review` | owner + CSRF | Enqueue a manual review job |
 | GET | `/repos/:id/jobs/:jobId` | owner | Job detail: evidence, cost, attribution, retry |
+| POST | `/repos/:id/jobs/:jobId/revise-plan` | maintainer + CSRF | Queue a revised plan for the job's work item; the plan hash the page showed must still match |
+| POST | `/repos/:id/jobs/:jobId/ack-rule-change` | maintainer + CSRF | Acknowledge the rule change the job touched and re-check the PR evidence in the same write |
+| POST | `/repos/:id/jobs/:jobId/red-test` | maintainer + CSRF | Confirm or challenge the red-test claim the job recorded |
+| POST | `/repos/:id/jobs/:jobId/decision` | owner or member + CSRF | Record the next-task decision for a finished job — duplicate, new work item or an existing one — with its reason and evidence |
+| POST | `/repos/:id/jobs/:jobId/relations` | owner or member + CSRF | Link the job to another as the same issue, related work or a recurrence; needs a reason and checkable evidence |
+| POST | `/repos/:id/jobs/:jobId/priority` | owner or member + CSRF | Set the job's priority rung; P0/P1 need a reason and checkable evidence, and the refusal is written in the request's locale |
+| GET | `/repos/:id/jobs/:jobId/replay` | owner | One finished job's events rendered as a replay page; a job that is still running redirects with a notice instead |
 | GET | `/repos/:id/jobs/:jobId/replay.json` | owner or member | One read-only replay document for a finished job: `schema`, an allowlisted `job`, the newest 200 `events` in ascending order, and `unknown` for every absent, refused or truncated part; secrets redacted, addresses masked, `409 JOB_NOT_FINISHED` before the terminal decision. A `meta` value must be JSON: a plain-text `meta` is reported as `unparsable` and its text is not published |
 | POST | `/repos/:id/jobs/:jobId/retry` | owner + CSRF | Retry a failed job, including its checkpoint |
 | POST | `/repos/:id/jobs/:jobId/approve-plan` | maintainer + CSRF | Approve a completed plan with allowed/forbidden paths |
