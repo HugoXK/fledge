@@ -788,8 +788,11 @@ and a skipped check never read the same. The writer of that field is the drill's
   and `verify` went missing from a form once already.
 - **Admin CSV exports**: both `/admin/export/jobs.csv` and
   `/admin/export/audit.csv` write one `admin.jobs_export` / `admin.audit_export`
-  row once the body is known — `filters=` echoes the allow-listed codes and ISO
-  dates verbatim, `q` and `action` are recorded only as `<length>ch#<8 hex>`,
+  row once the body is known — `filters=` echoes a value only when it has the
+  shape the control that emits it produces (a code for `status`, `kind` and
+  `priority`; a calendar day or ISO instant for `from` and `to`), and records
+  anything else, like `q` and `action`, only as `<length>ch#<8 hex>`, so no
+  query string can add a token of its own to the trail;
   `scope=all|users:<n>` names the visibility list the query actually used,
   `rows=` is the data-line count, and `sha256=` is the digest of the exact body
   sent, so a file found elsewhere can be matched to its row. The read is paged
