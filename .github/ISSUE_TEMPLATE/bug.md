@@ -12,6 +12,7 @@ labels: bug
 ## Reproduction
 
 <!-- Exact steps, a curl, or a failing test. -->
+<!-- Cites a symbol, not a line: name the file and the function or constant, because a line number rots with the next merge. -->
 
 ## Environment
 
