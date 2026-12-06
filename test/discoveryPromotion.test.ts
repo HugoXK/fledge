@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Store } from '../src/db.js'
+import { Jobs } from '../src/jobs/service.js'
 import { promoteDiscoveredIssue } from '../src/jobs/discoveryPromotion.js'
-import { makeUser, testConfig } from './helpers.js'
+import { sha256Hex } from '../src/lib/secrets.js'
+import { makeUser, MemoryMailer, testConfig } from './helpers.js'
 
 function fixture() {
   const store = new Store(':memory:')
@@ -104,6 +106,85 @@ test('a discovery result without an issue URL is not promoted', () => {
   try {
     const config = testConfig({ autoPromoteDiscovery: true, autoPromoteDiscoveryDailyCap: 3 })
     assert.equal(promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: null, now }).status, 'no-issue')
+  } finally {
+    store.close()
+  }
+})
+
+// #1643: the work item and its counter are one write. A failure after the insert
+// used to leave a work item whose counter never moved, which is a silent cap
+// bypass; with one transaction the failed half must leave nothing behind.
+test('a counter write that fails leaves no work item and no counter', () => {
+  const { store, user, repo } = fixture()
+  try {
+    const config = testConfig({ autoPromoteDiscovery: true, autoPromoteDiscoveryDailyCap: 3 })
+    const key = `discover-promote:${repo.id}:2026-11-15`
+    const put = store.setSetting.bind(store)
+    store.setSetting = (name: string, value: string): void => {
+      if (name === key) throw new Error('counter write failed')
+      put(name, value)
+    }
+    assert.throws(
+      () => promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: issue(1), now }),
+      /counter write failed/,
+    )
+    store.setSetting = put
+    assert.equal(store.findWorkItemByIssueUrl(repo.id, issue(1)), undefined, 'the work item rolled back with the counter')
+    assert.equal(store.getSetting(key), undefined, 'and the counter never moved')
+    assert.equal(promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: issue(1), now }).status, 'promoted', 'the next promotion still works')
+  } finally {
+    store.close()
+  }
+})
+
+// Acceptance 1 and 3: the counter tracks what committed, and a refused
+// promotion (cap or duplicate) writes nothing at all.
+test('the counter equals the committed work items and a refused promotion writes nothing', () => {
+  const { store, user, repo } = fixture()
+  try {
+    const config = testConfig({ autoPromoteDiscovery: true, autoPromoteDiscoveryDailyCap: 2 })
+    const key = `discover-promote:${repo.id}:2026-11-15`
+    assert.equal(promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: issue(1), now }).status, 'promoted')
+    assert.equal(promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: issue(2), now }).status, 'promoted')
+    assert.equal(store.getSetting(key), '2')
+    assert.equal(store.listWorkItems(repo.id).length, 2)
+    assert.equal(promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: issue(3), now }).status, 'cap')
+    assert.equal(store.getSetting(key), '2', 'a capped promotion does not move the counter')
+    assert.equal(store.listWorkItems(repo.id).length, 2, 'and creates no work item')
+    const duplicate = promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: issue(1), now })
+    assert.equal(duplicate.status, 'duplicate')
+    assert.equal(store.getSetting(key), '2', 'a duplicate does not move the counter either')
+  } finally {
+    store.close()
+  }
+})
+
+// The caller records the outcome it actually got: a promotion rolled back inside
+// its transaction is an error in the trail, never `promoted`.
+test('a rolled-back discovery promotion is audited as an error, not as promoted', async () => {
+  const config = testConfig({ autoPromoteDiscovery: true, autoPromoteDiscoveryDailyCap: 3 })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'rolled-back-promote', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_rolled_back', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'developer', upstreamHtmlUrl: 'https://github.com/o/r', goal: '', autoIterate: true, intervalMinutes: 60 })
+    const secret = 'rolled-back-secret'
+    store.createJob({ id: 'job_rolled_back', repoId: repo.id, userId: user.id, trigger: 'schedule', goal: 'discover', callbackHash: sha256Hex(secret), platformTokenHash: '', kind: 'discover' })
+    store.updateJob('job_rolled_back', { status: 'running', started_at: new Date().toISOString() })
+    const key = `discover-promote:${repo.id}:${new Date().toISOString().slice(0, 10)}`
+    const put = store.setSetting.bind(store)
+    store.setSetting = (name: string, value: string): void => {
+      if (name === key) throw new Error('counter write failed')
+      put(name, value)
+    }
+    const result = await jobs.handleCallback('job_rolled_back', secret, { status: 'succeeded', issueUrl: 'https://github.com/o/r/issues/9', summary: 'found a concrete bug' })
+    store.setSetting = put
+    assert.equal(result.ok, true, 'the job callback itself still succeeds')
+    assert.equal(store.findWorkItemByIssueUrl(repo.id, 'https://github.com/o/r/issues/9'), undefined, 'no half-committed work item')
+    assert.ok(!store.listAudit().some((entry) => entry.action === 'job.discovery_promoted'), 'nothing is recorded as promoted')
+    const skipped = store.listAudit().find((entry) => entry.action === 'job.discovery_promotion_skipped')
+    assert.ok(skipped !== undefined, 'the rolled-back promotion is recorded')
+    assert.match(skipped.detail ?? '', /error/, 'and it says error, not promoted')
   } finally {
     store.close()
   }
