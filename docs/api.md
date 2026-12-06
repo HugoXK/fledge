@@ -11,6 +11,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/` | public | Landing or redirect to dashboard |
+| POST | `/errors/:ref/report` | reference + consent, rate-limited | Send one error report the console captured a reference for; without the consent box the submission is refused, and a second send answers "already sent" |
 | GET | `/search` | approved | Search your own jobs with the filters the form offers; an empty query is the empty state, not a listing |
 | GET | `/pending` | viewer | Route a visitor by status: approved to the dashboard, onboarding to `/apply`, everyone else to the queue page |
 | GET | `/theme/:mode` | session | Set the theme cookie, and the account row when signed in, then follow `?next=` |
@@ -77,6 +78,8 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/schedule/resume` | maintainer + CSRF | Resume the schedule from the next instant, without replaying the paused window; audits `schedule.resume` |
 | POST | `/repos/:id/run` | owner + CSRF, expensive rate limit | Enqueue a manual iterate job; plan-first repositories enqueue a plan |
 | POST | `/repos/:id/rules` | maintainer + CSRF, destructive rate limit | Save one repository rule override against its expected revision |
+| POST | `/repos/:id/rules/delete` | maintainer + CSRF | Clear one rule override against its expected revision; a stale revision redirects to the conflict view, not a silent overwrite |
+| GET | `/repos/:id/rules` | maintainer | Rule overrides page for one repository, carrying the last refusal or the revision a save conflicted with |
 | POST | `/repos/:id/work` | owner + CSRF | Create a work item |
 | POST | `/repos/:id/work/:workItemId/state` | owner + CSRF | Move a work item through the triage/assignment/review state machine |
 | POST | `/repos/:id/work/:workItemId/run` | owner + CSRF | Start a plan or iterate job for a work item |
@@ -89,7 +92,6 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/refresh` | owner + CSRF | Re-check the upstream, fork and permissions |
 | POST | `/repos/:id/enable` | owner + CSRF | Enable the repository connection |
 | POST | `/repos/:id/disable` | owner + CSRF | Disable scheduling and cancel active jobs |
-| POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name |
 | GET | `/api/inbox/events` | approved | Server-Sent Events stream of the user's inbox |
 | POST | `/repos/:id/review` | owner + CSRF | Enqueue a manual review job |
 | GET | `/repos/:id/jobs/:jobId` | owner | Job detail: evidence, cost, attribution, retry |
@@ -158,7 +160,6 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/settings/tokens/:id/revoke` | owner + CSRF | Revoke a token |
 | POST | `/notifications/read` | approved + CSRF | Mark notifications read |
 | GET | `/admin` | admin / super admin | Scoped pending users, quotas, jobs and audit (admins see themselves and normal users only) |
-| GET | `/admin/metrics` | owner | Product funnel, success rate, job cost, team participation, events |
 | POST | `/admin/users/:id/approve` | admin + CSRF | Approve |
 | GET | `/admin/users/:id/delete` | superadmin | Deletion preview: every count the purge will erase, and whether this account may be erased at all |
 | POST | `/admin/users/:id/delete` | superadmin + CSRF, recent auth + destructive rate limit | Erase an account after typing its exact GitHub login; refuses a self-delete and the last superadmin |
@@ -1109,7 +1110,6 @@ keep a stale correction signing.
 | POST | `/settings/providers/:id/delete` | approved + CSRF | Delete a provider and its models |
 | POST | `/settings/providers/:id/discover` | approved + CSRF | Read the provider's `/v1/models` list from Fledge |
 | POST | `/settings/providers/:id/models/bulk` | approved + CSRF | Add selected discovered models, testing each before saving |
-| POST | `/settings/providers/:id/models` | approved + CSRF | Run a 1-token test from Fledge and save the model only on success |
 | POST | `/settings/providers/:id/models/:modelId/delete` | approved + CSRF | Delete a provider model |
 | POST | `/admin/users/:id/private-models` | superadmin + CSRF | Grant or revoke the private/HTTP model permission for a user |
 
