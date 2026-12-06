@@ -1676,6 +1676,14 @@ timeline as the token to search, and it is the `job_events.job_id` of that job,
 so one search returns the whole job. Pass-level lines (a scheduler pass, the
 shutdown check) have no job in scope and deliberately carry no `trace`.
 
+The dispatcher is a port rather than one adapter: `Runner` keeps its name and
+gains an optional lifecycle — `stop(jobId)` refuses a job that has not been
+handed over yet, and `health()` answers `{ ok, live, detail }` from configuration
+alone, so a status read never waits on a bridge that does not answer. `LiveRunner`
+makes both mandatory for the factory and the two production adapters, while a
+test double that dispatches nowhere stays a valid `Runner` and reports
+`live: false`, which keeps the preflight failure paths testable (#1242).
+
 The repository page adds a compact delivery board grouped by work-item state; each state tile links to a filtered work-item list (`?workState=`) and shows its share of the total, or `—` while the board has no items and there is nothing to divide by. The work-item rows keep their actions behind one disclosure, and the create form is a header button and dialog. The dashboard has two scopes. `/dashboard?window=7|30` shows the signed-in
 user's own delivery metrics: jobs, success rate, PRs, merged PRs, cost, open
 work items and the last job. The cost tile is USD-billed spend converted at

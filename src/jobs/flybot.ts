@@ -1,7 +1,7 @@
 import type { Config } from '../config.js'
 import { incCounter, observeHistogram } from '../lib/metrics.js'
 import { endSpan, jobTraceId, parseTraceparent, startSpan, traceparentOf } from '../lib/otel.js'
-import type { Runner, RunnerContext, RunnerResult } from './runner.js'
+import type { Runner, RunnerContext, RunnerHealth, RunnerResult } from './runner.js'
 
 interface BridgePayload {
   jobId: string
@@ -162,10 +162,34 @@ function bridgeFailureText(text: string): string {
 
 export class FlyBotRunner implements Runner {
   readonly name = 'flybot'
+  // #1242: the jobs the service told this runtime to abandon. The bridge exposes
+  // no cancel call, so the honest half of `stop()` is "do not hand it over": an
+  // id in this set is refused before the dispatch request is made, and a job the
+  // bridge already accepted is left to the service's deadline. The set only
+  // grows with stops, which the service issues one job at a time.
+  private readonly stopped = new Set<string>()
 
   constructor(private readonly config: Config) {}
 
+  async stop(jobId: string): Promise<void> {
+    this.stopped.add(jobId)
+  }
+
+  async health(): Promise<RunnerHealth> {
+    // A configuration read: no request reaches the bridge, so a status page
+    // cannot be held open by a bridge that does not answer.
+    if (this.config.runner.bridgeUrl === '' || this.config.runner.bridgeToken === '') {
+      return { ok: false, live: true, detail: 'the FlyBot bridge is not configured' }
+    }
+    return { ok: true, live: true, detail: 'the FlyBot bridge is configured' }
+  }
+
   async run(context: RunnerContext): Promise<RunnerResult> {
+    if (this.stopped.has(context.job.id)) {
+      // The service owns the transition; this is the runtime reporting that it
+      // did nothing, not a status write.
+      return { status: 'failed', error: 'the job was stopped before dispatch' }
+    }
     // #1441: the dispatch uses the id the service recorded on the row, so the
     // link on the job page and the span it points at are the same value.
     const span = startSpan('bridge.dispatch', { kind: context.kind, job: context.job.id }, { kind: 3, traceId: context.traceId ?? jobTraceId(context.job.id) })
