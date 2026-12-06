@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { mergeParkedFollowUp, parkedReviewAuthor } from '../src/jobs/followUps.js'
+import { isCommitSha, mergeParkedFollowUp, parkedReviewAuthor, pendingFollowUpKey } from '../src/jobs/followUps.js'
 import type { ParkedFollowUpRequest } from '../src/jobs/followUps.js'
 import type { FollowUpRequest } from '../src/jobs/service.js'
 
@@ -67,4 +67,24 @@ test('a corrupt parked row is replaced by the request in hand rather than droppe
   const merged = JSON.parse(mergeParkedFollowUp('{not json', request())) as { reason: string; requests: unknown[] }
   assert.equal(merged.reason, 'review requested changes')
   assert.equal(merged.requests.length, 1)
+})
+
+// #1624: the parked key names a head, the duplicate key names a head and the
+// revision counter names a head. A value that is not a commit — the review job's
+// own id was the stand-in — can never be one of those, so the key builder refuses
+// to carry it and lands on the headless form instead.
+test('#1624 AC 4: the parked key never carries a head that is not a 40-hex commit', () => {
+  const repoId = 'repo_1'
+  const prUrl = 'https://github.com/o/w/pull/1'
+  const commit = 'f'.repeat(40)
+  assert.equal(pendingFollowUpKey(repoId, prUrl, commit), `pending_followup:${repoId}:${prUrl}:${commit}`)
+  assert.equal(pendingFollowUpKey(repoId, prUrl, null), `pending_followup:${repoId}:${prUrl}:`, 'a request without a head parks without one')
+  for (const unusable of ['job_abc123', 'abc123', '', 'A'.repeat(40), `${commit}0`, 'f'.repeat(39)]) {
+    const key = pendingFollowUpKey(repoId, prUrl, unusable)
+    assert.ok(!key.includes(unusable) || unusable === '', `${JSON.stringify(unusable)} must not name the parked head`)
+    assert.equal(key, `pending_followup:${repoId}:${prUrl}:`, `${JSON.stringify(unusable)} is not a commit, so the key names no head`)
+  }
+  assert.equal(isCommitSha('a'.repeat(40)), true)
+  assert.equal(isCommitSha('A'.repeat(40)), false, 'GitHub reports lowercase; an uppercase copy is a different key')
+  assert.equal(isCommitSha('a'.repeat(40) + '\n'), false)
 })

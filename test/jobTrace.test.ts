@@ -204,7 +204,7 @@ test('the bridge handoff, the gateway usage and the follow-up enqueue reuse the 
         const payload = {
           installation: { id: 4242 },
           repository: { full_name: 'HugoXK/trace-follow' },
-          check_run: { conclusion: 'failure', name: 'node-ut', head_sha: 'abc', pull_requests: [{ number: 7, html_url: 'https://github.com/HugoXK/trace-follow/pull/7', head: { ref: 'fledge/fix', sha: 'abc' } }] },
+          check_run: { conclusion: 'failure', name: 'node-ut', head_sha: 'a'.repeat(40), pull_requests: [{ number: 7, html_url: 'https://github.com/HugoXK/trace-follow/pull/7', head: { ref: 'fledge/fix', sha: 'a'.repeat(40) } }] },
         }
         const body = Buffer.from(JSON.stringify(payload))
         const signature = `sha256=${createHmac('sha256', 'secret').update(body).digest('hex')}`

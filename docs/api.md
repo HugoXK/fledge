@@ -816,13 +816,31 @@ origin rule the merge path uses, so the accepted host is never a literal
 `github.com`. A present value that cannot be placed is treated as no link
 (`pr_url`/`issue_url` become `NULL`) and the callback still answers
 `200 {"ok":true}`, because a `400` would make the bridge retry the same delivery
-forever; a field that is absent leaves the stored value alone. The same rule
-applies to `followUps[].prUrl`: an unplaceable entry is dropped, not queued.
+forever; a field that is absent leaves the stored value alone.
+
+A review callback's `followUps` list is held to the same rule, and there the
+refusal is a `400`: the list is the only copy of the reviewer's request, because
+the job is terminal as soon as the callback is accepted, so a dropped entry
+cannot be recovered by a later read. The whole callback answers `400` and
+nothing is written — no fingerprint, no decision, no parked row — when the field
+is present but not an array (`followUps must be an array`), when an entry is not
+an object (`followUps[<i>] must be an object`), or when an entry's `prUrl`
+cannot be placed in this repository (`followUps[<i>].prUrl must be a pull
+request URL in this repository`). A corrected payload can then be retried
+against the same job, and a list of one valid and one invalid entry parks
+neither. An absent field and `[]` both still finish the job and park nothing.
 `followUps[].branch`, and a `baseBranch` when present, must pass the same
 branch-name rule as the top-level `branch`: an entry that fails refuses the
 whole callback with `400 invalid follow-up branch: followUps[<i>].branch` (or
-`.baseBranch`) before anything is written, so a corrected payload can be
-retried against the same job and no entry is silently dropped.
+`.baseBranch`).
+
+A follow-up's head is a commit. `followUps[].headSha` is used only when it is a
+full lowercase 40-hex commit; otherwise Fledge reads the pull request's head from
+GitHub, and a request whose head still cannot be read is parked without one —
+never with the review job's id or any other stand-in. The parked row is replayed
+by the next release pass once the head resolves; until then the review has
+queued no fix, and no revision counter is charged, because the per-head cap is
+keyed by the commit.
 
 ### Callback idempotency
 

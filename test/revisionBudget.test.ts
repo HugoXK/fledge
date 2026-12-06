@@ -11,6 +11,10 @@ import { sha256Hex } from '../src/lib/secrets.js'
 // is a pure function; the counter lives beside the follow-up that starts the
 // work, because that is the only place a fix job is created.
 
+// #1624: a follow-up head is a commit sha, so a fixture names a head with one
+// repeated hex digit: forty characters, and still a value the test controls.
+const head = (digit: string): string => digit.repeat(40)
+
 function repoFor(store: Store, id: string): ReturnType<Store['createRepo']> {
   const user = makeUser(store, { login: `budget-${id}`, status: 'approved' })
   return store.createRepo({
@@ -33,7 +37,7 @@ test('a human request is never counted and is never refused by the budget', asyn
     const repo = repoFor(store, 'repo_humans')
     for (const reason of ['one', 'two', 'three', 'four']) {
       const result = await jobs.followUp(repo, {
-        prUrl: 'https://github.com/o/humans/pull/1', branch: 'fledge/humans', reason, headSha: 'aaa',
+        prUrl: 'https://github.com/o/humans/pull/1', branch: 'fledge/humans', reason, headSha: head('a'),
         reviewAuthor: 'human',
       })
       assert.equal(result.ok, true, `human request ${reason} must start a fix`)
@@ -50,13 +54,13 @@ test('a third-party review bot causes at most one fix per pull request', async (
   try {
     const repo = repoFor(store, 'repo_other_bot')
     const first = await jobs.followUp(repo, {
-      prUrl: 'https://github.com/o/bot/pull/2', branch: 'fledge/bot', reason: 'review requested changes', headSha: 'bbb',
+      prUrl: 'https://github.com/o/bot/pull/2', branch: 'fledge/bot', reason: 'review requested changes', headSha: head('b'),
       reviewAuthor: 'bot',
     })
     assert.equal(first.ok, true)
     finish(store, first.job?.id)
     const second = await jobs.followUp(repo, {
-      prUrl: 'https://github.com/o/bot/pull/2', branch: 'fledge/bot', reason: 'lint bot requested changes', headSha: 'bbb',
+      prUrl: 'https://github.com/o/bot/pull/2', branch: 'fledge/bot', reason: 'lint bot requested changes', headSha: head('b'),
       reviewAuthor: 'bot',
     })
     assert.equal(second.ok, false, 'a second bot review must not start a second fix')
@@ -73,15 +77,39 @@ test('the platform reviewer stops at its configured limit and resets for a new h
   try {
     const repo = repoFor(store, 'repo_self_review')
     for (const reason of ['first', 'second', 'third']) {
-      const result = await jobs.followUp(repo, { prUrl, branch: 'fledge/self', reason, headSha: 'ccc', reviewAuthor: 'reviewer' })
+      const result = await jobs.followUp(repo, { prUrl, branch: 'fledge/self', reason, headSha: head('c'), reviewAuthor: 'reviewer' })
       assert.equal(result.ok, true, `${reason} review must start a fix inside the budget`)
       finish(store, result.job?.id)
     }
-    const over = await jobs.followUp(repo, { prUrl, branch: 'fledge/self', reason: 'fourth', headSha: 'ccc', reviewAuthor: 'reviewer' })
+    const over = await jobs.followUp(repo, { prUrl, branch: 'fledge/self', reason: 'fourth', headSha: head('c'), reviewAuthor: 'reviewer' })
     assert.equal(over.ok, false, 'the fourth review at the same head must be refused')
     assert.equal(over.code, 'REVISION_BUDGET')
-    const newHead = await jobs.followUp(repo, { prUrl, branch: 'fledge/self', reason: 'new head', headSha: 'ddd', reviewAuthor: 'reviewer' })
+    const newHead = await jobs.followUp(repo, { prUrl, branch: 'fledge/self', reason: 'new head', headSha: head('d'), reviewAuthor: 'reviewer' })
     assert.equal(newHead.ok, true, 'a new head resets the budget')
+  } finally {
+    store.close()
+  }
+})
+
+// #1624: the revision counter and the duplicate key both name a head, so a
+// request whose head is not a commit is refused before either is written. The
+// refusal is retryable: nothing about the request is wrong except that the head
+// is not known yet, and the parked row replays it once it is.
+test('a follow-up whose head is not a commit starts no job and charges no counter', async () => {
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, testConfig(), RUNNER, new MemoryMailer())
+  const prUrl = 'https://github.com/o/nohead/pull/6'
+  try {
+    const repo = repoFor(store, 'repo_nohead')
+    for (const headSha of [null, 'job_callback_url_1', 'abc123', 'A'.repeat(40)]) {
+      const result = await jobs.followUp(repo, { prUrl, branch: 'fledge/nohead', reason: 'review requested changes', headSha, reviewAuthor: 'reviewer' })
+      assert.equal(result.ok, false, `${String(headSha)} must not start a fix`)
+      assert.equal(result.code, 'HEAD_UNRESOLVED')
+      assert.equal(store.listJobsForRepo(repo.id, 10).length, 0, 'no job starts')
+    }
+    assert.deepEqual(store.listSettings('revision:'), [], 'no revision counter is written')
+    assert.deepEqual(store.listSettings(`followup:${repo.id}:`), [], 'no duplicate key is written')
+    assert.deepEqual(store.listSettings('pending_followup:'), [], 'a refused request parks nothing')
   } finally {
     store.close()
   }
@@ -94,10 +122,10 @@ test('a repository can lower its own revision limit', async () => {
   try {
     const repo = repoFor(store, 'repo_limit')
     store.setSetting(`repo:${repo.id}:max_revisions`, '1')
-    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/limit', reason: 'one', headSha: 'eee', reviewAuthor: 'reviewer' })
+    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/limit', reason: 'one', headSha: head('e'), reviewAuthor: 'reviewer' })
     assert.equal(first.ok, true)
     finish(store, first.job?.id)
-    const second = await jobs.followUp(repo, { prUrl, branch: 'fledge/limit', reason: 'two', headSha: 'eee', reviewAuthor: 'reviewer' })
+    const second = await jobs.followUp(repo, { prUrl, branch: 'fledge/limit', reason: 'two', headSha: head('e'), reviewAuthor: 'reviewer' })
     assert.equal(second.ok, false)
     assert.equal(second.code, 'REVISION_BUDGET')
   } finally {
@@ -111,10 +139,10 @@ test('the existing fingerprint dedupe still refuses before the budget counts', a
   const prUrl = 'https://github.com/o/dedupe/pull/5'
   try {
     const repo = repoFor(store, 'repo_dedupe')
-    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/dedupe', reason: 'same words', headSha: 'fff', reviewAuthor: 'reviewer' })
+    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/dedupe', reason: 'same words', headSha: head('f'), reviewAuthor: 'reviewer' })
     assert.equal(first.ok, true)
     finish(store, first.job?.id)
-    const duplicate = await jobs.followUp(repo, { prUrl, branch: 'fledge/dedupe', reason: 'same words', headSha: 'fff', reviewAuthor: 'reviewer' })
+    const duplicate = await jobs.followUp(repo, { prUrl, branch: 'fledge/dedupe', reason: 'same words', headSha: head('f'), reviewAuthor: 'reviewer' })
     assert.equal(duplicate.ok, false)
     assert.equal(duplicate.code, 'DUPLICATE_FOLLOWUP', 'the inner guard answers first and does not spend budget')
   } finally {
@@ -146,13 +174,13 @@ test('the rule refuses exactly at the ceiling and never counts a person', () => 
 test('the bot counter is per pull request and the reviewer counter is per head', () => {
   const pr = 'https://github.com/o/r/pull/6'
   assert.equal(
-    revisionCounterKey('bot', 'repo_x', pr, 'aaa'),
-    revisionCounterKey('bot', 'repo_x', pr, 'bbb'),
+    revisionCounterKey('bot', 'repo_x', pr, head('a')),
+    revisionCounterKey('bot', 'repo_x', pr, head('b')),
     'a third-party bot has one fix for the whole pull request, whichever head it reviewed',
   )
   assert.notEqual(
-    revisionCounterKey('reviewer', 'repo_x', pr, 'aaa'),
-    revisionCounterKey('reviewer', 'repo_x', pr, 'bbb'),
+    revisionCounterKey('reviewer', 'repo_x', pr, head('a')),
+    revisionCounterKey('reviewer', 'repo_x', pr, head('b')),
     'the platform reviewer resets when the head it reviewed moves',
   )
 })
@@ -177,18 +205,18 @@ test('a review parked behind a running review counts the fix its replay starts',
     const repo = repoFor(store, 'repo_parked_review')
     const reviewJob = activeReview(store, repo, 'job_parked_review')
     const parked = await jobs.followUp(repo, {
-      prUrl, branch: 'fledge/parked', reason: 'review requested changes', headSha: 'aaa', reviewAuthor: 'reviewer',
+      prUrl, branch: 'fledge/parked', reason: 'review requested changes', headSha: head('a'), reviewAuthor: 'reviewer',
     })
     assert.equal(parked.ok, false)
     assert.equal(parked.code, 'JOB_ACTIVE', 'the request parks behind the running review')
-    assert.equal(store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, 'aaa')), undefined, 'parking spends nothing')
+    assert.equal(store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, head('a'))), undefined, 'parking spends nothing')
 
     store.updateJob(reviewJob, { status: 'succeeded' })
     await jobs.tick()
     const fix = store.listJobsPageForUser(repo.user_id, 50, 0).find((job) => job.trigger === 'followup')
     assert.ok(fix !== undefined, 'the replay starts the fix')
     assert.equal(
-      store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, 'aaa')),
+      store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, head('a'))),
       '1',
       'the replay counts the fix it started; losing the author made every parked fix free',
     )
@@ -203,11 +231,11 @@ test('a parked review replays through the budget, not around it', async () => {
   const prUrl = 'https://github.com/o/parked-over/pull/8'
   try {
     const repo = repoFor(store, 'repo_parked_over')
-    const key = revisionCounterKey('reviewer', repo.id, prUrl, 'bbb')
+    const key = revisionCounterKey('reviewer', repo.id, prUrl, head('b'))
     store.setSetting(`repo:${repo.id}:max_revisions`, '1')
     const reviewJob = activeReview(store, repo, 'job_parked_over')
     const parked = await jobs.followUp(repo, {
-      prUrl, branch: 'fledge/parked-over', reason: 'review requested changes', headSha: 'bbb', reviewAuthor: 'reviewer',
+      prUrl, branch: 'fledge/parked-over', reason: 'review requested changes', headSha: head('b'), reviewAuthor: 'reviewer',
     })
     assert.equal(parked.code, 'JOB_ACTIVE', 'the request parks while the counter is still inside the limit')
     // The ceiling is reached at this head before the parked request replays:
@@ -245,13 +273,13 @@ test('the review job own follow-ups park as the platform reviewer and are counte
     store.updateJob(id, { status: 'running', branch: 'fledge/callback', started_at: new Date().toISOString() })
     const result = await jobs.handleCallback(id, secret, {
       status: 'succeeded',
-      followUps: [{ prUrl, branch: 'fledge/callback', headSha: 'ccc' }],
+      followUps: [{ prUrl, branch: 'fledge/callback', headSha: head('c') }],
     })
     assert.equal(result.ok, true, result.error ?? 'no error')
     const fix = store.listJobsPageForUser(repo.user_id, 50, 0).find((job) => job.trigger === 'followup')
     assert.ok(fix !== undefined, 'the review follow-up starts its fix')
     assert.equal(
-      store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, 'ccc')),
+      store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, head('c'))),
       '1',
       'the review job speaks as the platform reviewer, so its follow-up spends the reviewer budget',
     )
@@ -269,14 +297,14 @@ test('a parked row written before the author lived at the top level still replay
     // The shape the previous release wrote: the author only inside `requests`,
     // while the replay reads the row as one follow-up request.
     store.setSetting(`pending_followup:${repo.id}:${prUrl}:ddd`, JSON.stringify({
-      prUrl, branch: 'fledge/legacy', reason: 'review requested changes', headSha: 'ddd',
+      prUrl, branch: 'fledge/legacy', reason: 'review requested changes', headSha: head('d'),
       requests: [{ reason: 'review requested changes', reviewAuthor: 'reviewer' }],
     }))
     await jobs.tick()
     const fix = store.listJobsPageForUser(repo.user_id, 50, 0).find((job) => job.trigger === 'followup')
     assert.ok(fix !== undefined, 'the parked row from before the upgrade still starts its fix')
     assert.equal(
-      store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, 'ddd')),
+      store.getSetting(revisionCounterKey('reviewer', repo.id, prUrl, head('d'))),
       '1',
       'the replay recovers the author from the per-request copies instead of spending nothing',
     )
