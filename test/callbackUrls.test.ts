@@ -17,12 +17,19 @@ interface Harness {
   repo: RepoRow
   requests: string[]
   close: () => Promise<void>
+  // #1624: the review follow-up asks GitHub for the pull request head. A test
+  // sets this to answer that read; leaving it undefined keeps every read a 404.
+  setPullHead: (head: string | undefined) => void
 }
 
 async function harness(options: { apiBase?: string; upstreamHtmlUrl?: string | null; forkHtmlUrl?: string | null } = {}): Promise<Harness> {
   const requests: string[] = []
+  let pullHead: string | undefined
   const server = await startFakeServer((request, response) => {
     requests.push(`${request.method ?? 'GET'} ${request.url ?? ''}`)
+    if ((request.method ?? 'GET') === 'GET' && request.url === '/repos/o/r/pulls/12' && pullHead !== undefined) {
+      return json(response, 200, { number: 12, html_url: `${ORIGIN}/o/r/pull/12`, title: 'fix', state: 'open', head: { ref: 'fledge/fix', sha: pullHead }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean', draft: false, merged: false })
+    }
     json(response, 404, { message: 'Not Found' })
   })
   const base = testConfig()
@@ -48,7 +55,7 @@ async function harness(options: { apiBase?: string; upstreamHtmlUrl?: string | n
     upstreamHtmlUrl: options.upstreamHtmlUrl === undefined ? `${ORIGIN}/o/r` : options.upstreamHtmlUrl,
     forkHtmlUrl: options.forkHtmlUrl ?? null,
   })
-  return { store, jobs, repo, requests, close: async () => { store.close(); await server.close() } }
+  return { store, jobs, repo, requests, close: async () => { store.close(); await server.close() }, setPullHead: (head) => { pullHead = head } }
 }
 
 let jobCounter = 0
@@ -262,19 +269,85 @@ test('an absent link leaves the stored value alone while an unplaceable one reso
   }
 })
 
-test('a review follow-up on a foreign origin is dropped and queues no job', async () => {
+// #1628: the parser refused an unusable follow-up branch out loud but dropped
+// every other unusable entry with a bare `continue`, so the callback answered
+// 200 and the reviewer's request disappeared. Each entry class is now a 400 that
+// names the entry, before the fingerprint or any write.
+test('#1628 AC 1: an unplaceable follow-up prUrl is a 400 naming the entry and changes nothing', async () => {
   const h = await harness()
   try {
-    const { id, secret } = runningJob(h, 'review')
-    const result = await h.jobs.handleCallback(id, secret, {
-      status: 'succeeded',
-      summary: 'done',
-      followUps: [{ prUrl: 'https://evil.example/o/r/pull/1', branch: 'fledge/fix', headSha: 'abc123' }],
-    })
-    assert.equal(result.ok, true, result.error ?? 'no error')
-    assert.equal(h.store.listJobsForRepo(h.repo.id, 10).length, 1, 'a foreign follow-up must not create a job')
-    assert.deepEqual(h.store.listSettings('pending_followup:'), [], 'nothing is left pending')
-    assert.equal(h.store.getJob(id)?.pr_url, null)
+    const cases: Array<[unknown, string]> = [
+      ['https://evil.example/o/r/pull/1', 'another origin'],
+      [`${ORIGIN}/o/r/issues/1`, 'not a pull URL'],
+      [`${ORIGIN}/o/r/pull/12?pad=${'y'.repeat(500)}`, 'longer than the column bound'],
+      [42, 'not a string'],
+      [undefined, 'absent'],
+    ]
+    for (const [prUrl, label] of cases) {
+      const { id, secret } = runningJob(h, 'review')
+      const before = h.store.getJob(id)!
+      const settingsBefore = JSON.stringify(h.store.listSettings(''))
+      const jobsBefore = h.store.listJobsForRepo(h.repo.id, 50).length
+      const result = await h.jobs.handleCallback(id, secret, {
+        status: 'succeeded',
+        summary: 'done',
+        followUps: [{ prUrl, branch: 'fledge/fix' }],
+      })
+      assert.equal(result.ok, false, `${label} must be refused`)
+      assert.equal(result.status, 400, `${label} must be a 400`)
+      assert.equal(result.error, 'followUps[0].prUrl must be a pull request URL in this repository', `${label}: ${result.error ?? ''}`)
+      const after = h.store.getJob(id)!
+      assert.equal(after.status, before.status, `${label}: the terminal transition did not run`)
+      assert.equal(after.callback_fingerprint, before.callback_fingerprint, `${label}: no fingerprint is written`)
+      assert.equal(after.decision_json, before.decision_json, `${label}: no decision is written`)
+      assert.equal(JSON.stringify(h.store.listSettings('')), settingsBefore, `${label}: no settings row is written`)
+      assert.equal(h.store.listJobsForRepo(h.repo.id, 50).length, jobsBefore, `${label}: no follow-up job starts`)
+    }
+  } finally {
+    await h.close()
+  }
+})
+
+test('#1628 AC 1: a present but unshaped followUps field is a 400, and a non-object entry names its index', async () => {
+  const h = await harness()
+  try {
+    for (const field of [{}, 'one request', { prUrl: `${ORIGIN}/o/r/pull/12` }]) {
+      const { id, secret } = runningJob(h, 'review')
+      const result = await h.jobs.handleCallback(id, secret, { status: 'succeeded', summary: 'done', followUps: field })
+      assert.equal(result.ok, false, `${JSON.stringify(field)} must be refused`)
+      assert.equal(result.status, 400)
+      assert.equal(result.error, 'followUps must be an array')
+    }
+    for (const entry of [null, 'x', 7, []]) {
+      const { id, secret } = runningJob(h, 'review')
+      const result = await h.jobs.handleCallback(id, secret, {
+        status: 'succeeded',
+        summary: 'done',
+        followUps: [{ prUrl: `${ORIGIN}/o/r/pull/12`, branch: 'fledge/fix' }, entry],
+      })
+      assert.equal(result.ok, false, `${JSON.stringify(entry)} must be refused`)
+      assert.equal(result.status, 400)
+      assert.equal(result.error, 'followUps[1] must be an object')
+      assert.deepEqual(h.store.listSettings('pending_followup:'), [], 'a refused callback parks nothing, not even the valid entry')
+    }
+  } finally {
+    await h.close()
+  }
+})
+
+test('#1628 AC 2: an absent field and an empty list still finish the job and park nothing', async () => {
+  const h = await harness()
+  try {
+    const absent = runningJob(h, 'review')
+    const absentResult = await h.jobs.handleCallback(absent.id, absent.secret, { status: 'succeeded', summary: 'done' })
+    assert.equal(absentResult.ok, true, absentResult.error ?? 'no error')
+    assert.equal(h.store.getJob(absent.id)?.status, 'succeeded')
+
+    const empty = runningJob(h, 'review')
+    const emptyResult = await h.jobs.handleCallback(empty.id, empty.secret, { status: 'succeeded', summary: 'done', followUps: [] })
+    assert.equal(emptyResult.ok, true, emptyResult.error ?? 'no error')
+    assert.equal(h.store.getJob(empty.id)?.status, 'succeeded')
+    assert.deepEqual(h.store.listSettings('pending_followup:'), [], 'an empty list parks nothing')
   } finally {
     await h.close()
   }
@@ -288,13 +361,98 @@ test('a review follow-up on the repository origin still queues one job', async (
     const result = await h.jobs.handleCallback(id, secret, {
       status: 'succeeded',
       summary: 'done',
-      followUps: [{ prUrl, branch: 'fledge/fix', headSha: 'abc123' }],
+      followUps: [{ prUrl, branch: 'fledge/fix', headSha: 'a'.repeat(40) }],
     })
     assert.equal(result.ok, true, result.error ?? 'no error')
     const followUp = h.store.listJobsForRepo(h.repo.id, 10).find((job) => job.trigger === 'followup')
     assert.ok(followUp !== undefined, 'a placeable follow-up still queues its job')
     assert.equal(followUp.pr_url, prUrl)
     assert.deepEqual(h.store.listSettings('pending_followup:'), [], 'a valid entry queues one job and parks nothing')
+  } finally {
+    await h.close()
+  }
+})
+
+// #1624: `queueReviewFollowUps` fell back to `job.id` when the head was
+// unresolved, so the parked key, the duplicate key and the revision counter all
+// named a head that does not exist. A request with no resolvable head now parks
+// without one and is replayed once GitHub answers.
+test('#1624 AC 1: an unresolvable head starts no job, charges no counter and parks the request headless', async () => {
+  const h = await harness()
+  try {
+    const prUrl = `${ORIGIN}/o/r/pull/12`
+    const { id, secret } = runningJob(h, 'review')
+    const result = await h.jobs.handleCallback(id, secret, {
+      status: 'succeeded',
+      summary: 'done',
+      followUps: [{ prUrl, branch: 'fledge/fix', headSha: 'abc123' }],
+    })
+    assert.equal(result.ok, true, result.error ?? 'no error')
+    assert.equal(h.store.listJobsForRepo(h.repo.id, 10).length, 1, 'no follow-up job starts without a head')
+    const parked = h.store.listSettings(`pending_followup:${h.repo.id}:`)
+    assert.equal(parked.length, 1, 'the request is parked, not dropped')
+    assert.equal(parked[0]?.key, `pending_followup:${h.repo.id}:${prUrl}:`, 'the key names no head')
+    assert.equal(JSON.parse(parked[0]?.value ?? '{}').headSha, null, 'the parked row carries no head')
+    assert.ok(!parked[0]?.key.includes(id), 'the key never names the review job id')
+    assert.deepEqual(h.store.listSettings('revision:'), [], 'no revision counter is charged without a head')
+  } finally {
+    await h.close()
+  }
+})
+
+test('#1624 AC 3: the headless parked row replays once the head is known, exactly once', async () => {
+  const h = await harness()
+  try {
+    const prUrl = `${ORIGIN}/o/r/pull/12`
+    const sha = 'b'.repeat(40)
+    const { id, secret } = runningJob(h, 'review')
+    await h.jobs.handleCallback(id, secret, {
+      status: 'succeeded',
+      summary: 'done',
+      followUps: [{ prUrl, branch: 'fledge/fix' }],
+    })
+    assert.equal(h.store.listSettings(`pending_followup:${h.repo.id}:`).length, 1, 'parked before the head was known')
+
+    h.setPullHead(sha)
+    await h.jobs.tick()
+    const fixes = h.store.listJobsForRepo(h.repo.id, 50).filter((job) => job.trigger === 'followup')
+    assert.equal(fixes.length, 1, 'the parked request starts one fix')
+    assert.deepEqual(h.store.listSettings(`pending_followup:${h.repo.id}:`), [], 'the row is released')
+    assert.equal(h.store.getSetting(`revision:reviewer:${h.repo.id}:${sha}:${prUrl}`), '1', 'the counter is charged at the resolved head')
+
+    await h.jobs.tick()
+    assert.equal(h.store.listJobsForRepo(h.repo.id, 50).filter((job) => job.trigger === 'followup').length, 1, 'the replay happens once')
+  } finally {
+    await h.close()
+  }
+})
+
+test('#1624 AC 2: a real head starts one job, charges the counter, and a second request at that head hits the cap', async () => {
+  const h = await harness()
+  try {
+    const prUrl = `${ORIGIN}/o/r/pull/12`
+    const sha = 'c'.repeat(40)
+    h.store.setSetting(`repo:${h.repo.id}:max_revisions`, '1')
+    const { id, secret } = runningJob(h, 'review')
+    const result = await h.jobs.handleCallback(id, secret, {
+      status: 'succeeded',
+      summary: 'done',
+      followUps: [{ prUrl, branch: 'fledge/fix', headSha: sha }],
+    })
+    assert.equal(result.ok, true, result.error ?? 'no error')
+    assert.equal(h.store.getSetting(`revision:reviewer:${h.repo.id}:${sha}:${prUrl}`), '1', 'one fix is charged at that head')
+
+    const second = await h.jobs.followUp(h.repo, {
+      prUrl,
+      branch: 'fledge/fix-again',
+      reason: 'review requested changes',
+      headSha: sha,
+      reviewAuthor: 'reviewer',
+      instruction: 'one more change at the same head',
+    })
+    assert.equal(second.ok, false, 'the cap refuses the second fix at one head')
+    assert.equal(second.code, 'REVISION_BUDGET')
+    assert.equal(h.store.getSetting(`revision:reviewer:${h.repo.id}:${sha}:${prUrl}`), '1', 'a refused request charges nothing')
   } finally {
     await h.close()
   }

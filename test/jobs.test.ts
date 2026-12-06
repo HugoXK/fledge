@@ -142,11 +142,11 @@ test('follow-up retries are not blocked forever after a failed enqueue', async (
     const user = makeUser(store, { login: 'followup-retry-user', status: 'approved' })
     const repo = store.createRepo({ id: 'repo_followup_retry', userId: user.id, owner: 'o', name: 'fr', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
     store.updateRepo(repo.id, { enabled: 0 })
-    const first = await jobs.followUp(store.getRepo(repo.id)!, { prUrl: 'https://github.com/o/fr/pull/9', branch: 'fledge/fix', reason: 'check failed', headSha: 'sha1' })
+    const first = await jobs.followUp(store.getRepo(repo.id)!, { prUrl: 'https://github.com/o/fr/pull/9', branch: 'fledge/fix', reason: 'check failed', headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
     assert.equal(first.ok, false)
     assert.equal(first.code, 'REPO_DISABLED')
     store.updateRepo(repo.id, { enabled: 1 })
-    const second = await jobs.followUp(store.getRepo(repo.id)!, { prUrl: 'https://github.com/o/fr/pull/9', branch: 'fledge/fix', reason: 'check failed', headSha: 'sha1' })
+    const second = await jobs.followUp(store.getRepo(repo.id)!, { prUrl: 'https://github.com/o/fr/pull/9', branch: 'fledge/fix', reason: 'check failed', headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
     assert.equal(second.ok, true)
   } finally {
     store.close()
@@ -619,14 +619,14 @@ test('follow-up jobs reuse the branch and PR and are deduplicated', async () => 
   try {
     const user = makeUser(store, { login: 'followup-user', status: 'approved' })
     const repo = store.createRepo({ id: 'repo_followup', userId: user.id, owner: 'o', name: 'f', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
-    const first = await jobs.followUp(repo, { prUrl: 'https://github.com/o/f/pull/7', branch: 'fledge/fix', reason: 'check failed', headSha: 'abc' })
+    const first = await jobs.followUp(repo, { prUrl: 'https://github.com/o/f/pull/7', branch: 'fledge/fix', reason: 'check failed', headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
     assert.equal(first.ok, true)
     assert.equal(first.job?.trigger, 'followup')
     assert.equal(first.job?.branch, 'fledge/fix')
     assert.equal(first.job?.pr_url, 'https://github.com/o/f/pull/7')
     assert.match(first.job?.goal ?? '', /Continue on the same branch/)
     assert.equal(contexts[0]?.job.branch, 'fledge/fix')
-    const duplicate = await jobs.followUp(repo, { prUrl: 'https://github.com/o/f/pull/7', branch: 'fledge/fix', reason: 'check failed', headSha: 'abc' })
+    const duplicate = await jobs.followUp(repo, { prUrl: 'https://github.com/o/f/pull/7', branch: 'fledge/fix', reason: 'check failed', headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
     assert.equal(duplicate.ok, false)
     assert.equal(duplicate.code, 'DUPLICATE_FOLLOWUP')
   } finally {
@@ -648,21 +648,21 @@ test('a follow-up carries the reviewer’s instruction, and two different reques
     const user = makeUser(store, { login: 'followup-instruction', status: 'approved' })
     const repo = store.createRepo({ id: 'repo_instruction', userId: user.id, owner: 'o', name: 'i', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
     const prUrl = 'https://github.com/o/i/pull/9'
-    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/fix', reason: 'review requested changes', headSha: 'abc', instruction: 'Also cover the empty case in test/jobs.test.ts.' })
+    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/fix', reason: 'review requested changes', headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', instruction: 'Also cover the empty case in test/jobs.test.ts.' })
     assert.equal(first.ok, true)
     assert.match(first.job?.goal ?? '', /Reviewer asked: Also cover the empty case in test\/jobs\.test\.ts\./, 'the goal carries the sentence the reviewer wrote')
     store.updateJob(first.job?.id ?? '', { status: 'failed' })
 
-    const second = await jobs.followUp(repo, { prUrl, branch: 'fledge/fix', reason: 'review requested changes', headSha: 'abc', instruction: 'Please keep the 404 path out of this PR.' })
+    const second = await jobs.followUp(repo, { prUrl, branch: 'fledge/fix', reason: 'review requested changes', headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', instruction: 'Please keep the 404 path out of this PR.' })
     assert.equal(second.ok, true, 'a different request on the same commit is its own follow-up')
     assert.match(second.job?.goal ?? '', /Reviewer asked: Please keep the 404 path out of this PR\./)
     store.updateJob(second.job?.id ?? '', { status: 'failed' })
 
-    const repeat = await jobs.followUp(repo, { prUrl, branch: 'fledge/fix', reason: 'review requested changes', headSha: 'abc', instruction: 'Also cover the empty case in test/jobs.test.ts.' })
+    const repeat = await jobs.followUp(repo, { prUrl, branch: 'fledge/fix', reason: 'review requested changes', headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', instruction: 'Also cover the empty case in test/jobs.test.ts.' })
     assert.equal(repeat.ok, false, 'the identical request on the same commit is still a duplicate')
     assert.equal(repeat.code, 'DUPLICATE_FOLLOWUP')
 
-    const reasonOnly = await jobs.followUp(repo, { prUrl: 'https://github.com/o/i/pull/10', branch: 'fledge/two', reason: 'check failed', headSha: 'def' })
+    const reasonOnly = await jobs.followUp(repo, { prUrl: 'https://github.com/o/i/pull/10', branch: 'fledge/two', reason: 'check failed', headSha: 'cccccccccccccccccccccccccccccccccccccccc' })
     assert.equal(reasonOnly.ok, true)
     assert.doesNotMatch(reasonOnly.job?.goal ?? '', /Reviewer asked:/, 'a follow-up with no instruction keeps its old shape')
   } finally {
@@ -685,8 +685,8 @@ test('two different updates parked behind a review job become one follow-up carr
     const reviewJob = store.createJob({ id: 'job_review_active', repoId: repo.id, userId: user.id, trigger: 'schedule', goal: 'review the PR', callbackHash: 'cb-review', platformTokenHash: '', kind: 'review' })
     store.updateJob(reviewJob.id, { status: 'running' })
     const prUrl = 'https://github.com/o/p/pull/11'
-    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/p', reason: 'review requested changes', headSha: 'fff', instruction: 'First request.', trigger: { kind: 'review', commentId: '301' } })
-    const second = await jobs.followUp(repo, { prUrl, branch: 'fledge/p', reason: 'mention', headSha: 'fff', instruction: 'Second request.', trigger: { kind: 'mention', commentId: '302', actor: 'alice' } })
+    const first = await jobs.followUp(repo, { prUrl, branch: 'fledge/p', reason: 'review requested changes', headSha: 'dddddddddddddddddddddddddddddddddddddddd', instruction: 'First request.', trigger: { kind: 'review', commentId: '301' } })
+    const second = await jobs.followUp(repo, { prUrl, branch: 'fledge/p', reason: 'mention', headSha: 'dddddddddddddddddddddddddddddddddddddddd', instruction: 'Second request.', trigger: { kind: 'mention', commentId: '302', actor: 'alice' } })
     assert.equal(first.code, 'JOB_ACTIVE')
     assert.equal(second.code, 'JOB_ACTIVE')
     const parked = store.listSettings(`pending_followup:${repo.id}:`)
@@ -729,7 +729,7 @@ test('a long review body cannot push the follow-up directives out of the goal', 
       prUrl: 'https://github.com/o/l/pull/13',
       branch: 'fledge/l',
       reason: 'review requested changes',
-      headSha: 'ghi',
+      headSha: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
       instruction: 'x'.repeat(6000),
     })
     assert.equal(result.ok, true)
@@ -4480,7 +4480,7 @@ const parkedFollowUp = (overrides: Partial<FollowUpRequest> = {}): FollowUpReque
   prUrl: 'https://github.com/o/pr/pull/1',
   branch: 'fledge/fix',
   reason: 'review requested changes',
-  headSha: 'abc',
+  headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   ...overrides,
 })
 

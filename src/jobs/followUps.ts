@@ -37,8 +37,18 @@ export function pendingMentionKey(repoId: string): string {
   return `pending_mention:${repoId}`.slice(0, 300)
 }
 
-export function pendingFollowUpKey(repoId: string, prUrl: string, headSha: string): string {
-  return `pending_followup:${repoId}:${prUrl}:${headSha}`.slice(0, 300)
+// #1624: a head is a commit, never a job id or any other id-shaped string. The
+// parked key, the duplicate key and the revision counter are all built from it,
+// so one rule says what a head is: a full lowercase 40-hex commit sha.
+export function isCommitSha(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
+}
+
+// A request whose head cannot be read yet is parked without one and the replay
+// pass fills the head in. The key carries the head only when there really is a
+// commit, so no row can be keyed by an id that does not exist.
+export function pendingFollowUpKey(repoId: string, prUrl: string, headSha: string | null): string {
+  return `pending_followup:${repoId}:${prUrl}:${isCommitSha(headSha) ? headSha : ''}`.slice(0, 300)
 }
 
 // #637: one parked row may hold several requests, but the replay starts one job,

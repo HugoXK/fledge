@@ -214,12 +214,29 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
     // the message names the follow-up field so it cannot be confused with the
     // top-level `invalid branch` refusal above.
     const followUps: ReviewFollowUp[] = []
-    if (job.kind === 'review' && Array.isArray(payload.followUps)) {
-      for (const [index, entry] of payload.followUps.entries()) {
-        if (entry === null || typeof entry !== 'object') continue
+    if (job.kind === 'review') {
+      // #1628: the shape check used to be `Array.isArray` alone, so a present
+      // field in the wrong shape (`{}`, a string, a single object) was read as
+      // "no follow-ups", the callback answered 200 and the list was lost. Only a
+      // review job schedules fixes, so only a review callback is held to this:
+      // on any other kind the field means nothing and is not part of the
+      // contract.
+      if (payload.followUps !== undefined && !Array.isArray(payload.followUps)) {
+        return { ok: false, status: 400, error: 'followUps must be an array' }
+      }
+      for (const [index, entry] of (payload.followUps ?? []).entries()) {
+        // #1628: every unusable entry is refused by name, like the branch rule
+        // below, so the bridge can retry a corrected payload while the job is
+        // still open. Dropping it took the only copy of the reviewer's request
+        // with it: the job is terminal once this callback is accepted.
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+          return { ok: false, status: 400, error: `followUps[${index}] must be an object` }
+        }
         const value = entry as Record<string, unknown>
         const prUrl = repoLink(value.prUrl, 'pull')
-        if (prUrl === null || prUrl === undefined) continue
+        if (prUrl === null || prUrl === undefined) {
+          return { ok: false, status: 400, error: `followUps[${index}].prUrl must be a pull request URL in this repository` }
+        }
         const branch = typeof value.branch === 'string' ? value.branch.trim().slice(0, 300) : ''
         if (!isValidBranchName(branch)) {
           return { ok: false, status: 400, error: `invalid follow-up branch: followUps[${index}].branch` }
