@@ -60,7 +60,6 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/repos/:id/refresh` | owner + CSRF | Re-check the upstream, fork and permissions |
 | POST | `/repos/:id/enable` | owner + CSRF | Enable the repository connection |
 | POST | `/repos/:id/disable` | owner + CSRF | Disable scheduling and cancel active jobs |
-| POST | `/repos/:id/delete` | owner + CSRF | Delete the Fledge connection after typing the repository name |
 | GET | `/api/inbox/events` | approved | Server-Sent Events stream of the user's inbox |
 | POST | `/repos/:id/review` | owner + CSRF | Enqueue a manual review job |
 | GET | `/repos/:id/jobs/:jobId` | owner | Job detail: evidence, cost, attribution, retry |
@@ -95,13 +94,11 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/admin/webhooks` | superadmin | Recent GitHub webhook deliveries, filters and retry state |
 | POST | `/admin/webhooks/:id/retry` | superadmin + CSRF | Retry one failed delivery from its stored payload |
 | GET | `/admin/metrics` | superadmin | Product funnel, delivery efficiency, daily trend, failure breakdown, cost breakdown, actionable alerts, team participation, attribution and stage metrics (`?window=7 or 30`) |
-| POST | `/settings/providers/:id/models` | approved + CSRF | Save an own model after a 1-token test; there is no `/settings/model` form post |
 | POST | `/settings/notifications` | approved + CSRF | Notification email, job/question mail, per-job success mail, daily digest, test mail |
 | POST | `/settings/tokens` | approved + CSRF | Create a `flg_` token |
 | POST | `/settings/tokens/:id/revoke` | owner + CSRF | Revoke a token |
 | POST | `/notifications/read` | approved + CSRF | Mark notifications read |
 | GET | `/admin` | admin / super admin | Scoped pending users, quotas, jobs and audit (admins see themselves and normal users only) |
-| GET | `/admin/metrics` | owner | Product funnel, success rate, job cost, team participation, events |
 | POST | `/admin/users/:id/approve` | admin + CSRF | Approve |
 | POST | `/admin/users/:id/reject` | admin + CSRF | Reject |
 | POST | `/admin/users/:id/quota` | admin / super admin + CSRF | Set quota in CNY; unlimited is super-admin-only |
@@ -111,6 +108,76 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | POST | `/admin/platform/resume` | admin + CSRF | Clear the platform stop and report the repositories the next tick will consider; it re-enqueues nothing |
 | GET | `/approve/:token` | token | Confirmation page |
 | POST | `/approve/:token` | token | Apply approve/reject |
+| GET | `/actions/:id` | approved | One action item assigned to the viewer |
+| POST | `/actions/:id/resolve` | approved + CSRF | Resolve an action item |
+| GET | `/admin/deployments` | admin | Deployment history: the recorded promotions and rollbacks, newest first |
+| POST | `/admin/deployments/promote` | admin + CSRF | Record a promotion of one environment to a commit |
+| POST | `/admin/deployments/rollback` | admin + CSRF | Record a rollback of one environment to an earlier commit |
+| GET | `/admin/export/audit.csv` | admin | Export the audit rows the search matched; a result above the row cap is refused instead of streamed |
+| GET | `/admin/export/jobs.csv` | admin | Export the job rows the search matched; a result above the row cap is refused instead of streamed |
+| GET | `/admin/jobs/:jobId` | admin | Support view of one job, limited to the users the viewer may see |
+| GET | `/admin/notifications` | superadmin | Notification outbox page, filtered by state and transport |
+| POST | `/admin/notifications/:id/resend` | superadmin + CSRF | Resend one outbox row; a delivery that is not failed is refused |
+| GET | `/admin/product` | superadmin | Loop statistics: funnel, delivery efficiency, cost and team participation (`?window=7 or 30`) |
+| GET | `/admin/product.csv` | superadmin | The same loop statistics as CSV; `404` when the statistics switch is off |
+| POST | `/admin/release` | superadmin + CSRF, destructive rate limit | One-click release: needs `RELEASE_DISPATCH_TOKEN`, a CSRF token and a recent sign-in |
+| GET | `/admin/search` | admin | Cross-user audit and job search, limited to the users the viewer may see |
+| GET | `/admin/trials` | admin | Trial queue: the requesting users and their trial state (`?trial=...`) |
+| GET | `/admin/users` | admin | Redirect to the user section of `/admin` |
+| GET | `/admin/users/:id` | admin | Support view of one user; writes an `admin.support_view` audit row |
+| GET | `/admin/users/:id/delete` | superadmin | Confirmation page before an account is deleted |
+| POST | `/admin/users/:id/delete` | superadmin + CSRF, destructive rate limit | Delete an account once the confirmation text matches; the preview answers `403 PREVIEW_READ_ONLY` |
+| POST | `/admin/users/:id/resend-approval` | admin + CSRF | Resend the approval mail for one pending user |
+| GET | `/api/admin/deployments` | admin | The same deployment history as JSON; the read-only preview answers `403 PREVIEW_READ_ONLY` |
+| GET | `/api/auth/me` | approved | The signed-in viewer as JSON, with `cache-control: no-store` |
+| GET | `/api/feedback/:ref` | triage token | The feedback, the error report and the event list of one reference, read with a triage token |
+| POST | `/api/feedback/:ref/triage` | triage token | Record a triage decision on one feedback reference |
+| POST | `/api/inbound/email` | inbound email secret | Inbound reply mail from the configured relay; `503` when no secret is configured |
+| POST | `/api/repos/:id/chief/message` | owner + CSRF | Hand one message from the team console to the repository's running instance |
+| GET | `/auth/dev` | public, development only | Development sign-in; `404` in production and when no dev login is configured |
+| GET | `/density/:mode` | public | Remember the `comfortable` or `compact` density and redirect back |
+| POST | `/errors/:ref/report` | public, error-report rate limit | Send one error report after the authorization checkbox; an unknown reference answers `404` |
+| POST | `/feedback` | approved + CSRF, feedback rate limit | Store one feedback note about the page it was sent from |
+| GET | `/healthz` | public | Liveness and readiness answer used by the deploy; it needs no session |
+| GET | `/lang/:locale` | public | Remember one supported locale and redirect to `?next` |
+| GET | `/pending` | session | Pending approval page with the queue position; an approved viewer is sent to `/dashboard` |
+| GET | `/repos` | approved | Start the GitHub App install flow, or the dashboard anchor when no App is configured |
+| GET | `/repos/:id/:action` | owner | A repository tab that is not its own route; redirects to `/repos/:id` |
+| POST | `/repos/:id/jobs/:jobId/ack-rule-change` | maintainer + CSRF | Acknowledge a rule change before the job continues |
+| POST | `/repos/:id/jobs/:jobId/decision` | owner + CSRF | Record a maintainer decision on a job question |
+| POST | `/repos/:id/jobs/:jobId/priority` | owner + CSRF | Change the priority of a queued job |
+| POST | `/repos/:id/jobs/:jobId/red-test` | owner + CSRF | Submit the red-test evidence a job produced |
+| POST | `/repos/:id/jobs/:jobId/relations` | owner + CSRF | Record the duplicate or superseded relations of a job |
+| GET | `/repos/:id/jobs/:jobId/replay` | owner | Replay page for a finished job; the same document as `replay.json` |
+| POST | `/repos/:id/jobs/:jobId/revise-plan` | owner + CSRF | Ask for a revised plan with the reviewer's feedback |
+| GET | `/repos/:id/memory` | owner | Repository memory entries and their versions, filtered by the viewer's role |
+| POST | `/repos/:id/memory` | owner + CSRF | Propose or record one repository memory entry |
+| POST | `/repos/:id/memory/:key/accept` | owner + CSRF | Accept a proposed memory version |
+| POST | `/repos/:id/memory/:key/reject` | owner + CSRF | Reject a proposed memory version |
+| POST | `/repos/:id/models/apply` | maintainer + CSRF | Apply the selected model set; a retired model is refused |
+| POST | `/repos/:id/release` | owner + CSRF, destructive rate limit | Create a release for the repository |
+| GET | `/repos/:id/release-readiness` | owner | Release readiness: the version, the changelog state and the checks that run before a tag |
+| POST | `/repos/:id/release-readiness/tag` | owner + CSRF, destructive rate limit | Create the release tag once the readiness report agrees |
+| POST | `/repos/:id/releases/:releaseId/analyze` | owner + CSRF | Ask the model for a release-note analysis of one stored release |
+| POST | `/repos/:id/releases/:releaseId/check` | owner + CSRF | Re-run the checks of one stored release |
+| GET | `/repos/:id/rules` | maintainer | Rule overrides page; anyone who is not the maintainer gets `403 MAINTAINER_ONLY` |
+| POST | `/repos/:id/rules/delete` | maintainer + CSRF | Delete one rule override |
+| POST | `/repos/:id/schedule/run-now` | owner + CSRF | Run the schedule once now, without waiting for the next instant |
+| POST | `/repos/:id/security-findings/:findingId/dismiss` | owner + CSRF | Dismiss one security finding |
+| POST | `/repos/:id/security-findings/:findingId/fix` | owner + CSRF | Queue a fix job for one security finding |
+| GET | `/repos/:id/settings` | owner | Redirect to the settings tab of `/repos/:id` |
+| POST | `/repos/:id/skill-source` | owner + CSRF, destructive rate limit | Set the skill-bundle source; it changes what a later job may load |
+| GET | `/repos/:id/strategy` | owner | The repository's strategy pointers and bundles |
+| POST | `/repos/:id/strategy` | owner + CSRF | Save, select or drop a strategy bundle |
+| POST | `/repos/:id/team/answer` | owner + CSRF | Answer a team question that is waiting on a person |
+| POST | `/repos/:id/team/stop` | owner + CSRF, expensive rate limit | Stop every working team session, hard where the instance answers and as a request everywhere else |
+| POST | `/repos/:id/triage` | owner + CSRF | Queue a triage job for one issue |
+| GET | `/search` | approved | Search the viewer's own repositories, jobs and work items |
+| POST | `/settings/appearance` | approved + CSRF | Save the appearance preferences: theme, density and locale |
+| POST | `/settings/sessions/:hash/revoke` | approved + CSRF | Revoke one session of the viewer |
+| POST | `/settings/sessions/revoke-others` | approved + CSRF | Revoke every other session of the viewer |
+| POST | `/settings/sessions/rotate` | approved + CSRF | Rotate the viewer's session secret |
+| GET | `/theme/:mode` | public | Remember the `light`, `dark` or `system` theme and redirect to `?next` |
 
 ## Management commands (internal)
 
@@ -203,6 +270,13 @@ same words as the model gateway because both read the same authenticator
 A token's scope is its whole capability. `gateway` reaches `/v1/models` and
 `/v1/chat/completions`; `jobs:read` reaches `/api/v1/jobs`. Neither substitutes
 for the other, and `/settings` mints both.
+
+Routes on this surface:
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/v1/jobs` | `flg_` token, scope `jobs:read` | The caller's own jobs, newest first |
+| GET | `/api/v1/openapi.json` | public | The OpenAPI document for the v1 surface |
 
 ### `GET /api/v1/jobs`
 
@@ -339,6 +413,11 @@ repository ownership, fetches the DSH cookie server-side, strips upstream
 `Set-Cookie`/CSP/frame headers, rewrites the HTML title/base and injects the
 Fledge brand, and proxies WebSocket upgrades. The raw DSH token is never sent to
 the browser.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| ALL | `/repos/:id/workspace/app` | owner | Same-origin proxy to the per-repository instance for every method; it strips upstream `Set-Cookie` and CSP headers and drops the raw instance token |
+| ALL | `/repos/:id/workspace/app/*` | owner | The same proxy for the instance's assets and API, including WebSocket upgrades |
 
 ## Team endpoints
 
@@ -504,6 +583,13 @@ row and moves no clock.
 ## Job endpoints
 
 These are called by the FlyBot bridge/agent, not by a browser.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/jobs/:id/context` | bearer callback secret | The job context document the bridge reads before it starts |
+| GET | `/api/jobs/:id/credential` | bearer callback secret | One short-lived repository credential for the job |
+| POST | `/api/jobs/:id/memory` | bearer callback secret | The memory entry the bridge writes for the job |
+| POST | `/api/jobs/:id/callback` | bearer callback secret | Progress and the terminal decision the bridge reports for the job |
 
 ### `GET /api/jobs/:id/credential`
 
@@ -1027,7 +1113,7 @@ keep a stale correction signing.
 | POST | `/settings/providers/:id/delete` | approved + CSRF | Delete a provider and its models |
 | POST | `/settings/providers/:id/discover` | approved + CSRF | Read the provider's `/v1/models` list from Fledge |
 | POST | `/settings/providers/:id/models/bulk` | approved + CSRF | Add selected discovered models, testing each before saving |
-| POST | `/settings/providers/:id/models` | approved + CSRF | Run a 1-token test from Fledge and save the model only on success |
+| POST | `/settings/providers/:id/models` | approved + CSRF | Run a 1-token test from Fledge and save the model only on success; there is no `/settings/model` form post |
 | POST | `/settings/providers/:id/models/:modelId/delete` | approved + CSRF | Delete a provider model |
 | POST | `/admin/users/:id/private-models` | superadmin + CSRF | Grant or revoke the private/HTTP model permission for a user |
 
