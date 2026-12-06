@@ -34,14 +34,18 @@ export function normalisePath(path: string): string {
   return segments.join('/') || '/'
 }
 
-/** Every route `src/app.ts` registers, as `METHOD /normalised/path`. */
-export function registeredRoutes(source = APP_SOURCE): Set<string> {
+/**
+ * Every route the app registers, as the method and the path as written. The
+ * path is kept raw here so a failure can be reported with the shape the reader
+ * must copy — `:id`, not the normalised `:`.
+ */
+export function registeredEntries(source = APP_SOURCE): Array<{ method: string; path: string }> {
   const text = withoutComments(source)
   // `app.route({ method, url })` keeps the method in an object, which this
   // reader cannot read; refuse it instead of skipping a route silently.
   if (/app\.route\s*\(/.test(text)) throw new Error('the checker cannot read app.route(...); teach registeredRoutes or register with a verb')
 
-  const routes = new Set<string>()
+  const entries: Array<{ method: string; path: string }> = []
   // Both quote styles are read: a route is a route whichever quote the author
   // used, and a reader that only understands one style reports the other as
   // "not a route" (#1293).
@@ -50,7 +54,7 @@ export function registeredRoutes(source = APP_SOURCE): Set<string> {
     const path = match[2] ?? ''
     if (form === 'all') {
       // `app.all` answers every method, so a document row for any of them is served.
-      for (const method of METHODS) routes.add(`${method} ${normalisePath(path)}`)
+      for (const method of METHODS) entries.push({ method, path })
       continue
     }
     if (!VERB_FORMS.has(form)) {
@@ -59,20 +63,51 @@ export function registeredRoutes(source = APP_SOURCE): Set<string> {
       if (path.startsWith('/')) throw new Error(`the checker cannot read app.${form}('${path}'); teach registeredRoutes or drop the form`)
       continue
     }
-    routes.add(`${form.toUpperCase()} ${normalisePath(path)}`)
+    entries.push({ method: form.toUpperCase(), path })
   }
-  return routes
+  return entries
 }
 
-/** The `| METHOD | \`path\` |` rows of the endpoint table. */
+/** Every route the app registers, as `METHOD /normalised/path`. */
+export function registeredRoutes(source = APP_SOURCE): Set<string> {
+  return new Set(registeredEntries(source).map((entry) => `${entry.method} ${normalisePath(entry.path)}`))
+}
+
+/**
+ * The `| METHOD | \`path\` |` rows of the endpoint table.
+ *
+ * `| * |` is the row an `app.all(...)` registration gets: one line for five
+ * verbs, which is how `/repos/:id/workspace/app*` has always been written. It
+ * expands here, so a documented `app.all` route is not read back as five
+ * missing ones — the single row already says every method is answered.
+ */
 export function documentedRoutes(markdown = API_DOC): Array<{ method: string; path: string }> {
   const rows: Array<{ method: string; path: string }> = []
   for (const line of markdown.split('\n')) {
-    const match = /^\|\s*(GET|POST|PUT|PATCH|DELETE)\s*\|\s*`([^`]+)`\s*\|/.exec(line)
+    // The verbs are read with or without the backticks the `| \`*\` |` row uses.
+    const match = /^\|\s*`?(GET|POST|PUT|PATCH|DELETE|\*)`?\s*\|\s*`([^`]+)`\s*\|/.exec(line)
     if (match === null) continue
-    rows.push({ method: match[1] as string, path: (match[2] as string).trim() })
+    const methods = match[1] === '*' ? METHODS : [match[1] as string]
+    for (const method of methods) rows.push({ method, path: (match[2] as string).trim() })
   }
   return rows
+}
+
+/**
+ * One line per registration with no row: `missing-row: METHOD path`. The other
+ * direction (`undocumentedRoutes`) catches a row the app does not serve; this
+ * one catches a served route an operator cannot discover.
+ */
+export function missingRows(markdown = API_DOC, source = APP_SOURCE): string[] {
+  const rows = documentedRoutes(markdown)
+  const documented = new Set(rows.map((row) => `${row.method} ${normalisePath(row.path)}`))
+  const missing: string[] = []
+  for (const entry of registeredEntries(source)) {
+    if (documented.has(`${entry.method} ${normalisePath(entry.path)}`)) continue
+    if (missing.includes(`missing-row: ${entry.method} ${entry.path}`)) continue
+    missing.push(`missing-row: ${entry.method} ${entry.path}`)
+  }
+  return missing.sort()
 }
 
 /** One line per row the app does not serve: `undocumented-route: METHOD path`. */
