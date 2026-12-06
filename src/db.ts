@@ -1,4 +1,5 @@
 import { SqliteDialect } from './db/sqlite.js'
+import { Users } from './db/users.js'
 import { sweepOrphans, type OrphanSweepResult } from './db/orphans.js'
 import { REVIEW_ROUTING_DDL, migrateReviewRoutingColumns } from './db/reviewRouting.js'
 import type { SqlDialect } from './db/dialect.js'
@@ -2808,6 +2809,8 @@ export class Store {
   private readonly dialect: SqlDialect
   private readonly slowQueryMs: number
   private closed = false
+  /** #1224: the users/identity facade this class delegates to. */
+  readonly users = new Users(this)
 
   constructor(path: string, options: { slowQueryMs?: number } = {}) {
     this.slowQueryMs = Math.max(0, options.slowQueryMs ?? DEFAULT_SLOW_QUERY_MS)
@@ -3450,7 +3453,7 @@ export class Store {
   migrateIdentity(): IdentityMigrationReport {
     return this.transaction(() => {
       const at = nowIso()
-      for (const user of this.all<UserRow>('SELECT * FROM users')) this.ensureIdentityForUser(user, at)
+      for (const user of this.users.listUsers()) this.ensureIdentityForUser(user, at)
       for (const repo of this.all<RepoRow>('SELECT * FROM repos')) this.ensureIdentityForRepo(repo, at)
       const report: IdentityMigrationReport = {
         version: 1,
@@ -3541,64 +3544,15 @@ export class Store {
     isAdmin: boolean
     isSuperAdmin?: boolean
     initialQuotaCny: number
-  }): UserRow {
-    const existing = this.userByGithubId(input.githubId)
-    const at = nowIso()
-    const role = input.isSuperAdmin === true ? 'superadmin' : input.isAdmin ? 'admin' : undefined
-    if (existing !== undefined) {
-      this.run(
-        'UPDATE users SET login=?, name=?, email=?, avatar_url=?, last_login_at=?, role=? WHERE id=?',
-        input.login,
-        input.name,
-        input.email,
-        input.avatarUrl,
-        at,
-        role ?? existing.role,
-        existing.id,
-      )
-      const updated = this.userById(existing.id)!
-      this.ensureIdentityForUser(updated)
-      return updated
-    }
-    const privileged = role !== undefined
-    this.run(
-      `INSERT INTO users (id, github_id, login, name, email, avatar_url, status, role, quota_cny, quota_used_usd, created_at, approved_at, approved_by, last_login_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-      input.id,
-      input.githubId,
-      input.login,
-      input.name,
-      input.email,
-      input.avatarUrl,
-      privileged ? 'approved' : 'onboarding',
-      role ?? 'user',
-      input.initialQuotaCny,
-      at,
-      privileged ? at : null,
-      privileged ? 'system' : null,
-      at,
-    )
-    const created = this.userById(input.id)!
-    this.ensureIdentityForUser(created)
-    return created
-  }
+  }): UserRow { return this.users.upsertGithubUser(input) }
 
-  userById(id: string): UserRow | undefined {
-    return this.get<UserRow>('SELECT * FROM users WHERE id = ?', id)
-  }
+  userById(id: string): UserRow | undefined { return this.users.userById(id) }
 
-  userByGithubId(githubId: number): UserRow | undefined {
-    return this.get<UserRow>('SELECT * FROM users WHERE github_id = ?', githubId)
-  }
+  userByGithubId(githubId: number): UserRow | undefined { return this.users.userByGithubId(githubId) }
 
-  userByLogin(login: string): UserRow | undefined {
-    return this.get<UserRow>('SELECT * FROM users WHERE lower(login) = lower(?)', login)
-  }
+  userByLogin(login: string): UserRow | undefined { return this.users.userByLogin(login) }
 
-  listUsers(status?: UserStatus): UserRow[] {
-    if (status === undefined) return this.all<UserRow>('SELECT * FROM users ORDER BY created_at DESC')
-    return this.all<UserRow>('SELECT * FROM users WHERE status = ? ORDER BY created_at DESC', status)
-  }
+  listUsers(status?: UserStatus): UserRow[] { return this.users.listUsers(status) }
 
   // The newest failed approval-mail attempt per user. The admin page compares it
   // with users.approval_sent_at, which only a successful send sets, so a later
@@ -3610,17 +3564,7 @@ export class Store {
     return new Map(rows.filter((row) => row.user_id !== null).map((row) => [row.user_id as string, row.at]))
   }
 
-  setUserStatus(id: string, status: UserStatus, by: string): void {
-    const at = status === 'approved' ? nowIso() : null
-    this.run(
-      'UPDATE users SET status = ?, approved_at = COALESCE(?, approved_at), approved_by = ?, reviewed_at = ? WHERE id = ?',
-      status,
-      at,
-      by,
-      nowIso(),
-      id,
-    )
-  }
+  setUserStatus(id: string, status: UserStatus, by: string): void { return this.users.setUserStatus(id, status, by) }
 
   submitApplication(
     id: string,
@@ -3632,38 +3576,9 @@ export class Store {
       ip: string | null
       userAgent: string | null
     },
-  ): boolean {
-    const at = nowIso()
-    const result = this.dialect
-      .prepare(
-        `UPDATE users SET status = 'pending', disclaimer_name = ?, disclaimer_version = ?, disclaimer_accepted_at = ?,
-         security_version = ?, security_accepted_at = ?, agreement_hash = ?, application_submitted_at = ?,
-         application_ip = ?, application_ua = ? WHERE id = ? AND status = 'onboarding'`,
-      )
-      .run(
-        input.name,
-        input.disclaimerVersion,
-        at,
-        input.securityVersion,
-        at,
-        input.agreementHash,
-        at,
-        input.ip,
-        input.userAgent,
-        id,
-      )
-    return Number(result.changes) > 0
-  }
+  ): boolean { return this.users.submitApplication(id, input) }
 
-  queuePosition(id: string): number | null {
-    const user = this.userById(id)
-    if (user === undefined || user.status !== 'pending') return null
-    const row = this.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM users WHERE status = 'pending' AND COALESCE(application_submitted_at, created_at) < COALESCE(?, created_at)",
-      user.application_submitted_at,
-    )
-    return Number(row?.n ?? 0) + 1
-  }
+  queuePosition(id: string): number | null { return this.users.queuePosition(id) }
 
   // #279: the preview-trial sweep (#265) writes a `trial.expired` audit row, and
   // the admin console had no read path for it. One query, because the view needs
@@ -3908,56 +3823,28 @@ export class Store {
     return { repos: Number(row?.repos ?? 0), jobs: Number(row?.jobs ?? 0), lastJobAt: row?.last_job_at ?? null }
   }
 
-  pendingTotal(): number {
-    const row = this.get<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE status = 'pending'")
-    return Number(row?.n ?? 0)
-  }
+  pendingTotal(): number { return this.users.pendingTotal() }
 
-  markApprovalSent(id: string): void {
-    this.run('UPDATE users SET approval_sent_at = ? WHERE id = ?', nowIso(), id)
-  }
+  markApprovalSent(id: string): void { return this.users.markApprovalSent(id) }
 
-  setUserRole(id: string, role: UserRole): void {
-    this.run('UPDATE users SET role = ? WHERE id = ?', role, id)
-  }
+  setUserRole(id: string, role: UserRole): void { return this.users.setUserRole(id, role) }
 
-  ensureSuperadmin(login: string): void {
-    if (login === '') return
-    this.run("UPDATE users SET role = 'superadmin' WHERE lower(login) = lower(?) AND role != 'superadmin'", login)
-  }
+  ensureSuperadmin(login: string): void { return this.users.ensureSuperadmin(login) }
 
-  setUserQuota(id: string, quotaCny: number): void {
-    this.run('UPDATE users SET quota_cny = ? WHERE id = ?', quotaCny, id)
-  }
+  setUserQuota(id: string, quotaCny: number): void { return this.users.setUserQuota(id, quotaCny) }
 
-  setUserQuotaUnlimited(id: string, unlimited: boolean): void {
-    this.run('UPDATE users SET quota_unlimited = ? WHERE id = ?', unlimited ? 1 : 0, id)
-  }
+  setUserQuotaUnlimited(id: string, unlimited: boolean): void { return this.users.setUserQuotaUnlimited(id, unlimited) }
 
-  setEmailJobUpdates(id: string, enabled: boolean): void {
-    this.run('UPDATE users SET email_job_updates = ? WHERE id = ?', enabled ? 1 : 0, id)
-  }
+  setEmailJobUpdates(id: string, enabled: boolean): void { return this.users.setEmailJobUpdates(id, enabled) }
 
-  setEmailDailyDigest(id: string, enabled: boolean): void {
-    this.run('UPDATE users SET email_daily_digest = ? WHERE id = ?', enabled ? 1 : 0, id)
-  }
+  setEmailDailyDigest(id: string, enabled: boolean): void { return this.users.setEmailDailyDigest(id, enabled) }
 
-  setEmailJobSuccess(id: string, enabled: boolean): void {
-    this.run('UPDATE users SET email_job_success = ? WHERE id = ?', enabled ? 1 : 0, id)
-  }
+  setEmailJobSuccess(id: string, enabled: boolean): void { return this.users.setEmailJobSuccess(id, enabled) }
 
   // #1069: both nil/empty is the off state, and a half window never persists.
-  setUserQuietHours(id: string, start: string | null, end: string | null): void {
-    const isOff = start === null || start === '' || end === null || end === ''
-    this.run(
-      'UPDATE users SET quiet_hours_start = ?, quiet_hours_end = ? WHERE id = ?',
-      isOff ? null : start, isOff ? null : end, id,
-    )
-  }
+  setUserQuietHours(id: string, start: string | null, end: string | null): void { return this.users.setUserQuietHours(id, start, end) }
 
-  setNotifyEmail(id: string, email: string | null): void {
-    this.run('UPDATE users SET notify_email = ? WHERE id = ?', email, id)
-  }
+  setNotifyEmail(id: string, email: string | null): void { return this.users.setNotifyEmail(id, email) }
 
   saveInstallation(input: { installationId: number; userId: string; accountLogin: string; accountType: string }): void {
     this.run(
@@ -4000,9 +3887,7 @@ export class Store {
     this.run('DELETE FROM github_installations WHERE installation_id = ?', installationId)
   }
 
-  addUserUsage(id: string, usd: number): void {
-    this.run('UPDATE users SET quota_used_usd = quota_used_usd + ? WHERE id = ?', usd, id)
-  }
+  addUserUsage(id: string, usd: number): void { return this.users.addUserUsage(id, usd) }
 
   addJobCost(id: string, usd: number): void {
     this.run('UPDATE jobs SET cost_usd = cost_usd + ? WHERE id = ?', usd, id)
@@ -4266,76 +4151,24 @@ export class Store {
   // #543: a gate session is the proposal and the human decision, never a
   // repository write. `plan_json` is the canonical plan that `plan_hash` covers,
   // so a later gate-PR slice can refuse a plan edited after confirmation.
-  createGateSession(input: GateSessionInput): GateSessionRow {
-    const at = nowIso()
-    this.run(
-      `INSERT INTO gate_sessions
-        (id, repo_id, status, base_sha, plan_json, plan_hash, confirmed_by, confirmed_at, pr_url, branch, error_code, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      input.id,
-      input.repoId,
-      input.status,
-      input.baseSha,
-      input.planJson,
-      input.planHash,
-      input.confirmedBy ?? null,
-      input.confirmedAt ?? null,
-      input.prUrl ?? null,
-      input.branch ?? null,
-      input.errorCode ?? null,
-      at,
-      at,
-    )
-    return this.getGateSession(input.id)!
-  }
+  createGateSession(input: GateSessionInput): GateSessionRow { return this.users.createGateSession(input) }
 
-  getGateSession(id: string): GateSessionRow | undefined {
-    return this.get<GateSessionRow>('SELECT * FROM gate_sessions WHERE id = ?', id)
-  }
+  getGateSession(id: string): GateSessionRow | undefined { return this.users.getGateSession(id) }
 
-  getGateSessionForRepo(repoId: string, id: string): GateSessionRow | undefined {
-    return this.get<GateSessionRow>('SELECT * FROM gate_sessions WHERE repo_id = ? AND id = ?', repoId, id)
-  }
+  getGateSessionForRepo(repoId: string, id: string): GateSessionRow | undefined { return this.users.getGateSessionForRepo(repoId, id) }
 
   updateGateSession(
     id: string,
     patch: Partial<Pick<GateSessionRow, 'status' | 'confirmed_by' | 'confirmed_at' | 'pr_url' | 'branch' | 'error_code' | 'plan_json' | 'plan_hash'>>,
-  ): GateSessionRow | undefined {
-    const keys = Object.keys(patch) as Array<keyof typeof patch>
-    if (keys.length === 0) return this.getGateSession(id)
-    const assignments = keys.map((key) => `${key} = ?`)
-    this.run(
-      `UPDATE gate_sessions SET ${assignments.join(', ')}, updated_at = ? WHERE id = ?`,
-      ...keys.map((key) => patch[key] ?? null),
-      nowIso(),
-      id,
-    )
-    return this.getGateSession(id)
-  }
+  ): GateSessionRow | undefined { return this.users.updateGateSession(id, patch) }
 
   // #543: creating the gate pull request must happen once per confirmed plan,
   // even when two requests arrive together. The compare-and-set is one SQL
   // statement, so exactly one caller wins the transition and the loser reads no
   // row; a read-then-update here would let both callers open a PR.
-  claimGateSession(id: string, from: GateSessionStatus, to: GateSessionStatus): GateSessionRow | undefined {
-    const changed = this.runChanges(
-      'UPDATE gate_sessions SET status = ?, updated_at = ? WHERE id = ? AND status = ?',
-      to,
-      nowIso(),
-      id,
-      from,
-    )
-    if (changed === 0) return undefined
-    return this.getGateSession(id)
-  }
+  claimGateSession(id: string, from: GateSessionStatus, to: GateSessionStatus): GateSessionRow | undefined { return this.users.claimGateSession(id, from, to) }
 
-  listGateSessionsForRepo(repoId: string, limit = 50): GateSessionRow[] {
-    return this.all<GateSessionRow>(
-      'SELECT * FROM gate_sessions WHERE repo_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
-      repoId,
-      limit,
-    )
-  }
+  listGateSessionsForRepo(repoId: string, limit = 50): GateSessionRow[] { return this.users.listGateSessionsForRepo(repoId, limit) }
 
   // #542: intake only. The insert conflicts on (repo, run, attempt) so a
   // redelivered webhook or a restarted process cannot record the same failure
@@ -5678,9 +5511,7 @@ export class Store {
   // say no repository is waiting while the alert lists one the dispatcher has
   // just cleared as `user_not_ready` or `instance_not_ready`. Both readiness
   // halves live here, and the dispatcher calls this instead of repeating them.
-  userReadyForScheduling(userId: string): boolean {
-    return this.userById(userId)?.status === 'approved'
-  }
+  userReadyForScheduling(userId: string): boolean { return this.users.userReadyForScheduling(userId) }
 
   instanceReadyForScheduling(repoId: string, instancesManaged: boolean): boolean {
     // An installation without a bridge image does not manage instances at all,
@@ -5813,44 +5644,21 @@ export class Store {
     return alerts.sort((a, b) => (rank[a.level] ?? 9) - (rank[b.level] ?? 9))
   }
 
-  setUserGithubToken(id: string, encrypted: string | null, scopes = ''): void {
-    this.run('UPDATE users SET github_token_enc = ?, github_token_scopes = ? WHERE id = ?', encrypted, scopes, id)
-  }
+  setUserGithubToken(id: string, encrypted: string | null, scopes = ''): void { return this.users.setUserGithubToken(id, encrypted, scopes) }
 
-  setUserOwnModel(id: string, baseUrl: string | null, keyEnc: string | null, model: string | null): void {
-    this.run('UPDATE users SET own_llm_base_url = ?, own_llm_key_enc = ?, own_llm_model = ? WHERE id = ?', baseUrl, keyEnc, model, id)
-  }
+  setUserOwnModel(id: string, baseUrl: string | null, keyEnc: string | null, model: string | null): void { return this.users.setUserOwnModel(id, baseUrl, keyEnc, model) }
 
-  setUserAllowPrivateModels(id: string, allow: boolean): void {
-    this.run('UPDATE users SET allow_private_models = ? WHERE id = ?', allow ? 1 : 0, id)
-  }
+  setUserAllowPrivateModels(id: string, allow: boolean): void { return this.users.setUserAllowPrivateModels(id, allow) }
 
-  listUserModels(userId: string): UserModelRow[] {
-    return this.all<UserModelRow>('SELECT * FROM user_models WHERE user_id = ? ORDER BY created_at ASC', userId)
-  }
+  listUserModels(userId: string): UserModelRow[] { return this.users.listUserModels(userId) }
 
-  userModelById(id: string, userId: string): UserModelRow | undefined {
-    return this.get<UserModelRow>('SELECT * FROM user_models WHERE id = ? AND user_id = ?', id, userId)
-  }
+  userModelById(id: string, userId: string): UserModelRow | undefined { return this.users.userModelById(id, userId) }
 
-  createUserModel(input: { id: string; userId: string; label: string; baseUrl: string; keyEnc: string; model: string; allowPrivate: boolean }): UserModelRow {
-    this.run(
-      'INSERT INTO user_models (id, user_id, label, base_url, key_enc, model, allow_private, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      input.id, input.userId, input.label, input.baseUrl, input.keyEnc, input.model, input.allowPrivate ? 1 : 0, nowIso(), nowIso(),
-    )
-    return this.get<UserModelRow>('SELECT * FROM user_models WHERE id = ?', input.id)!
-  }
+  createUserModel(input: { id: string; userId: string; label: string; baseUrl: string; keyEnc: string; model: string; allowPrivate: boolean }): UserModelRow { return this.users.createUserModel(input) }
 
-  updateUserModel(id: string, userId: string, patch: Partial<Pick<UserModelRow, 'label' | 'base_url' | 'key_enc' | 'model' | 'allow_private'>>): void {
-    const entries = Object.entries(patch).filter(([, value]) => value !== undefined)
-    if (entries.length === 0) return
-    const sets = entries.map(([key]) => `${key} = ?`).join(', ')
-    this.run(`UPDATE user_models SET ${sets}, updated_at = ? WHERE id = ? AND user_id = ?`, ...entries.map(([, value]) => value), nowIso(), id, userId)
-  }
+  updateUserModel(id: string, userId: string, patch: Partial<Pick<UserModelRow, 'label' | 'base_url' | 'key_enc' | 'model' | 'allow_private'>>): void { return this.users.updateUserModel(id, userId, patch) }
 
-  deleteUserModel(id: string, userId: string): void {
-    this.run('DELETE FROM user_models WHERE id = ? AND user_id = ?', id, userId)
-  }
+  deleteUserModel(id: string, userId: string): void { return this.users.deleteUserModel(id, userId) }
 
   listRepoModels(repoId: string): Array<UserModelRow & { is_default: number }> {
     return this.all<UserModelRow & { is_default: number }>(
@@ -5999,55 +5807,26 @@ export class Store {
     )
   }
 
-  createSession(input: { idHash: string; userId: string; expiresAt: string; recentAuthAt: string; ip: string | null; userAgent: string | null }): void {
-    this.run(
-      'INSERT INTO sessions (id_hash, user_id, created_at, expires_at, recent_auth_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      input.idHash,
-      input.userId,
-      nowIso(),
-      input.expiresAt,
-      input.recentAuthAt,
-      input.ip,
-      input.userAgent,
-    )
-  }
+  createSession(input: { idHash: string; userId: string; expiresAt: string; recentAuthAt: string; ip: string | null; userAgent: string | null }): void { return this.users.createSession(input) }
 
   /** Records a fresh GitHub re-authentication on an existing session. */
-  markRecentAuth(idHash: string, at: string = nowIso()): void {
-    this.run('UPDATE sessions SET recent_auth_at = ? WHERE id_hash = ?', at, idHash)
-  }
+  markRecentAuth(idHash: string, at: string = nowIso()): void { return this.users.markRecentAuth(idHash, at) }
 
-  getSession(idHash: string): SessionRow | undefined {
-    return this.get<SessionRow>('SELECT * FROM sessions WHERE id_hash = ? AND expires_at > ?', idHash, nowIso())
-  }
+  getSession(idHash: string): SessionRow | undefined { return this.users.getSession(idHash) }
 
-  deleteSession(idHash: string): void {
-    this.run('DELETE FROM sessions WHERE id_hash = ?', idHash)
-  }
+  deleteSession(idHash: string): void { return this.users.deleteSession(idHash) }
 
   // #356: the settings page lists a user's live sessions and revokes them. Every
   // read and every delete is scoped to `user_id`, so one user's handle can never
   // address another user's row: a wrong or foreign hash deletes nothing and the
   // caller cannot tell the two apart.
-  listSessions(userId: string): SessionRow[] {
-    return this.all<SessionRow>(
-      'SELECT * FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC',
-      userId,
-      nowIso(),
-    )
-  }
+  listSessions(userId: string): SessionRow[] { return this.users.listSessions(userId) }
 
-  deleteSessionOfUser(userId: string, idHash: string): boolean {
-    return this.runChanges('DELETE FROM sessions WHERE id_hash = ? AND user_id = ?', idHash, userId) > 0
-  }
+  deleteSessionOfUser(userId: string, idHash: string): boolean { return this.users.deleteSessionOfUser(userId, idHash) }
 
-  deleteOtherSessions(userId: string, keepIdHash: string): number {
-    return this.runChanges('DELETE FROM sessions WHERE user_id = ? AND id_hash <> ?', userId, keepIdHash)
-  }
+  deleteOtherSessions(userId: string, keepIdHash: string): number { return this.users.deleteOtherSessions(userId, keepIdHash) }
 
-  deleteExpiredSessions(): void {
-    this.run('DELETE FROM sessions WHERE expires_at <= ?', nowIso())
-  }
+  deleteExpiredSessions(): void { return this.users.deleteExpiredSessions() }
 
   createOAuthState(stateHash: string, expiresAt: string, redirectTo: string | null): void {
     this.run('INSERT INTO oauth_states (state_hash, created_at, expires_at, redirect_to) VALUES (?, ?, ?, ?)', stateHash, nowIso(), expiresAt, redirectTo)
@@ -6059,17 +5838,11 @@ export class Store {
     return row
   }
 
-  createApprovalToken(tokenHash: string, userId: string, action: 'approve' | 'reject', expiresAt: string): void {
-    this.run('INSERT INTO approval_tokens (token_hash, user_id, action, created_at, expires_at) VALUES (?, ?, ?, ?, ?)', tokenHash, userId, action, nowIso(), expiresAt)
-  }
+  createApprovalToken(tokenHash: string, userId: string, action: 'approve' | 'reject', expiresAt: string): void { return this.users.createApprovalToken(tokenHash, userId, action, expiresAt) }
 
-  findApprovalToken(tokenHash: string): ApprovalRow | undefined {
-    return this.get<ApprovalRow>('SELECT * FROM approval_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?', tokenHash, nowIso())
-  }
+  findApprovalToken(tokenHash: string): ApprovalRow | undefined { return this.users.findApprovalToken(tokenHash) }
 
-  useApprovalToken(tokenHash: string): void {
-    this.run('UPDATE approval_tokens SET used_at = ? WHERE token_hash = ?', nowIso(), tokenHash)
-  }
+  useApprovalToken(tokenHash: string): void { return this.users.useApprovalToken(tokenHash) }
 
   createRepo(input: {
     id: string
@@ -7859,38 +7632,15 @@ export class Store {
     return this.all<JobRow>("SELECT * FROM jobs WHERE status = 'queued' AND created_at < ?", beforeIso)
   }
 
-  createApiToken(input: { id: string; userId: string; kind: string; name: string; tokenHash: string; prefix: string; repoId?: string | null; scope?: string; expiresAt: string | null }): ApiTokenRow {
-    this.run(
-      'INSERT INTO api_tokens (id, user_id, kind, name, token_hash, prefix, repo_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      input.id,
-      input.userId,
-      input.kind,
-      input.name,
-      input.tokenHash,
-      input.prefix,
-      input.repoId ?? null,
-      input.scope ?? 'gateway',
-      input.expiresAt,
-      nowIso(),
-    )
-    return this.get<ApiTokenRow>('SELECT * FROM api_tokens WHERE id = ?', input.id)!
-  }
+  createApiToken(input: { id: string; userId: string; kind: string; name: string; tokenHash: string; prefix: string; repoId?: string | null; scope?: string; expiresAt: string | null }): ApiTokenRow { return this.users.createApiToken(input) }
 
-  findApiToken(tokenHash: string): ApiTokenRow | undefined {
-    return this.get<ApiTokenRow>('SELECT * FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)', tokenHash, nowIso())
-  }
+  findApiToken(tokenHash: string): ApiTokenRow | undefined { return this.users.findApiToken(tokenHash) }
 
-  touchApiToken(id: string): void {
-    this.run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowIso(), id)
-  }
+  touchApiToken(id: string): void { return this.users.touchApiToken(id) }
 
-  revokeApiToken(id: string, userId: string): void {
-    this.run('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ?', nowIso(), id, userId)
-  }
+  revokeApiToken(id: string, userId: string): void { return this.users.revokeApiToken(id, userId) }
 
-  listApiTokens(userId: string): ApiTokenRow[] {
-    return this.all<ApiTokenRow>('SELECT * FROM api_tokens WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC', userId)
-  }
+  listApiTokens(userId: string): ApiTokenRow[] { return this.users.listApiTokens(userId) }
 
   claimWebhookDelivery(deliveryId: string, event: string, action: string | null, input: { payloadJson?: string | null; repositoryFullName?: string | null; installationId?: number | null } = {}): boolean {
     const existing = this.get<{ status: string; received_at: string }>('SELECT status, received_at FROM webhook_deliveries WHERE delivery_id = ?', deliveryId)
