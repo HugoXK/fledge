@@ -22,6 +22,7 @@ import { errorClass, errorMessage } from '../lib/errorText.js'
 import { redact } from '../lib/secrets.js'
 import { isValidBranchName } from '../lib/branches.js'
 import { attributionSentence, type Attribution } from '../lib/attribution.js'
+import { automationCommentBody } from '../lib/automationComment.js'
 import { parseEvidenceJson, withPolicyHash, type Evidence } from '../lib/evidence.js'
 import { applyReport, findingId, type FindingState } from '../lib/securityFindings.js'
 import { budgetScopeWordZh, budgetStop, type BudgetScopeCandidate } from '../lib/budgetScope.js'
@@ -4149,7 +4150,6 @@ export class Jobs {
     const name = repo.upstream_name || repo.name
     const number = Number(match[1])
     const teamLabel = team ?? `${owner}/${name}`
-    const journey = attributionSentence(attribution)
     // #390: the registry decides whether this work type may merge; the repo's
     // auto-merge setting is permission, not eligibility.
     const autoMergeEnabled = repo.repo_role === 'maintainer' && repo.auto_merge === 1 && job.kind === 'iterate' && workTypeMayAutoMerge(job.work_type)
@@ -4157,31 +4157,26 @@ export class Jobs {
     // request names the model that produced the work instead of implying the
     // configured default did.
     const modelRun = parseModelRun(job.model_json)
-    const modelLine = modelRun === null || modelRun.model === null
-      ? []
-      : [`- Model: ${modelRun.model.label}${modelRun.attempts.length === 0 ? '' : ` (tried ${modelRun.attempts.map((entry) => `${entry.label} ${entry.status}`).join(', ')})`}`]
-    const providerParts = [job.provider_label, job.provider_region, job.provider_model]
-      .filter((part): part is string => part !== null && part !== '')
-      .map((part) => part.replace(/[\r\n]+/g, ' ').slice(0, 120))
-    const providerLine = providerParts.length === 0 ? [] : [`- Provider: ${providerParts.join(' · ')}`]
-    const body = [
-      '<details>',
-      `<summary>Fledge automation · ${teamLabel} · job <code>${job.id}</code> (${job.trigger}, ${job.kind})</summary>`,
-      '',
-      journey === '' ? `Produced by the ${teamLabel} team.` : `Automated run: ${journey}.`,
-      '',
-      autoMergeEnabled ? 'The maintainer enabled auto-merge for this repository; Fledge may merge only after checks pass and no changes are requested.' : 'Fledge does not merge by default; a human must review and merge.',
-      '',
-      `- Issue: ${result.issueUrl ?? 'none'}`,
-      ...modelLine,
-      ...providerLine,
-      `- Fledge job: ${this.config.baseUrl}/repos/${job.repo_id}/jobs/${job.id}`,
-      '</details>',
-    ]
+    // #1622: the body builder collapses every value it interpolates — role,
+    // model label, attempt labels, provider parts — before joining, so this call
+    // site passes the raw strings and never builds a line of its own.
+    const body = automationCommentBody({
+      teamLabel,
+      jobId: job.id,
+      trigger: job.trigger,
+      kind: job.kind,
+      journey: attributionSentence(attribution),
+      autoMergeEnabled,
+      issueUrl: result.issueUrl,
+      model: modelRun === null || modelRun.model === null ? null : { label: modelRun.model.label, attempts: modelRun.attempts.map((entry) => ({ label: entry.label, status: String(entry.status) })) },
+      providerParts: [job.provider_label, job.provider_region, job.provider_model]
+        .filter((part): part is string => part !== null && part !== ''),
+      jobUrl: `${this.config.baseUrl}/repos/${job.repo_id}/jobs/${job.id}`,
+    })
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
       const client = new GithubClient(token, this.config.github.apiBase)
-      await client.comment(owner, name, number, body.join('\n'))
+      await client.comment(owner, name, number, body)
       log.info('automation comment posted', { trace: job.id, pr: number })
     } catch (error) {
       log.warn('automation comment failed', { trace: job.id, pr: number, error: String(error) })
