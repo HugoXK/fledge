@@ -1,4 +1,4 @@
-import type { GithubClient } from '../repos/github.js'
+import type { SourceProvider } from '../repos/source.js'
 import { loadRepoRules, RulesError } from '../rules.js'
 import { redact } from '../lib/secrets.js'
 import type { ReleaseNotes, ReleaseNotesProvenance } from './notes.js'
@@ -44,7 +44,7 @@ function refusalDetail(error: unknown): string {
 // maintainer sees. A refused skill is a fallback with a reason, not a page error:
 // the release still gets its draft, built from the range.
 export async function readReleaseNotesSkill(
-  client: GithubClient,
+  client: SourceProvider,
   owner: string,
   name: string,
   commit: string,

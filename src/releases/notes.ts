@@ -1,4 +1,4 @@
-import type { GithubClient } from '../repos/github.js'
+import type { SourceProvider } from '../repos/source.js'
 
 // #546 slice 3: the draft Release is a summary of a real commit range, not a
 // placeholder sentence. Every source printed here is a commit or a merged pull
@@ -159,7 +159,7 @@ export interface ReleaseNotesClient {
 }
 
 export async function collectReleaseNotes(
-  client: ReleaseNotesClient | GithubClient,
+  client: ReleaseNotesClient | SourceProvider,
   input: { owner: string; name: string; previousTag: string | null; targetSha: string },
 ): Promise<ReleaseNotes> {
   if (input.previousTag === null) return firstReleaseNotes({ targetSha: input.targetSha })

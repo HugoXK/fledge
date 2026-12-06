@@ -67,7 +67,8 @@ import { followUpFingerprint, isCommitSha, mergeParkedFollowUp, mentionJobKey, p
 import { sweepExpiredTrials, type TrialSweepResult } from '../users/trial.js'
 import { decryptSecret, encryptSecret, randomId, randomToken, safeEqual, sha256Hex } from '../lib/secrets.js'
 import { addMinutes, nowIso } from '../lib/time.js'
-import { GithubClient, GithubError, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken } from '../repos/github.js'
+import { GithubError, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken } from '../repos/github.js'
+import { sourceForToken, type SourceProvider } from '../repos/source.js'
 import { GithubApp } from '../repos/app.js'
 import { parsePrUrl } from './prUrl.js'
 import { queueRoutedReview } from './reviewRouting.js'
@@ -928,7 +929,7 @@ export class Jobs {
     const name = repo.upstream_name || repo.name
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-      const client = new GithubClient(token, this.config.github.apiBase)
+      const client = sourceForToken(token, this.config.github.apiBase)
       let commit = preflightSha
       if (commit === null) {
         const branch = await client.getBranch(owner, name, baseBranch)
@@ -1016,7 +1017,7 @@ export class Jobs {
     if (this.runner.name !== 'flybot') return { ok: true }
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-      const client = new GithubClient(token, this.config.github.apiBase)
+      const client = sourceForToken(token, this.config.github.apiBase)
       const upstreamOwner = repo.upstream_owner || repo.owner
       const upstreamName = repo.upstream_name || repo.name
       const branch = await client.getBranch(upstreamOwner, upstreamName, baseBranch)
@@ -1048,7 +1049,7 @@ export class Jobs {
   // #366 slice 1: what changed between the previous finished run's base and this
   // one. Two bounded reads, and every way they can end short is `partial` rather
   // than a number the goal would present as complete.
-  private async temporalDelta(client: GithubClient, repoId: string, owner: string, name: string, baseSha: string): Promise<TemporalDelta> {
+  private async temporalDelta(client: SourceProvider, repoId: string, owner: string, name: string, baseSha: string): Promise<TemporalDelta> {
     // The newest finished job that recorded a base, asked as one query rather
     // than as a page of the newest rows: on a busy repository the newest twenty
     // can all be unfinished, and that must not read as a first run. A rerun at
@@ -1084,7 +1085,7 @@ export class Jobs {
     if (cached !== undefined && Date.now() - cached.at < 10 * 60_000) return { ok: true }
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-      const client = new GithubClient(token, this.config.github.apiBase)
+      const client = sourceForToken(token, this.config.github.apiBase)
       const owner = repo.upstream_owner || repo.owner
       const name = repo.upstream_name || repo.name
       const branch = await client.getBranch(owner, name, repo.upstream_default_branch || repo.default_branch)
@@ -1129,14 +1130,14 @@ export class Jobs {
   // costs no token call, and a failure is per line: the reader throws, the line
   // stays and is counted unverified rather than dropped on a failed read.
   private carryOverReader(repo: RepoRow): CarryOverReader {
-    let client: GithubClient | null = null
+    let client: SourceProvider | null = null
     return {
       read: async (link: string) => {
         const ref = parseCarryOverLink(link)
         if (ref === null) throw new Error('carry-over link is not a GitHub issue or pull request')
         if (client === null) {
           const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-          client = new GithubClient(token, this.config.github.apiBase)
+          client = sourceForToken(token, this.config.github.apiBase)
         }
         const active = client
         if (ref.kind === 'issue') {
@@ -2224,7 +2225,7 @@ export class Jobs {
   }
 
   private async pathGuardFor(
-    client: GithubClient,
+    client: SourceProvider,
     owner: string,
     name: string,
     number: number,
@@ -2274,7 +2275,7 @@ export class Jobs {
 
   private async ruleChangePaths(
     job: JobRow,
-    client: GithubClient,
+    client: SourceProvider,
     owner: string,
     name: string,
     number: number,
@@ -2295,7 +2296,7 @@ export class Jobs {
   // the repository's own import map are read at the head sha, and the result is
   // cached per (repository, sha, changed set) so a re-check pays nothing.
   private async testImpactFor(
-    client: GithubClient,
+    client: SourceProvider,
     owner: string,
     name: string,
     number: number,
@@ -2327,7 +2328,7 @@ export class Jobs {
   // The repository may name its own dependents (`{"imports": {"test/x.test.ts":
   // ["src/a.ts"]}}`). Without the file there is nothing to read imports from, so
   // only the naming convention applies and the page says which reason it had.
-  private async repoImpactImports(client: GithubClient, owner: string, name: string, sha: string): Promise<Record<string, string[]>> {
+  private async repoImpactImports(client: SourceProvider, owner: string, name: string, sha: string): Promise<Record<string, string[]>> {
     const raw = await client.getRepoFile(owner, name, IMPACT_MAP_PATH, sha).catch(() => null)
     if (raw === null || raw === '') return {}
     let parsed: unknown
@@ -2380,7 +2381,7 @@ export class Jobs {
   // list and read as clean. Adherence asks for the list itself in that case: it
   // is the input the `paths.*` clauses are about.
   private async adherenceFiles(
-    client: GithubClient,
+    client: SourceProvider,
     owner: string,
     name: string,
     number: number,
@@ -2426,7 +2427,7 @@ export class Jobs {
     const { owner, name, number } = parsed.ref
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-      const client = new GithubClient(token, this.config.github.apiBase)
+      const client = sourceForToken(token, this.config.github.apiBase)
       const pr = await client.getPullRequest(owner, name, number)
       const checks = await client.listCheckRuns(owner, name, pr.headSha)
       const combined = await client.getCombinedStatus(owner, name, pr.headSha)
@@ -2542,7 +2543,7 @@ export class Jobs {
   // does not invent a risk, and only a concrete one stops the call below.
   private async adversarialPass(
     job: JobRow,
-    client: GithubClient,
+    client: SourceProvider,
     owner: string,
     name: string,
     pr: { number: number; headSha: string; base: string; changedFiles: number },
@@ -2868,7 +2869,7 @@ export class Jobs {
     const { owner, name, number } = parsed.ref
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-      const client = new GithubClient(token, this.config.github.apiBase)
+      const client = sourceForToken(token, this.config.github.apiBase)
       const pr = await client.getPullRequest(owner, name, number)
       if (!manual) {
         // Auto-merge may only touch the pull request this job produced. A
@@ -3116,7 +3117,7 @@ export class Jobs {
     const parsed = parsePrUrl(repo, job.pr_url, this.config.github.apiBase)
     if (!parsed.ok) return { merged: false }
     const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-    const pr = await new GithubClient(token, this.config.github.apiBase).getPullRequest(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
+    const pr = await sourceForToken(token, this.config.github.apiBase).getPullRequest(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
     return { merged: pr.merged, ...(pr.mergeCommitSha === undefined ? {} : { sha: pr.mergeCommitSha }) }
   }
 
@@ -3206,7 +3207,7 @@ export class Jobs {
     }
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-      const client = new GithubClient(token, this.config.github.apiBase)
+      const client = sourceForToken(token, this.config.github.apiBase)
       const pr = await client.getPullRequest(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
       return pr.headSha
     } catch (error) {
@@ -4175,7 +4176,7 @@ export class Jobs {
     })
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
-      const client = new GithubClient(token, this.config.github.apiBase)
+      const client = sourceForToken(token, this.config.github.apiBase)
       await client.comment(owner, name, number, body)
       log.info('automation comment posted', { trace: job.id, pr: number })
     } catch (error) {

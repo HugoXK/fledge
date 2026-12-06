@@ -20,7 +20,7 @@ import { log } from '../lib/log.js'
 import { randomToken, redact } from '../lib/secrets.js'
 import { nowIso } from '../lib/time.js'
 import type { GithubApp } from '../repos/app.js'
-import { GithubClient } from '../repos/github.js'
+import { sourceForToken, type SourceProvider } from '../repos/source.js'
 import { repoGithubToken } from '../repos/token.js'
 import { parsePrUrl } from './prUrl.js'
 import type { EnqueueResult } from './service.js'
@@ -169,9 +169,9 @@ function githubReader(input: QueueRoutedReviewInput): RoutingReader {
   const config = input.config
   const githubApp = input.githubApp
   if (config === undefined || githubApp === undefined) throw new Error('review routing needs config and githubApp without an injected reader')
-  let client: Promise<GithubClient> | undefined
-  const clientFor = (repo: RepoRow): Promise<GithubClient> => {
-    client ??= repoGithubToken(repo, config, githubApp, input.store).then((token) => new GithubClient(token, config.github.apiBase))
+  let client: Promise<SourceProvider> | undefined
+  const clientFor = (repo: RepoRow): Promise<SourceProvider> => {
+    client ??= repoGithubToken(repo, config, githubApp, input.store).then((token) => sourceForToken(token, config.github.apiBase))
     return client
   }
   return {
