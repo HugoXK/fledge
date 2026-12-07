@@ -424,18 +424,20 @@ The tier is also raised by what a diff does, not only by the path it touches
 `test/`, adds `assert.ok(true)`/`assert(true)`, or adds an inline `<script>`
 under `public/`: changed-line coverage counts added `src/` lines, so a deleted
 assertion leaves the suite green and the percentage flat. The rules are data in
-`.github/agent/risk-rules.json` (`escalations`), and the CI risk job,
-`scripts/lib/review-gate.mjs` and `scripts/pr-lint.mjs` all classify through
-`tierForChanges` in `scripts/lib/risk.mjs`, so the computed tier, the `risk:T*`
-label and the PASS the gate demands cannot disagree. `tiers.T3.diffPatterns`
+`.github/agent/risk-rules.json` (`escalations`). `scripts/lib/review-gate.mjs`
+and `scripts/pr-lint.mjs` classify through `tierForChanges` in
+`scripts/lib/risk.mjs`, and `scripts/risk-gate.mjs`, the CI risk job, through
+`classify()`, which applies `tierForChanges` to the changed files and then to the
+`+`/`-` lines of the whole diff. So the computed tier, the `risk:T*` label and the
+PASS the gate demands cannot disagree. `tiers.T3.diffPatterns`
 raises a T2 path the same way, by identifier rather than by directory: a diff
 that touches `bridgeToken`, `decryptSecret`, `bridge_token_enc` or
 `TOKEN_ENCRYPTION_KEY` computes T3 wherever it lives — `src/flybot/**` is T2 by
 the `src/**` path rule, yet that is exactly where the bridge token is decrypted
 (#1701), and a path rule for the whole directory would label its token-free
-lifecycle code T3 too. Both halves apply the list — `tierForChanges` (what
-`pr-lint`, the review gate and the CI risk job read) and `classify` (what
-`risk-gate` and the approval line read) — so a pattern added here reaches every
+lifecycle code T3 too. Both readers apply the list — `tierForChanges` (what
+`pr-lint` and the review gate read) and `classify` (what the CI risk job and the
+approval line read) — so a pattern added here reaches every
 gate that decides a PASS, which is what keeps the computed tier, the label the
 controller mirrors and the PASS in agreement.
 
@@ -722,13 +724,13 @@ from `created_at` is refused, because an approval is written once, not edited
 into place. Tiers below T3 pass without a line; the
 tier is computed from the diff by the base copy of `scripts/lib/risk.mjs`, never
 read from a label. It is `classify()`, the same call the CI gate makes, over the
-`+`/`-` lines alone: the escalations-only half never applies the T3
-`diffPatterns`, so using it would let a T3-by-pattern tip (an added test that
-imports `node:child_process`, the `#1554` shape) clear itself. Context lines are
-stripped because a patch carries three of them and an untouched line is not a
-change. A changed file the API returned without a patch — a binary, or a diff too
-large to inline — refuses with `no-patch` and the path instead of falling
-through to T1/T2.
+`+`/`-` lines alone: both readers apply the T3 `diffPatterns` (`#1701`), so a
+T3-by-pattern tip (an added test that imports `node:child_process`, the `#1554`
+shape) is still T3 here. Context lines are stripped because a patch carries three
+of them and an untouched line is not a change. `classifyChangedFiles()` itself
+refuses a changed file the API returned without a patch — a binary, or a diff too
+large to inline — with `no-patch` and the path, instead of falling through to
+T1/T2.
 
 The pull request that introduces the check cannot decide it: the workflow reads
 the base commit, and that base predates `scripts/approval-line.mjs`. That one run
