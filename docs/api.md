@@ -696,6 +696,17 @@ same-tip deduplication for the next pass.
 `job.merge_skipped` and `merge.reconciled` keep their per-pass cadence: they are
 the evidence the reconciler is still running.
 
+A parked follow-up loses its repository the same way (#1702). Both doors now leave
+the same record: the release pass and the startup `cleanupOrphans()` sweep write
+one `trigger.follow_up_dropped` audit row with a `null` actor and a detail naming
+the repository, the setting key and `code=repo_unavailable sweep=startup`, take the
+`pending_followup_tries:` sibling with the row, and drop a key whose first segment
+is empty as `code=malformed_key` rather than throwing on startup. The tries family
+has no retention entry, so a tries row whose repository is gone is reclaimed even
+when its pending sibling was already deleted — the state a crash between the two
+deletes leaves behind. A live repository's rows are untouched, and a second sweep
+finds nothing to record.
+
 The pull request author is never a required approver, because GitHub does not let
 an author approve its own change. The author is excluded from every login the
 gate would require — the recorded owners and the recorded substitute alike — so a
