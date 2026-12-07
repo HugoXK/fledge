@@ -7324,8 +7324,10 @@ export class Store {
     // was expected: `merged` and `closed` change a job that should exist.
     if (changed === 0 && (state === 'merged' || state === 'closed')) {
       // #1707: delivery is at-least-once and the console retry re-runs a failed
-      // one, so the same transition can be processed twice. The chain records the
-      // fact, not the delivery: keep the first line and skip the repeat.
+      // one, so the same transition can be processed twice. `changes()` counts a
+      // matched row even when the value it writes is unchanged, so a re-delivered
+      // update that still matches a live job never reaches this branch; a miss
+      // matches nothing both times, and `seen` keeps that one fact to one line.
       const detail = `${prUrl} → ${state}`
       const seen = this.get<{ one: number }>('SELECT 1 AS one FROM audit_log WHERE user_id = ? AND action = ? AND detail = ? LIMIT 1', userId, 'job.pr_state_unmatched', detail)
       if (seen === undefined) this.audit(userId, 'job.pr_state_unmatched', detail)
