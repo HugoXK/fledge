@@ -3684,6 +3684,98 @@ test('a due review retry becomes one review job with retry_of and retry_attempt'
   }
 })
 
+// #1655: three of the five ways a scheduled retry is consumed deleted the row
+// and left the promise standing — the user had already been told a retry was
+// coming, and the job stayed `failed` with no successor and no record.
+// The notice that answers the promise uses one marker, so the schedule notice
+// that made the promise ("/ 将在约 N 分钟后自动重试") does not count as its answer.
+const retryDropNotice = /未能启动/
+
+async function scheduleDueRetry(store: Store, jobs: Jobs, options: { jobId: string; repoId: string; userId: string; secret: string }): Promise<string> {
+  store.createJob({ id: options.jobId, repoId: options.repoId, userId: options.userId, trigger: 'manual', goal: 'g', callbackHash: sha256Hex(options.secret), platformTokenHash: '', kind: 'iterate' })
+  store.updateJob(options.jobId, { status: 'running' })
+  await jobs.handleCallback(options.jobId, options.secret, { status: 'failed', error: 'FlyBot bridge 502' })
+  return `retry_pending:${options.jobId}`
+}
+
+test('an unreadable retry row is dropped with an audit row, a job event and a notice', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'retry-unreadable-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_retry_unreadable', userId: user.id, owner: 'o', name: 'unreadable', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_unreadable', repoId: repo.id, userId: user.id, secret: 'retry-unreadable-secret' })
+    store.setSetting(key, '{not json')
+
+    // A damaged row must not stop the pass: a second, valid row in the same pass
+    // still releases.
+    const otherRepo = store.createRepo({ id: 'repo_retry_after_damage', userId: user.id, owner: 'o', name: 'after-damage', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const otherKey = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_after_damage', repoId: otherRepo.id, userId: user.id, secret: 'retry-after-damage-secret' })
+    const pending = JSON.parse(store.getSetting(otherKey) ?? '{}') as Record<string, unknown>
+    store.setSetting(otherKey, JSON.stringify({ ...pending, dueAt: new Date(Date.now() - 1_000).toISOString() }))
+
+    await jobs.tick()
+
+    assert.equal(store.getSetting(key), undefined, 'the damaged row is consumed once')
+    const drops = store.listAudit().filter((row) => row.action === 'job.retry_dropped')
+    assert.equal(drops.length, 1, 'the drop is recorded exactly once')
+    assert.match(drops[0]?.detail ?? '', /job_retry_unreadable/)
+    assert.match(drops[0]?.detail ?? '', /unreadable/, 'the code names the cause, not an enqueue refusal')
+    assert.ok(store.listJobEvents('job_retry_unreadable').some((event) => event.kind === 'job.retry_dropped'), 'the timeline on the original job says the retry was dropped')
+    assert.equal(store.listNotifications(user.id).filter((row) => retryDropNotice.test(row.message)).length, 1, 'the user who was promised a retry is told it will not come')
+    assert.equal(store.listJobsForRepo(otherRepo.id, 10).filter((job) => job.retry_of === 'job_retry_after_damage').length, 1, 'the pass keeps going after a damaged row')
+  } finally {
+    store.close()
+  }
+})
+
+test('a retry whose repository was removed or disabled is dropped as repo_unavailable', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'retry-repo-gone-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_retry_gone', userId: user.id, owner: 'o', name: 'gone', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_gone', repoId: repo.id, userId: user.id, secret: 'retry-gone-secret' })
+    const pending = JSON.parse(store.getSetting(key) ?? '{}') as Record<string, unknown>
+    store.setSetting(key, JSON.stringify({ ...pending, dueAt: new Date(Date.now() - 1_000).toISOString() }))
+    store.updateRepo(repo.id, { enabled: 0 })
+
+    await jobs.tick()
+
+    assert.equal(store.getSetting(key), undefined, 'the row is consumed: no retry is owed on a disabled repository')
+    const drop = store.listAudit().find((row) => row.action === 'job.retry_dropped')
+    assert.ok(drop, 'the drop is recorded')
+    assert.match(drop?.detail ?? '', /job_retry_gone/)
+    assert.match(drop?.detail ?? '', /repo_unavailable/, 'the code separates it from an enqueue refusal')
+    assert.ok(store.listJobEvents('job_retry_gone').some((event) => event.kind === 'job.retry_dropped'), 'the timeline ends at the drop, not at failed')
+    assert.equal(store.listNotifications(user.id).filter((row) => retryDropNotice.test(row.message)).length, 1, 'the promise is answered with a notice')
+  } finally {
+    store.close()
+  }
+})
+
+test('a drop notice is not sent to a user who is no longer approved', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'retry-unapproved-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_retry_unapproved', userId: user.id, owner: 'o', name: 'unapproved', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_unapproved', repoId: repo.id, userId: user.id, secret: 'retry-unapproved-secret' })
+    store.setUserStatus(user.id, 'pending', 'test')
+    store.setSetting(key, '{not json')
+
+    await jobs.tick()
+
+    assert.equal(store.listAudit().filter((row) => row.action === 'job.retry_dropped').length, 1, 'the drop is still recorded')
+    assert.equal(store.listNotifications(user.id).filter((row) => retryDropNotice.test(row.message)).length, 0, 'a user who lost approval is not told about a retry')
+  } finally {
+    store.close()
+  }
+})
+
 test('a failed review schedules one retry and keeps its pull request and work item', async () => {
   const config = testConfig()
   const store = new Store(':memory:')

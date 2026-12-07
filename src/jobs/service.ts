@@ -2083,18 +2083,25 @@ export class Jobs {
       try {
         input = JSON.parse(row.value) as typeof input
       } catch {
-        this.store.deleteSetting(row.key)
+        // #1655: the row used to vanish here while the notification that
+        // promised the retry stood. The drop is now recorded where a reader
+        // looks for it, on the job the promise named.
+        this.dropRetry(row.key, jobId, 'unreadable')
         continue
       }
       if (Date.parse(input.dueAt) > Date.now()) continue
       const original = this.store.getJob(jobId)
       if (original === undefined) {
         this.store.deleteSetting(row.key)
+        // #1655: nothing left to audit against or notify, but a pass that
+        // consumed a row without saying so is how these three paths went
+        // unnoticed; this one line per consumed row is the whole record.
+        log.warn('retry row dropped: its job is gone', { jobId })
         continue
       }
       const repo = this.store.getRepo(original.repo_id)
       if (repo === undefined || repo.enabled !== 1) {
-        this.store.deleteSetting(row.key)
+        this.dropRetry(row.key, original.id, 'repo_unavailable')
         continue
       }
       if (this.store.activeJobForRepo(repo.id) !== undefined) continue
@@ -2123,6 +2130,27 @@ export class Jobs {
         this.store.audit(repo.user_id, 'job.retry_dropped', `${original.id}: ${result.code ?? (result.error === undefined ? 'unknown' : redact(result.error))}`)
       }
     }
+  }
+
+  // #1655: a scheduled retry that will not run says so the way the
+  // enqueue-refusal branch above already does — one audit row, one job event on
+  // the original, and a notice for the user the retry was promised to. The
+  // notice is skipped for a user who is no longer approved: the promise the
+  // message would answer is gone with the approval.
+  private dropRetry(key: string, jobId: string, code: 'unreadable' | 'repo_unavailable'): void {
+    this.store.deleteSetting(key)
+    const original = this.store.getJob(jobId)
+    if (original === undefined) {
+      log.warn('retry row dropped with no job to record it on', { jobId, code })
+      return
+    }
+    this.store.audit(original.user_id, 'job.retry_dropped', `${original.id}: ${code}`)
+    this.store.recordJobEvent({ jobId: original.id, repoId: original.repo_id, userId: original.user_id, kind: 'job.retry_dropped', step: original.kind, meta: code })
+    if (!this.userReadyForScheduling(original.user_id)) return
+    const reason = code === 'unreadable'
+      ? '重试记录已损坏，任务保持失败。/ its saved state was unreadable, so the job stays failed'
+      : '仓库已移除或已停用，任务保持失败。/ the repository was removed or disabled, so the job stays failed'
+    this.store.notify(original.user_id, 'job', `任务 ${original.id} 的定时重试未能启动：${reason}。`)
   }
 
   private checkRepeatedFailures(job: JobRow): void {
