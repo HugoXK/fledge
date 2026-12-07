@@ -57,27 +57,27 @@
       <div class="masthead-meta"><span><b>2</b> 个仓库</span><span><b>2</b> 个任务</span><span><b>3</b> 个未完成工作项</span></div>
     </div>
     <nav class="loop-rail" aria-label="工作循环">
-    <div class="loop-step" data-stage="connect" data-state="done"><span class="dot" aria-hidden="true"></span><span class="step-label">接入</span><span class="step-note">添加一个仓库</span></div><div class="loop-step" data-stage="goal" data-state="done"><span class="dot" aria-hidden="true"></span><span class="step-label">目标</span><span class="step-note">写下一个目标</span></div><div class="loop-step" data-stage="work" data-state="done"><span class="dot" aria-hidden="true"></span><span class="step-label">工作</span><span class="step-note">团队开一个 PR</span></div><div class="loop-step" data-stage="review" data-state="current" aria-current="step"><span class="dot" aria-hidden="true"></span><span class="step-label">审核</span><span class="step-note">打开 PR</span></div><div class="loop-step" data-stage="merge" data-state="next"><span class="dot" aria-hidden="true"></span><span class="step-label">合并</span><span class="step-note">合并后继续</span></div>
+    <div class="loop-step" data-stage="connect" data-state="done"><span class="dot" aria-hidden="true"></span><span class="step-label">接入</span><span class="step-note">添加一个仓库</span></div><div class="loop-step" data-stage="goal" data-state="done"><span class="dot" aria-hidden="true"></span><span class="step-label">目标</span><span class="step-note">写下一个目标</span></div><div class="loop-step" data-stage="work" data-state="current" aria-current="step"><span class="dot" aria-hidden="true"></span><span class="step-label">工作</span><span class="step-note">查看任务</span></div><div class="loop-step" data-stage="review" data-state="next"><span class="dot" aria-hidden="true"></span><span class="step-label">审核</span><span class="step-note">看 diff、检查和成本</span></div><div class="loop-step" data-stage="merge" data-state="next"><span class="dot" aria-hidden="true"></span><span class="step-label">合并</span><span class="step-note">合并后继续</span></div>
   </nav>
   </section>
   <div class="card notices"><h2>通知</h2><div class="notice"><span>平台额度剩余 ¥50.00；首次运行可能不够用时，建议配置自己的模型。</span><small>2026-11-15 12:00:00 UTC</small></div><div class="notice"><span>PR #742 等待合并</span><small>2026-11-15 12:00:00 UTC</small></div><form method="post" action="#" data-mock-inert onsubmit="return false;"><input type="hidden" name="csrf" value="mock-csrf" /><button class="link" type="submit">全部标为已读</button></form></div>
-  <section class="card action-card" id="next-action" data-next-action="alert" aria-labelledby="next-action-title">
+  <section class="card action-card" id="next-action" data-next-action="job" aria-labelledby="next-action-title">
     <div class="eyebrow">下一步</div>
-    <h2 id="next-action-title">PR 已打开 48 小时</h2>
-    <p class="muted">这是唯一需要你处理的事项。</p>
-    <a class="btn" href="https://github.com/HugoXK/fledge/pull/742">打开 PR</a>
+    <h2 id="next-action-title">最近一次任务失败：job_mock_failed</h2>
+    <p class="muted">bridge refused the run: FlyBot instance is still starting</p>
+    <a class="btn" href="job.html">查看任务</a>
   </section>
   <section class="card" id="decisions" aria-labelledby="decisions-title">
     <div class="eyebrow">下一步</div>
     <h2 id="decisions-title">每个仓库，一件事</h2>
     <p class="muted">按影响排序：先回答问题，再看失败的任务，然后是等待解锁的仓库，最后是现在不需要你的仓库。</p>
-    <ol class="decision-list"><li class="decision-row" data-decision="alert" data-decision-repo="repo_fledge">
+    <ol class="decision-list"><li class="decision-row" data-decision="job" data-decision-repo="repo_fledge">
         <div class="decision-main">
           <a class="decision-repo" href="repository.html">HugoXK/fledge</a>
-          <p class="decision-title">PR 已打开 48 小时</p>
-          <p class="muted">这个 PR 在等你处理。</p>
+          <p class="decision-title">这个仓库最近一次任务失败：job_mock_failed</p>
+          <p class="muted">bridge refused the run: FlyBot instance is still starting</p>
         </div>
-        <a class="link" data-decision-action href="https://github.com/HugoXK/fledge/pull/742">打开 PR</a>
+        <a class="link" data-decision-action href="job.html">查看任务</a>
       </li><li class="decision-row" data-decision="locked" data-decision-repo="repo_demo">
         <div class="decision-main">
           <a class="decision-repo" href="repository-demo.html">HugoXK/demo-app</a>
@@ -121,10 +121,7 @@
     <p class="fine" data-inbox-status role="status" aria-live="polite"></p>
   </section>
   
-  <section class="card" id="attention">
-    <div class="row between"><h2>需要处理</h2><span class="fine">只显示你自己的仓库和任务。</span></div>
-    <div class="table-scroll"><table><thead><tr><th>级别</th><th>类型</th><th>详情</th><th></th></tr></thead><tbody><tr><td><span class="badge busy">警告</span></td><td>pr_stale</td><td>HugoXK/fledge · PR 已打开 48 小时</td><td><a class="link" href="https://github.com/HugoXK/fledge/pull/742" target="_blank" rel="noreferrer">PR</a></td></tr></tbody></table></div>
-  </section>
+  
 
   <section class="card" id="delivery">
     <div class="row between">
