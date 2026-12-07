@@ -515,6 +515,87 @@ test('the export trail records free text lossily and never copies an exported ro
   }
 })
 
+// #1669: every filter value reaches `exportTrailDetail` from a query string, so a
+// hand-edited request can carry `rows=`, `scope=` or `sha256=` of its own. Only a
+// value shaped like the control that emits it may be echoed; the rest is lossy.
+test('an injected filter value cannot add rows, scope or sha256 tokens to the export trail', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const admin = makeUser(store, { login: 'echo-admin', admin: true })
+    const user = makeUser(store, { login: 'echo-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_echo', userId: user.id, owner: 'o', name: 'echo', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: 'fix', autoIterate: false, intervalMinutes: 1440 })
+    const job = store.createJob({ id: 'job_echo_failed', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'echo goal', callbackHash: 'cb-echo', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob(job.id, { status: 'failed', finished_at: new Date().toISOString() })
+    const { cookie } = sessionFor(built, admin)
+    const injectedDigest = 'a'.repeat(64)
+    const injection = `failed rows=1 scope=all sha256=${injectedDigest}`
+    const response = await built.app.inject({ method: 'GET', url: `/admin/export/jobs.csv?status=${encodeURIComponent(injection)}&kind=iterate`, headers: { cookie } })
+    assert.equal(response.statusCode, 200, 'the export itself still runs')
+    const digest = createHash('sha256').update(response.body).digest('hex')
+    const dataLines = response.body.split('\n').length - 1
+    const detail = store.searchAudit(null, { action: 'admin.jobs_export' }, 1, 0)[0]?.detail ?? ''
+    assert.equal((detail.match(/sha256=/g) ?? []).length, 1, 'the trail carries exactly one sha256 token')
+    assert.match(detail, new RegExp(`(?:^|\\s)sha256=${digest}(?:\\s|$)`), 'and it is the digest of the file actually sent')
+    assert.doesNotMatch(detail, new RegExp(injectedDigest), 'the injected digest never reaches the trail')
+    assert.equal((detail.match(/(?:^|\s)rows=/g) ?? []).length, 1, 'exactly one rows token')
+    assert.equal((detail.match(/(?:^|\s)scope=/g) ?? []).length, 1, 'exactly one scope token')
+    assert.match(detail, new RegExp(`(?:^|\\s)rows=${String(dataLines)}(?:\\s|$)`), 'and it is the real row count')
+    assert.doesNotMatch(detail, /(?:^|\s)rows=1(?:\s|$)/, 'the injected row count is gone')
+    assert.doesNotMatch(detail, /scope=all/, 'the injected scope is gone')
+    assert.doesNotMatch(detail, /status=failed rows=1/, 'the injected value is not echoed verbatim')
+
+    // The footer reads lastExportOf, so it must show the real row, not the first match.
+    const page = await built.app.inject({ method: 'GET', url: '/admin/search', headers: { cookie } })
+    assert.equal(page.statusCode, 200)
+    const footer = /<p class="fine" data-last-export>([^<]*)<\/p>/.exec(page.body)
+    assert.ok(footer !== null, 'the search page shows the last export')
+    assert.match(footer[1] ?? '', new RegExp(`(?:行数|rows) ${String(dataLines)}(?:\\s|·)`), 'the footer reads the real row count')
+    assert.match(footer[1] ?? '', new RegExp(`sha256 ${digest.slice(0, 8)}`), 'and the digest of the file it names')
+    assert.doesNotMatch(footer[1] ?? '', /(?:行数|rows) 1(?:\\s|·)/, 'never the injected row count')
+
+    // A plain value still passes through verbatim.
+    const plain = await built.app.inject({ method: 'GET', url: '/admin/export/jobs.csv?status=failed&kind=iterate', headers: { cookie } })
+    assert.equal(plain.statusCode, 200)
+    const plainDetail = store.searchAudit(null, { action: 'admin.jobs_export' }, 1, 0)[0]?.detail ?? ''
+    assert.match(plainDetail, /filters=status=failed,kind=iterate/, 'an allow-listed code is still echoed verbatim')
+
+    // Acceptance 2: the other code shapes and the calendar days stay verbatim too.
+    const priority = await built.app.inject({ method: 'GET', url: '/admin/export/jobs.csv?status=failed&priority=P1', headers: { cookie } })
+    assert.equal(priority.statusCode, 200)
+    assert.match(store.searchAudit(null, { action: 'admin.jobs_export' }, 1, 0)[0]?.detail ?? '', /filters=status=failed,priority=P1/, 'an upper-case code is still a code')
+    const ranged = await built.app.inject({ method: 'GET', url: '/admin/export/audit.csv?from=2026-12-01&to=2026-12-06', headers: { cookie } })
+    assert.equal(ranged.statusCode, 200)
+    assert.match(store.searchAudit(null, { action: 'admin.audit_export' }, 1, 0)[0]?.detail ?? '', /filters=from=2026-12-01,to=2026-12-06/, 'calendar days are still echoed verbatim')
+  } finally {
+    await built.close()
+  }
+})
+
+test('a from value that is not a calendar day cannot inject tokens either', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const admin = makeUser(store, { login: 'echo-range-admin', admin: true })
+    const { cookie } = sessionFor(built, admin)
+    const before = store.searchAudit(null, { action: 'admin.audit_export' }, 10, 0).length
+    const injection = `2026-12-01 rows=1 scope=all sha256=${'b'.repeat(64)}`
+    const refused = await built.app.inject({ method: 'GET', url: `/admin/export/audit.csv?from=${encodeURIComponent(injection)}`, headers: { cookie } })
+    assert.equal(refused.statusCode, 400, 'a from that is not a calendar day is refused, not echoed')
+    const after = store.searchAudit(null, { action: 'admin.audit_export' }, 10, 0)
+    assert.equal(after.length, before, 'a refused range writes no export trail')
+    const refusal = store.searchAudit(null, { action: 'admin.search_refused' }, 1, 0)[0]?.detail ?? ''
+    assert.match(refusal, /parameter=from/, 'the refusal names the parameter')
+    assert.match(refusal, /value=\d+ch#[0-9a-f]{8}/, 'its value is recorded lossily')
+    assert.doesNotMatch(refusal, /rows=1/, 'the refusal carries no injected token')
+    assert.doesNotMatch(refusal, new RegExp('b'.repeat(64)), 'and no injected digest')
+  } finally {
+    await built.close()
+  }
+})
+
 test('the export trail records the scope it read, not one inferred later', async () => {
   const config = testConfig()
   const store = new Store(':memory:')
