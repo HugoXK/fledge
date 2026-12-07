@@ -467,6 +467,15 @@ is active, Fledge restarts the container, waits for DSH `state` and audits
 `flybot.instance.auto_restarted`; the restart is rate-limited to once per ten
 minutes. An instance with an active job is marked failed instead of restarted.
 
+A bridge token that is missing or cannot be decrypted with the configured
+`TOKEN_ENCRYPTION_KEY` is a local configuration fault, not a container fault.
+The instance is marked failed with the cause in `last_error`
+(`bridge token missing` or `bridge token cannot be decrypted`), one
+`flybot.instance.config_error` audit row is written for that cause, and no
+docker call is made: a restart cannot produce a usable token, and the wait after
+it would fail on the same token. The instance stays failed — and its jobs stay
+blocked — until an operator restores the key or re-provisions it.
+
 ## Shutdown and recovery
 
 On `SIGTERM`/`SIGINT` Fledge stops scheduling, waits up to

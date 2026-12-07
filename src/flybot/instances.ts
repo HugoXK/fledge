@@ -142,6 +142,16 @@ export function clearStaleDshLock(dataDir: string): void {
 
 export type DockerRunner = (args: string[], timeout?: number) => Promise<string>
 
+// #1684: the sweep has two failure classes and only one of them is repaired by
+// restarting the container. This marks the other one — the bridge token the
+// deployment holds cannot be used — so `healthSweep()` can record it and stop.
+class InstanceConfigError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InstanceConfigError'
+  }
+}
+
 export class InstanceManager {
   constructor(
     private readonly store: Store,
@@ -966,17 +976,31 @@ server.listen(3081, '0.0.0.0')
     if (!response.ok) throw new Error(`bridge /job-done ${response.status}`)
   }
 
+  // #1684: a token the deployment cannot use is a local configuration fault,
+  // not a container fault. It is classified once here so `probeInstance` and
+  // `waitForDshState` cannot disagree, and so a restart is never spent on it:
+  // a restart cannot mint a token, and `waitForDshState()` would fail on the
+  // same one immediately after `docker restart`.
+  private bridgeToken(instance: RepoInstanceRow): string {
+    if (instance.bridge_token_enc === null) throw new InstanceConfigError('bridge token missing: bridge_token_enc is null')
+    try {
+      return decryptSecret(instance.bridge_token_enc, this.config.tokenEncryptionKey)
+    } catch {
+      throw new InstanceConfigError('bridge token cannot be decrypted with the configured TOKEN_ENCRYPTION_KEY')
+    }
+  }
+
   private async probeInstance(instance: RepoInstanceRow): Promise<void> {
+    // Before the network probe: a configuration fault fails the same way
+    // whether or not the container answers, and the sweep must not restart it.
+    const token = this.bridgeToken(instance)
     const response = await fetch(`http://127.0.0.1:${instance.bridge_port}/healthz`, { signal: AbortSignal.timeout(2_000) })
     if (!response.ok) throw new Error(`bridge ${response.status}`)
-    if (instance.bridge_token_enc === null) throw new Error('bridge token missing')
-    const token = decryptSecret(instance.bridge_token_enc, this.config.tokenEncryptionKey)
     await this.dsh(instance.bridge_port, token, 'state', {}, 10_000)
   }
 
   private async waitForDshState(instance: RepoInstanceRow, timeoutMs: number): Promise<void> {
-    if (instance.bridge_token_enc === null) throw new Error('bridge token missing')
-    const token = decryptSecret(instance.bridge_token_enc, this.config.tokenEncryptionKey)
+    const token = this.bridgeToken(instance)
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       try {
@@ -1006,6 +1030,19 @@ server.listen(3081, '0.0.0.0')
         ready += 1
       } catch (error) {
         const detail = String(error).slice(0, 200)
+        // #1684: a token the deployment cannot use is not repaired by docker.
+        // Record why it failed, tell the operator once, and leave the container
+        // alone — the old path restarted it every ten minutes.
+        if (error instanceof InstanceConfigError) {
+          const lastError = `health check failed: ${detail}`
+          failed += 1
+          this.store.updateRepoInstance(instance.repo_id, { status: 'failed', last_error: lastError, updated_at: nowIso() })
+          if (instance.status !== 'failed' || instance.last_error !== lastError) {
+            this.store.audit(instance.user_id, 'flybot.instance.config_error', `${instance.repo_id}: ${detail}`)
+            log.warn('instance health check found a local configuration error; the container is not restarted', { repo: instance.repo_id, error: detail })
+          }
+          continue
+        }
         const active = this.store.activeJobForRepo(instance.repo_id) !== undefined
         const restartKey = `instance_restart:${instance.repo_id}`
         const lastRestart = this.store.getSetting(restartKey)

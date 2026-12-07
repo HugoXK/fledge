@@ -321,6 +321,139 @@ test('healthSweep recovers a failed instance whose bridge and DSH answer again',
   }
 })
 
+// #1684: a bridge token that is missing or cannot be decrypted is a local
+// configuration fault. The container is healthy and `waitForDshState()` fails on
+// the same token, so a restart cannot help; without this the sweep restarts the
+// same container every ten minutes and leaves only a generic failure row.
+test('healthSweep does not restart a container whose bridge token is missing', async () => {
+  const bridge = await startFakeServer((request, response) => {
+    if (request.url === '/healthz') return json(response, 200, { ok: true })
+    if (request.url === '/dsh') return json(response, 200, { ok: true, value: { bots: [] } })
+    json(response, 404, { message: 'Not Found' })
+  })
+  const dockerCalls: string[][] = []
+  const config = testConfig({ env: 'production', flybot: { ...testConfig().flybot, instanceImage: 'image' } })
+  const store = new Store(':memory:')
+  const manager = new InstanceManager(store, config, async (args) => { dockerCalls.push(args); return '' })
+  try {
+    const user = makeUser(store, { login: 'health-token-missing', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_health_token_missing', userId: user.id, owner: 'o', name: 'htm', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.saveRepoInstance({
+      repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/htm', bridge_script: '/tmp/bridge',
+      dsh_port: 1, bridge_port: Number(new URL(bridge.url).port), model_port: 2, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'chief-1', team_json: null,
+      bridge_token_enc: null, bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    const result = await manager.healthSweep()
+    assert.equal(result.failed, 1)
+    assert.deepEqual(dockerCalls, [])
+    assert.equal(store.getRepoInstance(repo.id)?.status, 'failed')
+    assert.match(store.getRepoInstance(repo.id)?.last_error ?? '', /bridge token/i)
+    assert.equal(store.listAudit(20).some((row) => row.action === 'flybot.instance.config_error'), true)
+  } finally {
+    store.close()
+    await bridge.close()
+  }
+})
+
+test('healthSweep does not restart a container whose bridge token cannot be decrypted', async () => {
+  const bridge = await startFakeServer((request, response) => {
+    if (request.url === '/healthz') return json(response, 200, { ok: true })
+    if (request.url === '/dsh') return json(response, 200, { ok: true, value: { bots: [] } })
+    json(response, 404, { message: 'Not Found' })
+  })
+  const dockerCalls: string[][] = []
+  const config = testConfig({ env: 'production', flybot: { ...testConfig().flybot, instanceImage: 'image' } })
+  const store = new Store(':memory:')
+  const manager = new InstanceManager(store, config, async (args) => { dockerCalls.push(args); return '' })
+  // Encrypted under a key this deployment does not hold: the rotation case.
+  const foreignKey = Buffer.alloc(32, 7).toString('base64')
+  try {
+    const user = makeUser(store, { login: 'health-token-foreign', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_health_token_foreign', userId: user.id, owner: 'o', name: 'htf', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.saveRepoInstance({
+      repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/htf', bridge_script: '/tmp/bridge',
+      dsh_port: 1, bridge_port: Number(new URL(bridge.url).port), model_port: 2, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'chief-1', team_json: null,
+      bridge_token_enc: encryptSecret('bridge-token', foreignKey), bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    const result = await manager.healthSweep()
+    assert.equal(result.failed, 1)
+    assert.deepEqual(dockerCalls, [])
+    assert.equal(store.getRepoInstance(repo.id)?.status, 'failed')
+    assert.match(store.getRepoInstance(repo.id)?.last_error ?? '', /decrypt/i)
+    assert.equal(store.listAudit(20).some((row) => row.action === 'flybot.instance.config_error'), true)
+  } finally {
+    store.close()
+    await bridge.close()
+  }
+})
+
+test('a config failure is not retried by the next sweep', async () => {
+  const bridge = await startFakeServer((request, response) => {
+    if (request.url === '/healthz') return json(response, 200, { ok: true })
+    if (request.url === '/dsh') return json(response, 200, { ok: true, value: { bots: [] } })
+    json(response, 404, { message: 'Not Found' })
+  })
+  const dockerCalls: string[][] = []
+  const config = testConfig({ env: 'production', flybot: { ...testConfig().flybot, instanceImage: 'image' } })
+  const store = new Store(':memory:')
+  const manager = new InstanceManager(store, config, async (args) => { dockerCalls.push(args); return '' })
+  try {
+    const user = makeUser(store, { login: 'health-token-twice', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_health_token_twice', userId: user.id, owner: 'o', name: 'htt', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.saveRepoInstance({
+      repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/htt', bridge_script: '/tmp/bridge',
+      dsh_port: 1, bridge_port: Number(new URL(bridge.url).port), model_port: 2, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'chief-1', team_json: null,
+      bridge_token_enc: null, bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    // The ten-minute restart budget has already elapsed, so only the config
+    // classification can keep the second sweep from restarting.
+    store.setSetting(`instance_restart:${repo.id}`, new Date(Date.now() - 11 * 60_000).toISOString())
+    assert.equal((await manager.healthSweep()).failed, 1)
+    assert.equal((await manager.healthSweep()).failed, 1)
+    assert.deepEqual(dockerCalls, [])
+  } finally {
+    store.close()
+    await bridge.close()
+  }
+})
+
+test('a genuinely unhealthy container is still restarted', async () => {
+  const bridge = await startFakeServer((request, response) => {
+    if (request.url === '/healthz') return json(response, 503, { ok: false })
+    if (request.url === '/dsh') return json(response, 200, { ok: true, value: { bots: [] } })
+    json(response, 404, { message: 'Not Found' })
+  })
+  const dockerCalls: string[][] = []
+  const config = testConfig({ env: 'production', flybot: { ...testConfig().flybot, instanceImage: 'image' } })
+  const store = new Store(':memory:')
+  const manager = new InstanceManager(store, config, async (args) => { dockerCalls.push(args); return '' })
+  try {
+    const user = makeUser(store, { login: 'health-dead-container', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_health_dead_container', userId: user.id, owner: 'o', name: 'hdc', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.saveRepoInstance({
+      repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/hdc', bridge_script: '/tmp/bridge',
+      dsh_port: 1, bridge_port: Number(new URL(bridge.url).port), model_port: 2, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'chief-1', team_json: null,
+      bridge_token_enc: encryptSecret('bridge-token', config.tokenEncryptionKey), bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    const result = await manager.healthSweep()
+    assert.equal(result.ready, 1)
+    assert.equal(dockerCalls.some((args) => args[0] === 'restart'), true)
+    assert.equal(store.getRepoInstance(repo.id)?.status, 'ready')
+    assert.equal(store.listAudit(20).some((row) => row.action === 'flybot.instance.auto_restarted'), true)
+  } finally {
+    store.close()
+    await bridge.close()
+  }
+})
+
 test('refreshTeam replaces stale session IDs with the live DSH state', async () => {
   const bridge = await startFakeServer(async (request, response) => {
     if (request.url === '/dsh') {
