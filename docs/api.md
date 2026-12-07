@@ -921,9 +921,14 @@ forever; a field that is absent leaves the stored value alone. An accepted link
 is stored in the canonical form the merge path compares — `https://<host>/
 <owner>/<name>/<kind>/<n>` — so a trailing slash, a query string or a fragment
 never becomes a second identity for one pull request (#1691). Rows written before
-that rule are not migrated: the merge readers match the five legal shapes with a
-constant-size probe, and `updateJobsPrState` writes a `job.pr_state_unmatched`
-audit line when all five miss, so a silent non-match is a visible record.
+that rule are not migrated: the merge readers match the six legal shapes with a
+constant-size probe — the canonical form, its trailing slash, and a query or
+fragment with or without that slash — and `updateJobsPrState` writes a
+`job.pr_state_unmatched` audit line when all six miss, so a silent non-match is a
+visible record. Only a transition (`merged`, `closed`) may write that line: the
+same function runs for every `pull_request` webhook, and a human PR's `opened` or
+`synchronize` event cannot have had a local job, so auditing those would be
+unbounded noise in the shared chain (#1707).
 
 A review callback's `followUps` list is held to the same rule, and there the
 refusal is a `400`: the list is the only copy of the reviewer's request, because

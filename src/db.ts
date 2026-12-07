@@ -868,8 +868,8 @@ function likePrefix(q: string): string {
  */
 function prUrlProbe(column: string, prUrl: string): { sql: string; params: string[] } {
   return {
-    sql: `(${column} = ? OR ${column} = ? || '/' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\')`,
-    params: [prUrl, prUrl, likePrefix(`${prUrl}/?`), likePrefix(`${prUrl}?`), likePrefix(`${prUrl}#`)],
+    sql: `(${column} = ? OR ${column} = ? || '/' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\')`,
+    params: [prUrl, prUrl, likePrefix(`${prUrl}/?`), likePrefix(`${prUrl}/#`), likePrefix(`${prUrl}?`), likePrefix(`${prUrl}#`)],
   }
 }
 
@@ -7318,7 +7318,11 @@ export class Store {
     const changed = this.runChanges(`UPDATE jobs SET pr_state = ? WHERE user_id = ? AND ${probe.sql}`, state, userId, ...probe.params)
     // #1691: a miss used to be silent — the webhook answered 200 while the row
     // kept `open` forever. One audit line makes it a visible record without a scan.
-    if (changed === 0) this.audit(userId, 'job.pr_state_unmatched', `${prUrl} → ${state}`)
+    // #1707: the webhook calls this for every `pull_request` event, so an
+    // unrelated human PR's `opened`/`synchronize` would write a row each for a
+    // miss that could not have had a local job. Only a transition can mean a row
+    // was expected: `merged` and `closed` change a job that should exist.
+    if (changed === 0 && (state === 'merged' || state === 'closed')) this.audit(userId, 'job.pr_state_unmatched', `${prUrl} → ${state}`)
     return changed
   }
 
