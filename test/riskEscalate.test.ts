@@ -126,9 +126,8 @@ test('a src/ change keeps its own tier and the strictest file still wins', () =>
 // directory also holds instance lifecycle code with no token surface.
 test('#1701 the bridge token surface raises src/flybot to T3 and nothing else does', () => {
   const path = 'src/flybot/instances.ts'
-  // `diffPatterns` is read by `classify()` over the diff text; `tierForChanges`
-  // only applies the escalations, so naming the wrong reader would pass for the
-  // wrong reason.
+  // Both readers apply `diffPatterns` (#1701): naming only the reader that
+  // happened to work would pass for the wrong reason.
   const decrypted = riskModule.classify([path], unifiedDiff(path, ['  return decryptSecret(row.bridge_token_enc)'], ['  return decryptSecret(row.bridge_token_enc, key)']), rules)
   assert.equal(decrypted.tier, 'T3')
   assert.match(decrypted.basis, /diff pattern/)
@@ -141,6 +140,23 @@ test('#1701 the bridge token surface raises src/flybot to T3 and nothing else do
     patch: apiPatch(['  return decryptSecret(row.bridge_token_enc)'], ['  return decryptSecret(row.bridge_token_enc, key)']),
   }], rules)
   assert.equal(viaChanges.tier, 'T3', 'the reader the gate and pr-lint use raises the same tier')
+
+  // A pull-request patch carries context lines. Only the lines the diff changes
+  // decide the tier, so a hunk that merely sits next to the token surface stays
+  // T2 and cannot cost a T3 seat.
+  const contextOnly = riskModule.tierForChanges([{
+    path,
+    patch: [
+      '@@ -1,3 +1,3 @@',
+      '  async function refresh(row: Row) {',
+      '    const key = row.key',
+      '    return decryptSecret(row.bridge_token_enc)',
+      '  }',
+      '  const label = "old"',
+      '+  const label = "new"',
+    ].join('\n'),
+  }], rules)
+  assert.equal(contextOnly.tier, 'T2', 'a context line nobody changed does not raise the tier')
 
   const lifecycle = riskModule.classify([path], unifiedDiff(path, ['  const name = "old"'], ['  const name = "new"']), rules)
   assert.equal(lifecycle.tier, 'T2', 'the directory alone is not a token surface')

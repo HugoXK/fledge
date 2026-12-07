@@ -161,36 +161,35 @@ export function tierForChanges(changes, rules = loadRules()) {
         basis = `${change.path} (${hitRemoved === undefined ? 'added' : 'removed'} ${hit})`
       }
     }
+    // #1701: the T3 diff patterns are part of the tier, not of one reader. The
+    // CI risk job, `pr-lint` and the review gate must see the same escalation, or
+    // a rule added to the list raises the label and leaves the gate deciding a
+    // PASS at the path tier. Only changed lines count: a context line nobody
+    // edited is not something the diff does.
+    const hitPattern = diffPatternHit([...removed, ...added], rules)
+    if (hitPattern !== undefined && tier !== 'T3') {
+      tier = 'T3'
+      basis = `diff pattern ${hitPattern}`
+    }
   }
-  // #1701: the T3 diff patterns are part of the tier, not of one reader. Both
-  // halves apply them here, so the CI risk job, `pr-lint` and the review gate
-  // cannot disagree about a diff the patterns name. A change whose patch the
-  // caller could not read contributes nothing, for the reason above.
-  const patched = normalized.filter((entry) => typeof entry.change.patch === 'string').map((entry) => entry.change.patch).join('\n')
-  return { ...result, ...withDiffPatterns(tier, basis, patched, rules) }
+  return { ...result, tier, basis }
 }
 
-/**
- * Raise a computed tier to T3 when the diff text contains one of the T3
- * `diffPatterns`. The patterns name what the diff *does*, which the path rules
- * cannot see; both `tierForChanges` and `classify` go through here so a rule added
- * to the list reaches every gate that decides a PASS.
- */
-function withDiffPatterns(tier, basis, diffText, rules) {
-  if (tier === 'T3') return { tier, basis }
-  const hit = (rules.tiers?.T3?.diffPatterns ?? []).find((pattern) => new RegExp(pattern).test(diffText))
-  return hit === undefined ? { tier, basis } : { tier: 'T3', basis: `diff pattern ${hit}` }
+/** The first T3 `diffPattern` a changed line matches, or `undefined`. */
+function diffPatternHit(changedLines, rules) {
+  const text = changedLines.join('\n')
+  return (rules.tiers?.T3?.diffPatterns ?? []).find((pattern) => new RegExp(pattern).test(text))
 }
 
 export function classify(files, diffText = '', rules = loadRules()) {
   const patches = patchesByFile(diffText)
   const result = tierForChanges(files.map((file) => ({ path: file, patch: patches.get(normalizePath(file))?.join('\n') })), rules)
-  return withDiffPatternsIn(result, diffText, rules)
-}
-
-/** `classify` matches the whole diff, including the lines the caller did not change. */
-function withDiffPatternsIn(result, diffText, rules) {
-  return { ...result, ...withDiffPatterns(result.tier, result.basis, diffText, rules) }
+  if (result.tier === 'T3') return result
+  // A diff can name a pattern in a file the caller did not list; the changed-line
+  // half still sees it, so the two callers of this module cannot disagree.
+  const changed = String(diffText).split('\n').filter((line) => /^[+-]/.test(line) && !/^(---|\+\+\+)/.test(line))
+  const hit = diffPatternHit(changed, rules)
+  return hit === undefined ? result : { ...result, tier: 'T3', basis: `diff pattern ${hit}` }
 }
 
 export function limitsFor(tier, rules = loadRules()) {
