@@ -17,6 +17,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 
 import type { Config } from '../config.js'
 import { translator } from '../i18n.js'
+import { validatePathPatterns } from './pathGuard.js'
 import { explainPath, parseBudgetAction, parseBudgetAmount, type PolicyFieldValues } from './policy.js'
 
 const MAX_FIELD = 2000
@@ -88,6 +89,29 @@ function switchOff(request: FastifyRequest): string {
   )
 }
 
+// #1617: both doors save the same pair the settings door and the plan door
+// already validate, so they call the one `validatePathPatterns` instead of
+// keeping a second copy. Only a value that differs from the stored one is new
+// input: a row written before #1601 (say `/secrets`) still saves untouched, and
+// an empty field stays "inherit" (the validator already accepts it).
+function pathPatternRefusal(
+  body: Record<string, string>,
+  stored: PolicyFieldValues | undefined,
+  t: (zh: string, en: string) => string,
+): string | null {
+  for (const name of ['allowPaths', 'denyPaths'] as const) {
+    const value = field(body[name])
+    if (value === (stored?.[name] ?? null)) continue
+    const verdict = validatePathPatterns(value)
+    if (verdict.ok) continue
+    return t(
+      `${name} 中的路径规则“${verdict.pattern}”永远不会匹配任何文件（规则为空，或带有 . 或 .. 路径段），未保存。`,
+      `The path rule "${verdict.pattern}" in ${name} can never match a file (it is empty or carries a . or .. path segment); nothing was saved.`,
+    )
+  }
+  return null
+}
+
 // #1647: one audit detail for the three numbers, so the record says whether a
 // budget was inherited or chosen rather than leaving it to the row's absence.
 function describeBudgets(budgets: { monthlyBudgetCny: number | null; jobBudgetCny: number | null; jobBudgetAction: string | null }): string {
@@ -153,6 +177,8 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       const body = deps.form(request)
       const refused = overLong(body, t)
       if (refused !== null) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', refused))
+      const pathRefused = pathPatternRefusal(body, deps.store.getPolicy(repo.user_id, repo.id), t)
+      if (pathRefused !== null) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', pathRefused))
       const budgets = budgetFields(body, t)
       if ('error' in budgets) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', budgets.error))
       const allowPaths = field(body.allowPaths)
@@ -175,6 +201,8 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       }
       const refused = overLong(body, t)
       if (refused !== null) return reply.redirect(deps.banner('/settings#user-policy', 'error', refused))
+      const pathRefused = pathPatternRefusal(body, deps.store.getPolicy(viewer.user.id, null), t)
+      if (pathRefused !== null) return reply.redirect(deps.banner('/settings#user-policy', 'error', pathRefused))
       const budgets = budgetFields(body, t)
       if ('error' in budgets) return reply.redirect(deps.banner('/settings#user-policy', 'error', budgets.error))
       const allowPaths = field(body.allowPaths)
