@@ -4,6 +4,7 @@ import { sweepOrphans, type OrphanSweepResult } from './db/orphans.js'
 import { REVIEW_ROUTING_DDL, migrateReviewRoutingColumns } from './db/reviewRouting.js'
 import type { SqlDialect } from './db/dialect.js'
 import { createHash, randomBytes } from 'node:crypto'
+import { queueAheadSql, queueOrderBy } from './lib/queueOrder.js'
 import { dirname } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { log } from './lib/log.js'
@@ -7390,11 +7391,11 @@ export class Store {
   // level, so two jobs created at the same instant still have a stable order and
   // a priority change is visible as a move to the tail (#545).
   listActiveJobs(): JobRow[] {
-    return this.all<JobRow>("SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY priority DESC, queue_seq ASC, id ASC")
+    return this.all<JobRow>(`SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY ${queueOrderBy()}`)
   }
 
   listQueuedJobs(): JobRow[] {
-    return this.all<JobRow>("SELECT * FROM jobs WHERE status = 'queued' ORDER BY priority DESC, queue_seq ASC, id ASC")
+    return this.all<JobRow>(`SELECT * FROM jobs WHERE status = 'queued' ORDER BY ${queueOrderBy()}`)
   }
 
   // Durable dispatch foundation: one worker claims one queued job. The guarded
@@ -7411,16 +7412,10 @@ export class Store {
              SELECT 1 FROM jobs x
              WHERE x.repo_id = j.repo_id AND x.id != j.id AND (
                x.status = 'running'
-               OR (x.status = 'queued' AND (
-                 x.priority > j.priority
-                 OR (x.priority = j.priority AND (
-                   x.queue_seq < j.queue_seq
-                   OR (x.queue_seq = j.queue_seq AND x.id < j.id)
-                 ))
-               ))
+               OR (x.status = 'queued' AND (${queueAheadSql('x', 'j')}))
              )
            )
-         ORDER BY j.priority DESC, j.queue_seq ASC, j.id ASC LIMIT 1`,
+         ORDER BY ${queueOrderBy('j')} LIMIT 1`,
         now,
       )
       if (row === undefined) return undefined

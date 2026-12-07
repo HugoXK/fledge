@@ -8,15 +8,15 @@ import { aheadOfViewer, rankQueued } from '../src/lib/queueRank.js'
 import { humanTimeShort } from '../src/lib/time.js'
 import { makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
 
-// #565: the queue is ordered by `priority DESC, created_at ASC` (the claimer,
-// src/db.ts claimQueuedJob, and Store.listQueuedJobs), and none of that reached
-// the screen. The page printed `findIndex + 1` as a bare number, every list
+// #565: the queue is ordered by `priority DESC, queue_seq ASC, id ASC` (the
+// claimer, src/db.ts claimQueuedJob, and Store.listQueuedJobs, all generated from
+// src/lib/queueOrder.ts since #1683), and none of that reached the screen. The page printed `findIndex + 1` as a bare number, every list
 // showed neither position nor priority, and a second account's job was invisible
 // to the ordering but not to the disclosure rule: position and total are counts,
 // the ahead-list is the viewer's own jobs, and anybody else's is a number only.
 
-function row(id: string, priority: number, createdAt: string, userId = 'user_a', status: 'queued' | 'running' = 'queued'): JobRow {
-  return { id, priority, created_at: createdAt, user_id: userId, status } as JobRow
+function row(id: string, priority: number, createdAt: string, userId = 'user_a', status: 'queued' | 'running' = 'queued', queueSeq = 0): JobRow {
+  return { id, priority, created_at: createdAt, user_id: userId, status, queue_seq: queueSeq } as JobRow
 }
 
 // The boundary this test exists to protect is "no detail of another tenant's job
@@ -44,12 +44,12 @@ function textOf(html: string, attr: string): string {
   return elementHtml(html, attr).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
-test('the rank reproduces the claimer: priority first, then arrival', () => {
+test('the rank reproduces the claimer: priority first, then the queue ticket', () => {
   const queued = [
-    row('low', 0, '2026-11-13T10:00:00.000Z'),
-    row('high', 20, '2026-11-13T10:01:00.000Z'),
-    row('mid', 10, '2026-11-13T10:02:00.000Z'),
-    row('mid-later', 10, '2026-11-13T10:03:00.000Z'),
+    row('low', 0, '2026-11-13T10:00:00.000Z', 'user_a', 'queued', 1),
+    row('high', 20, '2026-11-13T10:01:00.000Z', 'user_a', 'queued', 2),
+    row('mid', 10, '2026-11-13T10:02:00.000Z', 'user_a', 'queued', 3),
+    row('mid-later', 10, '2026-11-13T10:03:00.000Z', 'user_a', 'queued', 4),
   ]
   assert.deepEqual(rankQueued(queued, 'high'), { position: 1, total: 4 })
   assert.deepEqual(rankQueued(queued, 'mid'), { position: 2, total: 4 })
@@ -58,25 +58,29 @@ test('the rank reproduces the claimer: priority first, then arrival', () => {
   assert.equal(rankQueued(queued, 'not-queued'), null)
 })
 
-test('rows equal on both keys share a position instead of inventing a third key', () => {
+test('rows equal on the ticket are ordered by id, so no two rows share a position', () => {
   const tie = '2026-11-13T10:00:00.000Z'
-  const queued = [row('first', 10, tie), row('second', 10, tie), row('later', 10, '2026-11-13T10:01:00.000Z')]
+  const queued = [row('first', 10, tie, 'user_a', 'queued', 5), row('second', 10, tie, 'user_a', 'queued', 5), row('later', 10, '2026-11-13T10:01:00.000Z', 'user_a', 'queued', 6)]
   assert.deepEqual(rankQueued(queued, 'first'), { position: 1, total: 3 })
-  assert.deepEqual(rankQueued(queued, 'second'), { position: 1, total: 3 })
+  assert.deepEqual(rankQueued(queued, 'second'), { position: 2, total: 3 })
   assert.deepEqual(rankQueued(queued, 'later'), { position: 3, total: 3 })
 })
 
 test('the ahead-list is the viewer own queued jobs; a running job is not a queue neighbour', () => {
   // listActiveJobsForUser is queued + running, newest first: used as-is it puts
   // the viewer's running job in the ahead list and shifts the count.
+  // #1683: the two owned rows share priority and ticket but arrive in the
+  // opposite order to their ids, so the ahead-list only comes out in claimer
+  // order if the id tie-break is applied.
   const active = [
     row('running', 0, '2026-11-13T09:00:00.000Z', 'alice', 'running'),
     row('their-job', 20, '2026-11-13T10:01:00.000Z', 'bob', 'queued'),
-    row('mine-later', 10, '2026-11-13T10:02:00.000Z', 'alice', 'queued'),
+    row('mine-later', 10, '2026-11-13T10:05:00.000Z', 'alice', 'queued'),
+    row('mine-b-tie', 10, '2026-11-13T10:00:00.000Z', 'alice', 'queued'),
     row('mine-now', 0, '2026-11-13T10:03:00.000Z', 'alice', 'queued'),
   ]
   const ahead = aheadOfViewer({ queued: active, viewerActive: active, viewerId: 'alice', jobId: 'mine-now' })
-  assert.deepEqual(ahead.owned.map((job) => job.id), ['mine-later'])
+  assert.deepEqual(ahead.owned.map((job) => job.id), ['mine-b-tie', 'mine-later'], 'the ahead-list is sorted by the claimer keys, id last')
   assert.equal(ahead.othersAhead, 1)
 })
 
@@ -219,5 +223,68 @@ test('the same facts render in English', async () => {
     assert.match(data.aliceRepoPage, /data-queue-rank>#3\/3 · P2</)
   } finally {
     await data.built.close()
+  }
+})
+
+// #1683: the queue's position is a promise about who runs next, so the rank has
+// to read the keys the claimer reads: `priority DESC, queue_seq ASC, id ASC`.
+// `created_at` is not one of them — `updateJob` re-tickets a job's `queue_seq`
+// when its priority really changes (`#545`), so arrival time and queue position
+// diverge by design.
+test('the rank follows the claimer after a priority change re-tickets a queued job', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'queue-retick', status: 'approved' })
+    // jobs_one_active_per_repo allows one queued row per repository, and the
+    // order is instance-wide, so the two rows live in two repositories.
+    const repo = (id: string): string => store.createRepo({ id, userId: user.id, owner: 'o', name: id, defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 }).id
+    store.createJob({ id: 'job_a', repoId: repo('repo_a'), userId: user.id, trigger: 'manual', goal: '', callbackHash: 'h', platformTokenHash: 'p', priority: 5, createdAt: '2026-11-13T10:00:00.000Z' })
+    store.createJob({ id: 'job_b', repoId: repo('repo_b'), userId: user.id, trigger: 'manual', goal: '', callbackHash: 'h', platformTokenHash: 'p', priority: 5, createdAt: '2026-11-13T10:01:00.000Z' })
+    // Raise and lower A's priority: each real change appends it to the queue tail.
+    store.updateJob('job_a', { priority: 9 })
+    store.updateJob('job_a', { priority: 5 })
+    const queued = store.listQueuedJobs()
+    assert.equal(rankQueued(queued, 'job_b')?.position, 1, 'the re-ticketed job has fallen behind B')
+    assert.equal(rankQueued(queued, 'job_a')?.position, 2, 'even though A arrived first')
+    assert.equal(store.claimQueuedJob('dev1-test', 60_000)?.id, 'job_b', 'the rank names the row the claimer returns')
+  } finally {
+    store.close()
+  }
+})
+
+test('the rank breaks a queue_seq tie by id, like the claimer', () => {
+  const queued = [
+    row('zeta', 10, '2026-11-13T10:01:00.000Z', 'user_a', 'queued', 7),
+    row('alpha', 10, '2026-11-13T10:02:00.000Z', 'user_a', 'queued', 7),
+  ]
+  assert.equal(rankQueued(queued, 'alpha')?.position, 1, 'a queue_seq tie is broken by id, not by arrival')
+  assert.equal(rankQueued(queued, 'zeta')?.position, 2)
+})
+
+// #1683: the rendered position and the row `listQueuedJobs` (and therefore the
+// claimer) puts at that index must be the same row, in every queue shape.
+test('listQueuedJobs order and the rendered position agree', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'queue-agree', status: 'approved' })
+    let n = 0
+    const enqueue = (priority: number, createdAt: string): string => {
+      n += 1
+      const id = `job_${String(n).padStart(2, '0')}`
+      const repo = store.createRepo({ id: `repo_${n}`, userId: user.id, owner: 'o', name: `agree${n}`, defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+      return store.createJob({ id, repoId: repo.id, userId: user.id, trigger: 'manual', goal: '', callbackHash: 'h', platformTokenHash: 'p', priority, createdAt }).id
+    }
+    // Different priorities, then one level with two tickets.
+    enqueue(5, '2026-11-13T10:00:00.000Z')
+    enqueue(9, '2026-11-13T10:01:00.000Z')
+    enqueue(9, '2026-11-13T10:02:00.000Z')
+    enqueue(1, '2026-11-13T10:03:00.000Z')
+    const queued = store.listQueuedJobs()
+    assert.deepEqual(queued.map((job) => job.id), ['job_02', 'job_03', 'job_01', 'job_04'])
+    for (const [index, job] of queued.entries()) {
+      assert.equal(rankQueued(queued, job.id)?.position, index + 1, `${job.id} is rendered where the queue puts it`)
+    }
+  } finally {
+    store.close()
   }
 })
