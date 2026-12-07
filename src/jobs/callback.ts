@@ -22,6 +22,7 @@ import { parseRedTestRun } from '../lib/evidence.js'
 import { redTestEvidence } from '../lib/redTest.js'
 import { redact, randomId, safeEqual, sha256Hex } from '../lib/secrets.js'
 import { checkStage, parseStageMode } from '../lib/stages.js'
+import type { ResolvedPolicyStageMerge } from '../lib/policy.js'
 import { verifyContextBundleEcho } from '../lib/contextBundle.js'
 import { nowIso } from '../lib/time.js'
 import { parseTriage } from '../lib/triage.js'
@@ -60,6 +61,10 @@ export interface CallbackContext {
   releasePendingMention: (repoId: string) => Promise<void>
   queueReviewFollowUps: (job: JobRow, followUps: ReviewFollowUp[]) => Promise<void>
   enforceJobBudget: (job: JobRow, repo: RepoRow | undefined) => Promise<void>
+  /** #1642: the stage mode and merge method the policy documents resolve for this
+   * repository. The class owns the read so the gate and `path_guard_json` cannot
+   * disagree about which switch a job ran under. */
+  resolvedStageMerge: (repo: RepoRow) => ResolvedPolicyStageMerge
   consumeCoordination: (jobId: string) => boolean
   pastHardTimeout: (job: JobRow) => boolean
 }
@@ -385,7 +390,10 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
       return toolEvents.events.length > 0 && duplicateCalls === toolEvents.events.length ? { ok: true, duplicate: true } : { ok: true }
     }
     if (status === 'succeeded') {
-      const stageMode = parseStageMode(repoRow?.stage_mode) ?? 'off'
+      // #1642: the gate reads the resolved pair, not the repository column, so a
+      // user default or repository document of `enforced` reaches `checkStage`
+      // exactly as the record in `path_guard_json` reports it.
+      const stageMode = repoRow === undefined ? 'off' : parseStageMode(ctx.resolvedStageMerge(repoRow).stageMode) ?? 'off'
       const stage = checkStage(stageMode, job.kind, evidence, attribution, reviewScore)
       if (!stage.ok) {
         const detail = stage.errors.join('；')

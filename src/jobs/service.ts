@@ -4270,6 +4270,7 @@ export class Jobs {
       releasePendingMention: this.releasePendingMention.bind(this),
       queueReviewFollowUps: this.queueReviewFollowUps.bind(this),
       enforceJobBudget: this.enforceJobBudget.bind(this),
+      resolvedStageMerge: this.resolvedStageMerge.bind(this),
       consumeCoordination: this.consumeCoordination.bind(this),
       pastHardTimeout: this.pastHardTimeout.bind(this),
     }

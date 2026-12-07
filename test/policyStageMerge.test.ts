@@ -5,7 +5,7 @@ import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import { MockRunner } from '../src/jobs/mock.js'
-import { encryptSecret } from '../src/lib/secrets.js'
+import { encryptSecret, sha256Hex } from '../src/lib/secrets.js'
 import {
   COMPILED_STAGE_MERGE,
   effectivePolicyHash,
@@ -232,4 +232,28 @@ test('#1642 both policy cards edit the two fields and save them through the same
     assert.match(resolvedPage.body, new RegExp(`data-policy-stage-merge="stageMode">${resolved.stageMode}`))
     assert.match(resolvedPage.body, new RegExp(`data-policy-stage-merge="mergeMethod">${resolved.mergeMethod}`))
   })
+})
+
+test('#1642 the stage gate reads the resolved mode, not the repository column', async () => {
+  // The gate and the recorder must agree: a user default of `enforced` with a
+  // repository column left on the compiled `off` has to refuse a no-evidence
+  // success, exactly as the `path_guard_json` record says it did.
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, testConfig({ policyDocuments: 'on' }), { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'stage-callback', status: 'approved' })
+    const repo = newRepo(store, user.id, 'repo_stage_callback')
+    store.setPolicy({ userId: user.id, repoId: null, allowPaths: null, denyPaths: null, stageMode: 'enforced' })
+    const secret = 'stage-callback-secret'
+    store.createJob({ id: 'job_stage_callback', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: sha256Hex(secret), platformTokenHash: '', kind: 'iterate', baseBranch: 'main' })
+    store.updateJob('job_stage_callback', { status: 'running', started_at: new Date().toISOString() })
+
+    const answer = await jobs.handleCallback('job_stage_callback', secret, { status: 'succeeded', summary: 'done' })
+    assert.equal(answer.ok, false, 'an inherited enforced gate refuses a success with no evidence')
+    assert.equal(answer.status, 422)
+    assert.match(answer.error ?? '', /STAGE_EVIDENCE_MISSING/)
+    assert.equal(store.getJob('job_stage_callback')?.status, 'failed', 'the row is failed, not succeeded')
+  } finally {
+    store.close()
+  }
 })
