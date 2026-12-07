@@ -17,6 +17,7 @@ import { parseModelRun } from './lib/modelRun.js'
 import { normalizeProviderRegion, parseProviderAllowlist } from './gateway/modelUrl.js'
 import { loopFunnel, loopMetrics, PRODUCT_EVENT_NAMES, rescueSummary, returningRepositories, spanMetrics, type ProductLoopSnapshot, type StageRow } from './metrics/product.js'
 import { quotaExhausted } from './gateway/quota.js'
+import { resolvePolicyBudgets, type PolicyDocumentsMode } from './lib/policy.js'
 import { randomId, redact } from './lib/secrets.js'
 import { auditHash } from './lib/auditChain.js'
 import { auditTailForAppend, migrateAuditAnchor, purgeAuditRows, recordAuditTailAnchor } from './lib/auditAnchor.js'
@@ -5606,7 +5607,7 @@ export class Store {
     return null
   }
 
-  alerts(input: { now?: string; stallMinutes?: number; prAgeHours?: number; usdCny?: number; budgetRatio?: number; userId?: string; automationIdleMinutes?: number; instancesManaged?: boolean } = {}): AlertView[] {
+  alerts(input: { now?: string; stallMinutes?: number; prAgeHours?: number; usdCny?: number; budgetRatio?: number; userId?: string; automationIdleMinutes?: number; instancesManaged?: boolean; policyDocuments?: PolicyDocumentsMode } = {}): AlertView[] {
     const now = input.now ?? nowIso()
     const nowMs = Date.parse(now)
     const stallMs = (input.stallMinutes ?? 30) * 60_000
@@ -5614,6 +5615,7 @@ export class Store {
     const ratio = input.budgetRatio ?? 0.8
     const usdCny = input.usdCny ?? 1
     const idleMs = (input.automationIdleMinutes ?? 30) * 60_000
+    const policyMode = input.policyDocuments ?? 'off'
     const alerts: AlertView[] = []
     const repos = input.userId === undefined
       ? this.all<RepoRow>('SELECT * FROM repos')
@@ -5648,17 +5650,37 @@ export class Store {
       if (repo.credential_state !== 'ok') {
         alerts.push({ kind: 'credential_invalid', level: 'critical', repoId: repo.id, repoLabel: label, state: repo.credential_state, message: `${label}: GitHub credential is ${repo.credential_state}` })
       }
-      if (repo.monthly_budget_cny > 0) {
+      // #1678: the alert feed is another reader of the monthly budget, so it
+      // resolves the number from the same field-by-field precedence the guard
+      // and the repository page use. Reading `repos.monthly_budget_cny` here
+      // meant an inherited user default refused work at admission but warned
+      // nobody. The switch is the caller's: with it off the resolver returns the
+      // column, so a stored document cannot speak.
+      const budgets = resolvePolicyBudgets({
+        mode: policyMode,
+        document: policyMode === 'on' ? this.getPolicy(repo.user_id, repo.id) : undefined,
+        columns: {
+          monthlyBudgetCny: repo.monthly_budget_cny,
+          jobBudgetCny: repo.job_budget_cny,
+          jobBudgetAction: repo.job_budget_action,
+        },
+        user: policyMode === 'on'
+          ? this.getPolicy(repo.user_id, null) ?? { monthlyBudgetCny: null, jobBudgetCny: null, jobBudgetAction: null }
+          : { monthlyBudgetCny: null, jobBudgetCny: null, jobBudgetAction: null },
+        defaults: { monthlyBudgetCny: 0, jobBudgetCny: 0, jobBudgetAction: 'alert' },
+      })
+      const budgetCny = budgets.monthlyBudgetCny
+      if (budgetCny > 0) {
         const spentCny = this.repoUsageSince(repo.id, since) * usdCny
-        if (spentCny >= repo.monthly_budget_cny * ratio) {
+        if (spentCny >= budgetCny * ratio) {
           alerts.push({
             kind: 'budget_near_limit',
-            level: spentCny >= repo.monthly_budget_cny ? 'critical' : 'warning',
+            level: spentCny >= budgetCny ? 'critical' : 'warning',
             repoId: repo.id,
             repoLabel: label,
             spentCny,
-            budgetCny: repo.monthly_budget_cny,
-            message: `${label}: spent ${spentCny.toFixed(2)} of ${repo.monthly_budget_cny.toFixed(2)} CNY in 30 days`,
+            budgetCny,
+            message: `${label}: spent ${spentCny.toFixed(2)} of ${budgetCny.toFixed(2)} CNY in 30 days`,
           })
         }
       }

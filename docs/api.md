@@ -919,7 +919,11 @@ neither. An absent field and `[]` both still finish the job and park nothing.
 `followUps[].branch`, and a `baseBranch` when present, must pass the same
 branch-name rule as the top-level `branch`: an entry that fails refuses the
 whole callback with `400 invalid follow-up branch: followUps[<i>].branch` (or
-`.baseBranch`).
+`.baseBranch`). A list longer than ten usable entries is refused the same way,
+with `400 too many follow-ups: followUps[<i>] and later (at most 10)` naming the
+first index the caller has to drop; ten entries are still accepted, and the cap
+is checked after the entries before it so a bad early entry keeps its own
+refusal.
 
 A follow-up's head is a commit. `followUps[].headSha` is used only when it is a
 full lowercase 40-hex commit; otherwise Fledge reads the pull request's head from

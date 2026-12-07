@@ -255,3 +255,64 @@ test('switch off: the budget line names the column, never a document that is not
     assert.match(page.body, /data-policy-budget="jobBudgetCny">0<\/code>（编译默认）/, 'an unset column falls to the compiled default')
   })
 })
+
+// #1678: the alert feed read the repository column twice, so with the policy
+// documents on and only a user default set, the page printed the number in force
+// while the feed warned nobody at 80% or 100% of it. The alert now reads the same
+// resolved number the guard and the page read, and the switch decides whether a
+// stored document may speak.
+test('the budget alert reads the resolved monthly budget, not the repository column', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'alert-budget-user', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_alert_budget', userId: user.id, owner: 'acme', name: 'alert-budget', defaultBranch: 'main',
+      tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440,
+      monthlyBudgetCny: 0,
+    })
+    store.setPolicy({ userId: user.id, repoId: null, allowPaths: null, denyPaths: null, monthlyBudgetCny: 300 })
+    store.recordUsage(user.id, null, 250, null, repo.id)
+
+    const on = store.alerts({ usdCny: 1, policyDocuments: 'on' }).filter((alert) => alert.kind === 'budget_near_limit')
+    assert.equal(on.length, 1, 'the inherited monthly budget is warned at 80% of the spend')
+    assert.equal(on[0]?.budgetCny, 300, 'the alert names the resolved number, not the zero column')
+
+    // Negative half: off means the resolver returns the column (0), so a stored
+    // document above the spend must not speak.
+    store.setPolicy({ userId: user.id, repoId: repo.id, allowPaths: null, denyPaths: null, monthlyBudgetCny: 3000 })
+    const off = store.alerts({ usdCny: 1, policyDocuments: 'off' }).filter((alert) => alert.kind === 'budget_near_limit')
+    assert.equal(off.length, 0, 'the switch off means the stored document is not in force')
+  } finally {
+    store.close()
+  }
+})
+
+test('the dashboard, the metrics payload and the admin overview carry the resolved budget alert', async () => {
+  await withApp(testConfig({ policyDocuments: 'on' }), async (built, store) => {
+    const user = makeUser(store, { login: 'alert-budget-surface', status: 'approved', superadmin: true })
+    const repo = store.createRepo({
+      id: 'repo_alert_budget_surface', userId: user.id, owner: 'acme', name: 'alert-budget-surface', defaultBranch: 'main',
+      tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440,
+      monthlyBudgetCny: 0,
+    })
+    store.setPolicy({ userId: user.id, repoId: null, allowPaths: null, denyPaths: null, monthlyBudgetCny: 300 })
+    // config.quota.usdCny is 7.2; this spend is 250 CNY, past the 80% warning.
+    store.recordUsage(user.id, null, 250 / 7.2, null, repo.id)
+    const { cookie } = sessionFor(built, user)
+
+    const dashboard = await built.app.inject({ method: 'GET', url: '/dashboard', headers: { cookie } })
+    assert.equal(dashboard.statusCode, 200)
+    assert.match(dashboard.body, /budget_near_limit/, 'the dashboard feed carries the alert')
+
+    const metrics = await built.app.inject({ method: 'GET', url: '/api/read/metrics', headers: { cookie } })
+    assert.equal(metrics.statusCode, 200)
+    const payload = JSON.parse(metrics.body) as { alerts: Array<{ kind: string; budgetCny?: number }> }
+    const budgetAlerts = payload.alerts.filter((alert) => alert.kind === 'budget_near_limit')
+    assert.equal(budgetAlerts.length, 1, 'the metrics payload carries the alert')
+    assert.equal(budgetAlerts[0]?.budgetCny, 300, 'and names the resolved number')
+
+    const admin = await built.app.inject({ method: 'GET', url: '/admin/metrics', headers: { cookie } })
+    assert.equal(admin.statusCode, 200)
+    assert.match(admin.body, /budget_near_limit/, 'the admin overview carries the alert')
+  })
+})
