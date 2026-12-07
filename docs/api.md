@@ -928,7 +928,10 @@ fragment with or without that slash — and `updateJobsPrState` writes a
 visible record. Only a transition (`merged`, `closed`) may write that line: the
 same function runs for every `pull_request` webhook, and a human PR's `opened` or
 `synchronize` event cannot have had a local job, so auditing those would be
-unbounded noise in the shared chain (#1707).
+unbounded noise in the shared chain (#1707). The line is written once per link
+and state: a webhook redelivery, or the console retry of a failed delivery,
+repeats the same miss without appending a second row, because the chain records
+the fact and not the delivery (#1707).
 
 A review callback's `followUps` list is held to the same rule, and there the
 refusal is a `400`: the list is the only copy of the reviewer's request, because

@@ -530,6 +530,51 @@ test('an unmatched opened event leaves the audit chain alone', () => {
   }
 })
 
+// #1707: the audit chain records the fact, not the delivery. GitHub delivers a
+// webhook at least once and the console retry re-runs a failed delivery, so the
+// same unmatched transition can be processed twice; the second pass must not
+// append a second line for it.
+test('a redelivered unmatched transition adds no second audit line', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'unmatched-redelivery', status: 'approved' })
+    const prUrl = 'https://github.com/o/x/pull/101'
+    const unmatched = () => store.listAudit(50).filter((row) => row.action === 'job.pr_state_unmatched')
+    assert.equal(store.updateJobsPrState(prUrl, 'merged', user.id), 0)
+    assert.equal(unmatched().length, 1, 'the first miss is recorded')
+    assert.equal(store.updateJobsPrState(prUrl, 'merged', user.id), 0)
+    assert.equal(unmatched().length, 1, 'the redelivery is the same fact')
+    assert.equal(store.updateJobsPrState(prUrl, 'closed', user.id), 0)
+    assert.equal(unmatched().length, 2, 'a different transition is a different fact')
+  } finally {
+    store.close()
+  }
+})
+
+// #1707: the sixth comparison reads `<canonical>/#…`, so it must not widen the
+// probe to a different number. And a fragment link that matches no row is still
+// only a miss: an `open`/`synchronize` delivery for it writes no line at all.
+test('a fragment that matches no pull request writes no line for a non-transition', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'fragment-miss', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_fragment_miss', userId: user.id, owner: 'o', name: 'm', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_fragment_fifty', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_fragment_fifty', { pr_url: 'https://github.com/o/m/pull/50/#discussion_r1' })
+    assert.equal(store.updateJobsPrState('https://github.com/o/m/pull/5/#discussion_r1', 'open', user.id), 0)
+    assert.equal(store.getJob('job_fragment_fifty')!.pr_state, null, 'the longer number keeps its state')
+    const unmatched = () => store.listAudit(50).filter((row) => row.action === 'job.pr_state_unmatched')
+    assert.equal(unmatched().length, 0, 'a miss with no transition is not recorded')
+    assert.equal(store.updateJobsPrState('https://github.com/o/m/pull/5/#discussion_r1', 'merged', user.id), 0)
+    assert.equal(store.updateJobsPrState('https://github.com/o/m/pull/5/#discussion_r1', 'merged', user.id), 0)
+    const rows = unmatched()
+    assert.equal(rows.length, 1, 'the transition records its miss once')
+    assert.match(rows[0]!.detail ?? '', /pull\/5\/#discussion_r1 → merged/)
+  } finally {
+    store.close()
+  }
+})
+
 test('existing instance and job tokens are backfilled with their repository', () => {
   const store = new Store(':memory:')
   try {

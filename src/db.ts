@@ -861,8 +861,8 @@ function likePrefix(q: string): string {
  * the link as typed, so `jobs.pr_url` and `work_items.pr_url` can hold a row with
  * a trailing slash, a query string or a fragment. Every reader compares the
  * column by exact string, so a merge for the canonical URL matched nothing and
- * the row stayed `open`. Each probe names the five legal shapes in one
- * constant-size statement: two exact comparisons and three prefix ranges built
+ * the row stayed `open`. Each probe names the six legal shapes in one
+ * constant-size statement: two exact comparisons and four prefix ranges built
  * with `likePrefix`, which `jobs_user_pr_idx` and `work_items_pr_idx` still serve.
  * A row written after #1691 is canonical and matches the first comparison alone.
  */
@@ -7322,7 +7322,14 @@ export class Store {
     // unrelated human PR's `opened`/`synchronize` would write a row each for a
     // miss that could not have had a local job. Only a transition can mean a row
     // was expected: `merged` and `closed` change a job that should exist.
-    if (changed === 0 && (state === 'merged' || state === 'closed')) this.audit(userId, 'job.pr_state_unmatched', `${prUrl} → ${state}`)
+    if (changed === 0 && (state === 'merged' || state === 'closed')) {
+      // #1707: delivery is at-least-once and the console retry re-runs a failed
+      // one, so the same transition can be processed twice. The chain records the
+      // fact, not the delivery: keep the first line and skip the repeat.
+      const detail = `${prUrl} → ${state}`
+      const seen = this.get<{ one: number }>('SELECT 1 AS one FROM audit_log WHERE user_id = ? AND action = ? AND detail = ? LIMIT 1', userId, 'job.pr_state_unmatched', detail)
+      if (seen === undefined) this.audit(userId, 'job.pr_state_unmatched', detail)
+    }
     return changed
   }
 
