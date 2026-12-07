@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { createServer } from 'node:net'
 import { promisify } from 'node:util'
 import type { Config } from '../config.js'
@@ -8,6 +8,7 @@ import type { RepoInstanceRow, RepoRow, Store } from '../db.js'
 import { log } from '../lib/log.js'
 import { decryptSecret, encryptSecret, randomToken, sha256Hex } from '../lib/secrets.js'
 import { nowIso } from '../lib/time.js'
+import { deleteWorkspace, failDelete, planTeardown, refuseTeardown, type RemoveTree } from './teardown.js'
 import { PLAYBOOK_VERSION, TEAM_ROLES, playbookFingerprint, playbookFor, teamLabelFor } from './playbook.js'
 import { PLAYBOOK_BUNDLE_SOURCE, attestSkillBundle, playbookBundle } from '../lib/skillBundle.js'
 import { flybotContainerArgs } from './isolation.js'
@@ -108,13 +109,6 @@ function safe(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'repo'
 }
 
-// `safe()` keeps `.` and `..` intact because they are dot characters, so an id
-// spelled that way would join into a parent component. Generated ids are
-// `usr_`/`repo_` plus hex, so nothing legitimate uses them.
-function usableId(value: string): boolean {
-  return value !== '.' && value !== '..'
-}
-
 function yaml(value: string): string {
   return JSON.stringify(value)
 }
@@ -152,7 +146,6 @@ export type DockerRunner = (args: string[], timeout?: number) => Promise<string>
 // #1682: deleting the workspace directory is only testable if the call is a
 // seam, like the docker runner above; production passes nothing and keeps
 // `rmSync` with `force`.
-export type RemoveTree = (path: string) => void
 
 // #1684: the sweep has two failure classes and only one of them is repaired by
 // restarting the container. This marks the other one — the bridge token the
@@ -1143,35 +1136,24 @@ server.listen(3081, '0.0.0.0')
     const instance = this.store.getRepoInstance(repoId)
     if (instance === undefined) return
     // #1682: the row is the only pointer to the directory, so the directory has
-    // to be provably this repository's workspace before anything is deleted: a
-    // row naming another path would turn a repository delete into a recursive
-    // delete outside the instance root. The refusal is one audit row carrying
+    // to be provably this repository's workspace before anything is deleted.
+    // The `repos` row is authoritative for ownership; `planTeardown()` decides
+    // the path, the real-path containment and the id rules, so a hand-edited
+    // `repo_instances` row cannot steer the recursive delete at another
+    // workspace or at the instance root. The refusal is one audit row carrying
     // the repo id and no host path, and the row keeps its status — the container
     // may still be running, so a `teardown_failed` row would hand it to the
     // health sweep as gone when it is not.
-    //
-    // The `repos` row is authoritative for ownership: `expected` and the id
-    // components come from it, not from the `repo_instances` row under test, so
-    // a hand-edited instance row cannot point the recursive delete at another
-    // user's workspace or at the instance root itself.
     const repo = this.store.getRepo(instance.repo_id)
-    if (repo === undefined || repo.user_id !== instance.user_id || !usableId(repo.user_id) || !usableId(repo.id)) {
-      this.refuseTeardown(instance, repoId)
-    }
-    // One value for the whole teardown. `data/.` and `data/../data` resolve to
-    // the same data directory here, so they pass this check; the delete below
-    // uses this normalized value, never `dirname()` of the raw string.
-    const expected = join(this.repoDir(repo.user_id, repo.id), 'data')
-    if (resolve(instance.data_dir) !== resolve(expected)) {
-      this.refuseTeardown(instance, repoId)
-    }
-    const workspace = dirname(resolve(instance.data_dir))
-    // `resolve()` is lexical, so a symlinked ancestor is invisible to the check
-    // above while `rmSync` follows it. The delete target must be the
-    // repository's real workspace, reached without a symlink under the root.
-    if (!this.ownedWorkspace(workspace)) {
-      this.refuseTeardown(instance, repoId)
-    }
+    if (repo === undefined || repo.user_id !== instance.user_id) refuseTeardown(this.store, instance, repoId)
+    const plan = planTeardown({
+      dataDir: instance.data_dir,
+      expectedData: join(this.repoDir(repo.user_id, repo.id), 'data'),
+      instanceRoot: this.config.flybot.instanceRoot,
+      ownerId: repo.user_id,
+      repoId: repo.id,
+    })
+    if (!plan.ok) refuseTeardown(this.store, instance, repoId)
     // #1618: the row and the data directory are the only record of a container
     // this server can still remove, so a failed teardown keeps both and reports
     // the failure to the caller instead of erasing the evidence.
@@ -1180,55 +1162,14 @@ server.listen(3081, '0.0.0.0')
     // #1682: `bridge.env` sits one level above `data`, so deleting the data
     // directory alone left the bridge token on the host. The whole workspace
     // goes, and a delete that fails keeps the row with `last_error` instead of
-    // erasing the only pointer to it.
+    // erasing the only pointer to it; the row goes only once the target is gone.
     try {
-      if (this.removeTree !== null) this.removeTree(workspace)
-      else rmSync(workspace, { recursive: true, force: true })
+      deleteWorkspace(plan.workspace, this.removeTree)
     } catch (error) {
-      const text = String(error instanceof Error ? error.message : error).split(workspace).join('<workspace>')
-      this.failDelete(repoId, text)
+      const text = String(error instanceof Error ? error.message : error).split(plan.workspace).join('<workspace>')
+      failDelete(this.store, repoId, text)
     }
-    // The row is the last pointer to the workspace, so it only goes when the
-    // validated target is actually gone: a silent no-op delete must not erase
-    // the pointer to a directory that survived.
-    if (existsSync(workspace)) this.failDelete(repoId, 'the workspace directory still exists after the delete')
     this.store.deleteRepoInstance(repoId)
-  }
-
-  private refuseTeardown(instance: RepoInstanceRow, repoId: string): never {
-    const detail = `teardown refused: ${repoId}`
-    this.store.updateRepoInstance(repoId, { last_error: detail, updated_at: nowIso() })
-    this.store.audit(instance.user_id, 'flybot.instance.teardown_refused', detail)
-    throw new Error(`workspace directory for ${repoId} is outside the instance root`)
-  }
-
-  private failDelete(repoId: string, text: string): never {
-    const detail = `the workspace directory could not be deleted: ${text}`.slice(0, 500)
-    this.store.updateRepoInstance(repoId, { status: 'teardown_failed', last_error: detail, updated_at: nowIso() })
-    throw new Error(`workspace directory for ${repoId} could not be removed`)
-  }
-
-  // True when `workspace` is strictly inside the instance root, exists, and has
-  // no symlink in the components between the two: the filesystem path `rmSync`
-  // will actually walk is then the repository's own workspace, not a link.
-  private ownedWorkspace(workspace: string): boolean {
-    const root = resolve(this.config.flybot.instanceRoot)
-    if (workspace === root) return false
-    const path = relative(root, workspace)
-    if (path === '' || path.startsWith('..') || isAbsolute(path)) return false
-    let current = root
-    try {
-      for (const part of path.split(sep)) {
-        current = join(current, part)
-        if (lstatSync(current).isSymbolicLink()) return false
-      }
-      const realRoot = realpathSync(root)
-      const realWorkspace = realpathSync(workspace)
-      const realPath = relative(realRoot, realWorkspace)
-      return realPath !== '' && !realPath.startsWith('..') && !isAbsolute(realPath)
-    } catch {
-      return false
-    }
   }
 
   // The failing command and docker's own words, bounded for the column, with
