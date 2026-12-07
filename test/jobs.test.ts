@@ -4695,6 +4695,38 @@ test('#1603 AC 5: an unparseable row and a row for a missing repository are stil
   }
 })
 
+// #1696: the repository-gone branch was the one outcome of the release pass
+// that consumed the parked row without a trace, and it left the row's attempts
+// key behind. It is reachable without a race — remove a repository while a
+// request is parked — so the drop is named and the sibling key goes with it.
+test('#1696: a parked follow-up whose repository is gone records one drop and leaves no tries row', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-repo-gone')
+  try {
+    const key = `pending_followup:${repo.id}:gone`
+    const triesKey = `pending_followup_tries:${repo.id}:gone`
+    store.setSetting(key, JSON.stringify(parkedFollowUp()))
+    store.setSetting(triesKey, '3')
+    const calls: FollowUpRequest[] = []
+    jobs.followUp = async (_repo, input) => {
+      calls.push(input)
+      return { ok: true } as FollowUpResult
+    }
+    store.deleteRepo(repo.id)
+    await jobs.tick()
+    assert.equal(calls.length, 0, 'nothing queues for a repository that no longer exists')
+    assert.equal(store.getSetting(key), undefined, 'the parked row is consumed')
+    assert.equal(store.getSetting(triesKey), undefined, 'the attempts row goes with it')
+    const dropped = store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped')
+    assert.equal(dropped.length, 1, 'exactly one audit row records the drop')
+    const detail = dropped[0]?.detail ?? ''
+    assert.ok(detail.includes(repo.id), `the detail names the repository: ${detail}`)
+    assert.ok(detail.includes('repo_unavailable'), `the detail names the reason: ${detail}`)
+    assert.equal(dropped[0]?.user_id, null, 'no repository means no user to charge it to, so the actor is null')
+  } finally {
+    store.close()
+  }
+})
+
 // #1654: the replay bound. A refusal that is about the request itself may be
 // asked again, but not forever; a wait is not a refusal and must not spend the
 // budget, or a busy queue would drop a request that was only waiting.
