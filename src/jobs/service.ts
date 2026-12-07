@@ -174,6 +174,13 @@ export type FollowUpResult = Omit<EnqueueResult, 'code'> & { code?: EnqueueRefus
 // costs the reviewer's fix.
 const PERMANENT_FOLLOWUP_REFUSALS: ReadonlySet<string> = new Set(['BRANCH_INVALID', 'DUPLICATE_FOLLOWUP', 'REVISION_BUDGET'])
 
+// #1654: a retryable refusal is replayed forever otherwise. The count lives in a
+// sibling setting keyed by the parked row (not inside its value, so the request
+// stays byte-identical across a replay), and only a refusal about the request
+// itself spends it — `JOB_ACTIVE`, an unresolved head and a throw are waits.
+const FOLLOWUP_REFUSAL_BOUND = 5
+const followUpTriesKey = (rowKey: string): string => `pending_followup_tries:${rowKey.slice('pending_followup:'.length)}`
+
 // #283: the whole platform stop is one `settings` row, and every reader goes back
 // to the row instead of to a field on this object. A cached copy is exactly how a
 // restart, or a second process, would silently resume scheduling.
@@ -3405,6 +3412,8 @@ export class Jobs {
     const prefix = `pending_followup:${repoId}:`
     for (const row of this.store.listSettings(prefix)) {
       this.store.deleteSetting(row.key)
+      const repo = this.store.getRepo(repoId)
+      if (repo === undefined) continue
       let input: FollowUpRequest
       try {
         const parsed = JSON.parse(row.value) as FollowUpRequest & { requests?: ParkedFollowUpRequest[] }
@@ -3414,10 +3423,14 @@ export class Jobs {
         const author = parsed.reviewAuthor ?? (Array.isArray(parsed.requests) ? parkedReviewAuthor(parsed.requests) : undefined)
         input = author === undefined ? parsed : { ...parsed, reviewAuthor: author }
       } catch {
+        // #1654: a row that cannot be read can never be replayed, so it is dropped
+        // on the pass that finds it — with the audit row the permanent branch
+        // writes, because the row was the only record the request existed.
+        this.store.deleteSetting(followUpTriesKey(row.key))
+        this.store.audit(repo.user_id, 'trigger.follow_up_dropped', `${repoId} ${row.key} unreadable`.slice(0, 600))
+        log.warn('pending follow-up unreadable', { repo: repoId, key: row.key })
         continue
       }
-      const repo = this.store.getRepo(repoId)
-      if (repo === undefined) continue
       // #1624: a row parked without a head is replayed only once the head can be
       // read. Keeping the row (rather than dropping it or naming a stand-in) is
       // what makes the request survive a rate limit or a revoked token.
@@ -3440,7 +3453,9 @@ export class Jobs {
         log.warn('pending follow-up replay threw', { repo: repoId, error: String(error) })
         continue
       }
+      const triesKey = followUpTriesKey(row.key)
       if (result.ok) {
+        this.store.deleteSetting(triesKey)
         log.info('pending follow-up queued', { repo: repoId, trace: result.job?.id })
         continue
       }
@@ -3449,11 +3464,19 @@ export class Jobs {
       } else if (PERMANENT_FOLLOWUP_REFUSALS.has(result.code ?? '')) {
         // The request can never succeed; the row is dropped, but not silently:
         // the audit row is the only record a reviewer's request ever existed.
+        this.store.deleteSetting(triesKey)
         this.store.audit(repo.user_id, 'trigger.follow_up_dropped', `${repoId} ${input.prUrl} ${input.headSha} code=${result.code}`.slice(0, 600))
       } else {
-        // Retryable: an enqueue refusal or an answer that is not about the
-        // request itself. The next release pass replays the same row.
-        this.store.setSetting(row.key, row.value)
+        // #1654: retryable, but not forever. The count is per parked row, so it
+        // survives a restart; a row written before this change starts at zero.
+        const tries = Number(this.store.getSetting(triesKey) ?? '0') + 1
+        if (tries >= FOLLOWUP_REFUSAL_BOUND) {
+          this.store.deleteSetting(triesKey)
+          this.store.audit(repo.user_id, 'trigger.follow_up_dropped', `${repoId} ${input.prUrl} ${input.headSha} code=bound:${FOLLOWUP_REFUSAL_BOUND} last=${result.code ?? 'unknown'}`.slice(0, 600))
+        } else {
+          this.store.setSetting(row.key, row.value)
+          this.store.setSetting(triesKey, String(tries))
+        }
       }
       log.warn('pending follow-up not queued', { repo: repoId, code: result.code, error: result.error })
     }
