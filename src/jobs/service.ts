@@ -3413,7 +3413,18 @@ export class Jobs {
     for (const row of this.store.listSettings(prefix)) {
       this.store.deleteSetting(row.key)
       const repo = this.store.getRepo(repoId)
-      if (repo === undefined) continue
+      if (repo === undefined) {
+        // #1696: the row is already consumed, so this branch was the one outcome
+        // of the pass that left no record at all — and it also stranded the
+        // row's attempts key. A removed repository has no `repo.user_id` to
+        // charge the drop to, so the audit names a null actor the way
+        // `trial.purged` does; `repo_unavailable` is the code the retry pass
+        // already uses for the same condition.
+        this.store.deleteSetting(followUpTriesKey(row.key))
+        this.store.audit(null, 'trigger.follow_up_dropped', `${repoId} ${row.key} code=repo_unavailable`.slice(0, 600))
+        log.warn('pending follow-up dropped: repository gone', { repo: repoId, key: row.key })
+        continue
+      }
       let input: FollowUpRequest
       try {
         const parsed = JSON.parse(row.value) as FollowUpRequest & { requests?: ParkedFollowUpRequest[] }
