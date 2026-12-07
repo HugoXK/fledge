@@ -1,24 +1,19 @@
 import type { JobRow } from '../db.js'
+import { compareQueued } from './queueOrder.js'
 
-// #565: one rule for "where is this job in the queue?", copied from the claimer
-// so the console cannot answer with a second order. The claimer
-// (Store.claimQueuedJob, src/db.ts) orders the instance queue by two keys:
-// `priority DESC, created_at ASC`. Its id comparison sits inside the per-repo
-// `NOT EXISTS` and decides which earlier job of the same repository blocks a
-// claim, not the order of two queued jobs, so it is deliberately not a third
-// key here: rows equal on both keys share a position instead of inventing an
-// order the claimer does not have.
+// #565: one rule for "where is this job in the queue?". #1683: that rule lives in
+// `queueOrder.ts` and the claimer's `ORDER BY` is generated from it, so the
+// console cannot answer with a second order. `created_at` is deliberately not a
+// key: `updateJob` re-issues `queue_seq` when a priority really changes (#545),
+// so arrival time stops matching queue position exactly when a user moves a job,
+// and the page used to name the wrong row as next.
 export interface QueueRank {
   position: number
   total: number
 }
 
 function aheadOf(candidate: JobRow, job: JobRow): boolean {
-  return candidate.priority !== job.priority ? candidate.priority > job.priority : candidate.created_at < job.created_at
-}
-
-function claimerOrder(a: JobRow, b: JobRow): number {
-  return a.priority !== b.priority ? b.priority - a.priority : a.created_at.localeCompare(b.created_at)
+  return compareQueued(candidate, job) < 0
 }
 
 /** Position and total for every queued row, keyed by job id. */
@@ -55,7 +50,7 @@ export function aheadOfViewer(input: { queued: JobRow[]; viewerActive: JobRow[];
   if (self === undefined) return { owned: [], othersAhead: 0 }
   const owned = input.viewerActive
     .filter((job) => job.status === 'queued' && job.id !== input.jobId && job.user_id === input.viewerId && aheadOf(job, self))
-    .sort(claimerOrder)
+    .sort(compareQueued)
   const othersAhead = input.queued.filter((job) => job.id !== input.jobId && job.user_id !== input.viewerId && aheadOf(job, self)).length
   return { owned, othersAhead }
 }

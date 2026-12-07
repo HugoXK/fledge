@@ -709,10 +709,12 @@ and a skipped check never read the same. The writer of that field is the drill's
   so enabling work never requires choosing an interval.
 - **Queue position** (`src/lib/queueRank.ts`, `rankQueued`): a queued job shows
   its place in the queue with the length (`#3/7`) and the priority it competes
-  on, computed with the claimer's two keys only — `priority DESC, created_at ASC`
-  (`src/db.ts`, `claimQueuedJob`); the id comparison inside its per-repo
-  `NOT EXISTS` is not an instance key, so rows equal on both keys share a
-  position instead of inventing a third one. Position and total are
+  on, computed from the same three keys the claimer reads — `priority DESC,
+  queue_seq ASC, id ASC`, declared once in `src/lib/queueOrder.ts`, from which
+  both the `ORDER BY` in `src/db.ts` and the rendered comparator are generated.
+  `created_at` is not a key: a priority change re-issues the ticket, so arrival
+  time and queue position diverge by design. Two rows therefore never share a
+  position, because `id` decides the tie. Position and total are
   instance-wide counts, because they describe the real line. The job page's
   ahead-list names only the viewer's own queued jobs (the per-user read is
   filtered to `queued` and re-sorted, so a running job is not a neighbour), and
