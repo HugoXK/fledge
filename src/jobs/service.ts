@@ -72,7 +72,7 @@ import { sourceForToken, type SourceProvider } from '../repos/source.js'
 import { GithubApp } from '../repos/app.js'
 import { parsePrUrl } from './prUrl.js'
 import { queueRoutedReview } from './reviewRouting.js'
-import { promoteDiscoveredIssue } from './discoveryPromotion.js'
+import { promoteDiscoveredIssue, type DiscoveryPromotionResult } from './discoveryPromotion.js'
 import { buildCarryOver, buildRunDigest, carryOverPullState, decideNextJob, failureStreak, lastDurationMs, lastWorkSucceeded, MIN_DISCOVERY_INTERVAL_MINUTES, parseCarryOverLink, type CarryOverReader, type OutputKind } from './continuity.js'
 import { clearIdleWithWork, readySinceMs, recordBlockedDispatch, recordDispatched, recordLeaseAge, type DispatchBlockReason } from './automationHealth.js'
 import { LeaseHeartbeats } from './leaseHeartbeat.js'
@@ -1696,13 +1696,23 @@ export class Jobs {
       this.store.audit(job.user_id, 'job.discovery_promotion_skipped', `${job.id}: meta-issue`)
       return
     }
-    const promotion = promoteDiscoveredIssue(this.store, this.config, {
-      repoId: job.repo_id,
-      userId: job.user_id,
-      issueUrl: result.issueUrl,
-      title: result.summary,
-      priority: job.priority,
-    })
+    // #1643: the promotion is one transaction, so a failure inside it leaves no
+    // work item and no counter movement. Record the outcome the caller actually
+    // got: a rolled-back promotion is an error in the trail, never `promoted`.
+    let promotion: DiscoveryPromotionResult
+    try {
+      promotion = promoteDiscoveredIssue(this.store, this.config, {
+        repoId: job.repo_id,
+        userId: job.user_id,
+        issueUrl: result.issueUrl,
+        title: result.summary,
+        priority: job.priority,
+      })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      this.store.audit(job.user_id, 'job.discovery_promotion_skipped', `${job.id}: error:${detail.slice(0, 200)}`)
+      return
+    }
     this.store.audit(
       job.user_id,
       promotion.status === 'promoted' ? 'job.discovery_promoted' : 'job.discovery_promotion_skipped',
