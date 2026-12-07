@@ -3014,10 +3014,13 @@ export class Jobs {
       }
       if (pr.merged) {
         // #540 slice 6: a merge command that finds the pull request already
-        // merged did not fail — the effect it wanted is there. The caller records
-        // the local rows the lost answer skipped; the auto-merge path keeps
-        // treating it as "nothing to do" and is unchanged.
-        this.store.updateJobsPrState(prUrl, 'merged', job.user_id)
+        // merged did not fail — the effect it wanted is there, and only the
+        // local rows are missing. #1692: those rows are written here, once, for
+        // the web button, the console command and the automatic path alike. This
+        // branch must not write `pr_state` first: `recordMerge`'s "counted once"
+        // guard reads that column, and a state written here would make the
+        // missing count, audit and events look like a duplicate.
+        this.recordMerge(job, pr.mergeCommitSha, manual)
         return { ok: false, message: 'PR 已合并。', alreadyMerged: true }
       }
       if (pr.state !== 'open' || pr.draft) return { ok: false, message: 'PR 不是 open 状态。', gate: 'not-open' }
@@ -3228,7 +3231,16 @@ export class Jobs {
     const already = this.store.getJob(job.id)?.pr_state === 'merged'
     const workItem = job.work_item_id === null ? undefined : this.store.getWorkItem(job.work_item_id)
     if (workItem !== undefined) {
-      this.store.updateWorkItem(workItem.id, { state: 'merged', pr_state: 'merged', merged_at: nowIso(), merge_commit: sha ?? null })
+      // #1692: the first record is the one that keeps the merge time and the
+      // commit. A second call — the command gate's `commit()` after the web
+      // button's own path already recorded it — must not move `merged_at` or
+      // replace a known commit with NULL.
+      this.store.updateWorkItem(workItem.id, {
+        state: 'merged',
+        pr_state: 'merged',
+        merged_at: already && workItem.merged_at !== null ? workItem.merged_at : nowIso(),
+        merge_commit: already && workItem.merge_commit !== null ? workItem.merge_commit : sha ?? null,
+      })
     }
     this.store.updateJobsPrState(prUrl, 'merged', job.user_id)
     if (already) return
