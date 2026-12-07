@@ -133,6 +133,15 @@ test('#1701 the bridge token surface raises src/flybot to T3 and nothing else do
   assert.equal(decrypted.tier, 'T3')
   assert.match(decrypted.basis, /diff pattern/)
 
+  // The gate and `pr-lint` read `tierForChanges`, so a rule that only reached
+  // `classify()` would raise the CI risk job's tier and leave the gate deciding a
+  // PASS at T2 — #1701 one layer up. Both readers must agree.
+  const viaChanges = riskModule.tierForChanges([{
+    path,
+    patch: apiPatch(['  return decryptSecret(row.bridge_token_enc)'], ['  return decryptSecret(row.bridge_token_enc, key)']),
+  }], rules)
+  assert.equal(viaChanges.tier, 'T3', 'the reader the gate and pr-lint use raises the same tier')
+
   const lifecycle = riskModule.classify([path], unifiedDiff(path, ['  const name = "old"'], ['  const name = "new"']), rules)
   assert.equal(lifecycle.tier, 'T2', 'the directory alone is not a token surface')
 })

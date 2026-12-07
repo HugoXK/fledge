@@ -162,18 +162,35 @@ export function tierForChanges(changes, rules = loadRules()) {
       }
     }
   }
-  return { ...result, tier, basis }
+  // #1701: the T3 diff patterns are part of the tier, not of one reader. Both
+  // halves apply them here, so the CI risk job, `pr-lint` and the review gate
+  // cannot disagree about a diff the patterns name. A change whose patch the
+  // caller could not read contributes nothing, for the reason above.
+  const patched = normalized.filter((entry) => typeof entry.change.patch === 'string').map((entry) => entry.change.patch).join('\n')
+  return { ...result, ...withDiffPatterns(tier, basis, patched, rules) }
+}
+
+/**
+ * Raise a computed tier to T3 when the diff text contains one of the T3
+ * `diffPatterns`. The patterns name what the diff *does*, which the path rules
+ * cannot see; both `tierForChanges` and `classify` go through here so a rule added
+ * to the list reaches every gate that decides a PASS.
+ */
+function withDiffPatterns(tier, basis, diffText, rules) {
+  if (tier === 'T3') return { tier, basis }
+  const hit = (rules.tiers?.T3?.diffPatterns ?? []).find((pattern) => new RegExp(pattern).test(diffText))
+  return hit === undefined ? { tier, basis } : { tier: 'T3', basis: `diff pattern ${hit}` }
 }
 
 export function classify(files, diffText = '', rules = loadRules()) {
   const patches = patchesByFile(diffText)
   const result = tierForChanges(files.map((file) => ({ path: file, patch: patches.get(normalizePath(file))?.join('\n') })), rules)
-  if (result.tier !== 'T3') {
-    const t3 = rules.tiers?.T3
-    const hit = (t3?.diffPatterns ?? []).find((pattern) => new RegExp(pattern).test(diffText))
-    if (hit !== undefined) return { ...result, tier: 'T3', basis: `diff pattern ${hit}` }
-  }
-  return result
+  return withDiffPatternsIn(result, diffText, rules)
+}
+
+/** `classify` matches the whole diff, including the lines the caller did not change. */
+function withDiffPatternsIn(result, diffText, rules) {
+  return { ...result, ...withDiffPatterns(result.tier, result.basis, diffText, rules) }
 }
 
 export function limitsFor(tier, rules = loadRules()) {

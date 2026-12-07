@@ -433,7 +433,11 @@ that touches `bridgeToken`, `decryptSecret`, `bridge_token_enc` or
 `TOKEN_ENCRYPTION_KEY` computes T3 wherever it lives — `src/flybot/**` is T2 by
 the `src/**` path rule, yet that is exactly where the bridge token is decrypted
 (#1701), and a path rule for the whole directory would label its token-free
-lifecycle code T3 too.
+lifecycle code T3 too. Both halves apply the list — `tierForChanges` (what
+`pr-lint`, the review gate and the CI risk job read) and `classify` (what
+`risk-gate` and the approval line read) — so a pattern added here reaches every
+gate that decides a PASS, which is what keeps the computed tier, the label the
+controller mirrors and the PASS in agreement.
 
 ## Gates
 
