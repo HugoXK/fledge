@@ -940,6 +940,70 @@ test('orphan cleanup removes pending work for missing jobs and repositories', ()
   }
 })
 
+// #1702: the release pass (`#1696`) names every follow-up it drops and takes the
+// `pending_followup_tries:` row with it; the startup sweep dropped the same rows
+// under the same condition and did neither, so a restart lost the record and the
+// tries family only grew. The sweep now writes the same audit action and code the
+// release pass does, so one filter finds both doors.
+test('#1702 the startup sweep reclaims a dropped follow-up and audits the drop', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'sweep_audit', status: 'approved' })
+    const live = store.createRepo({
+      id: 'repo_sweep_live', userId: user.id, owner: 'octo', name: 'sweep-live',
+      defaultBranch: 'main', tokenEnc: 'v1:test', goal: 'fix', autoIterate: false, intervalMinutes: 1440,
+    })
+    const deadKey = 'pending_followup:repo_missing:https://github.com/octo/sweep/pull/1:abc123'
+    const deadTries = 'pending_followup_tries:repo_missing:https://github.com/octo/sweep/pull/1:abc123'
+    const liveKey = `pending_followup:${live.id}:https://github.com/octo/sweep-live/pull/2:def456`
+    const liveTries = `pending_followup_tries:${live.id}:https://github.com/octo/sweep-live/pull/2:def456`
+    const orphanTries = 'pending_followup_tries:repo_missing:https://github.com/octo/sweep/pull/3:aaa111'
+    store.setSetting(deadKey, '{}')
+    store.setSetting(deadTries, '{"1":"2026-12-01T00:00:00.000Z"}')
+    store.setSetting(orphanTries, '{"1":"2026-12-01T00:00:00.000Z"}')
+    store.setSetting(liveKey, '{}')
+    store.setSetting(liveTries, '{"1":"2026-12-01T00:00:00.000Z"}')
+
+    const dropped = () => store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped' && (row.detail ?? '').includes('repo_unavailable'))
+    assert.equal(dropped().length, 0)
+
+    store.cleanupOrphans()
+
+    assert.equal(store.getSetting(deadKey), undefined)
+    assert.equal(store.getSetting(deadTries), undefined, 'the tries sibling goes with the pending row')
+    assert.equal(store.getSetting(orphanTries), undefined, 'a tries row whose repository is gone is reclaimed alone')
+    assert.equal(store.getSetting(liveKey), '{}', 'a live repository keeps its pending row')
+    assert.equal(store.getSetting(liveTries), '{"1":"2026-12-01T00:00:00.000Z"}')
+    const audit = dropped()
+    assert.equal(audit.length, 1, 'one drop is one audit row')
+    assert.equal(audit[0]!.user_id, null, 'no actor to charge the drop to')
+    assert.match(audit[0]!.detail ?? '', /repo_missing/)
+    assert.match(audit[0]!.detail ?? '', /sweep=startup/)
+
+    // A second pass finds nothing: the drop is recorded once, not once per restart.
+    store.cleanupOrphans()
+    assert.equal(dropped().length, 1)
+    assert.equal(store.getSetting(liveKey), '{}')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1702 the startup sweep drops and names an unreadable follow-up key', () => {
+  const store = new Store(':memory:')
+  try {
+    const broken = 'pending_followup:'
+    store.setSetting(broken, '{}')
+    store.cleanupOrphans()
+    assert.equal(store.getSetting(broken), undefined)
+    const malformed = store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped' && (row.detail ?? '').includes('code=malformed_key'))
+    assert.equal(malformed.length, 1)
+    assert.equal(malformed[0]!.user_id, null)
+  } finally {
+    store.close()
+  }
+})
+
 test('#1568: orphan cleanup reclaims an ownership_refusal record whose job is gone', () => {
   const store = new Store(':memory:')
   try {

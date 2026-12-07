@@ -16,6 +16,7 @@ export interface OrphanSweepStore {
   deleteSetting(key: string): void
   runChanges(sql: string, ...params: unknown[]): number
   deleteExpiredJobTokens(): void
+  audit(userId: string | null, action: string, detail: string | null): void
 }
 
 // A type literal, not an interface: `log.info` takes a `LogFields` index
@@ -43,11 +44,31 @@ export function sweepOrphans(store: OrphanSweepStore): OrphanSweepResult {
     store.deleteSetting(row.key)
     followups += 1
   }
+  // #1702: the release pass names every follow-up it drops and takes the
+  // `pending_followup_tries:` row with it; this sweep is the other door to the
+  // same loss, so it writes the same action and code and reclaims the sibling.
+  // The repository id is the first segment after the prefix — repository ids hold
+  // no `:` — and an empty one cannot name a repository, so it is malformed rather
+  // than live.
   for (const row of store.listSettings('pending_followup:')) {
-    const repoId = row.key.split(':')[1] ?? ''
+    const rest = row.key.slice('pending_followup:'.length)
+    const repoId = rest.split(':')[0] ?? ''
+    const malformed = repoId === ''
+    if (!malformed && repos.has(repoId)) continue
+    store.deleteSetting(row.key)
+    store.deleteSetting(`pending_followup_tries:${rest}`)
+    const code = malformed ? 'malformed_key' : 'repo_unavailable'
+    store.audit(null, 'trigger.follow_up_dropped', `${repoId} ${row.key} code=${code} sweep=startup`.slice(0, 600))
+    followups += 1
+  }
+  // A tries row whose repository is gone is reclaimed on its own: a crash between
+  // the two deletes above would otherwise leave it here forever, since the family
+  // has no retention entry.
+  for (const row of store.listSettings('pending_followup_tries:')) {
+    const rest = row.key.slice('pending_followup_tries:'.length)
+    const repoId = rest.split(':')[0] ?? ''
     if (repos.has(repoId)) continue
     store.deleteSetting(row.key)
-    followups += 1
   }
   let refusals = 0
   for (const row of store.listSettings('ownership_refusal:')) {
