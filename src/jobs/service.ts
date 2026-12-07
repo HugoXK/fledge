@@ -38,7 +38,7 @@ import { incCounter, observeHistogram, setGauge } from '../lib/metrics.js'
 import { readBackupReadings } from '../lib/backupMetrics.js'
 import { checkPathGuard, splitPathPatterns, type PathGuardResult } from '../lib/pathGuard.js'
 // #1392: the guard resolves the policy document instead of reading the row.
-import { effectivePolicyHash, guardPolicy, repositoryPolicy, resolvePolicy, resolvePolicyBudgets, type PolicyFieldValues, type ResolvedPolicyBudgets } from '../lib/policy.js'
+import { effectivePolicyHash, guardPolicy, repositoryPolicy, resolvePolicy, resolvePolicyBudgets, resolvePolicyStageMerge, stageMergeDigest, type PolicyFieldValues, type ResolvedPolicyBudgets, type ResolvedPolicyStageMerge } from '../lib/policy.js'
 import { levelFromRank, priorityRank, validatePriorityClaim, type PriorityLevel } from '../lib/priority.js'
 import { validateRelationClaim, type RelationKind } from '../lib/relations.js'
 import { DEFAULT_DECISION, isDecisionKind, repairDecision, validateDecision, type DecisionKind } from '../lib/taskDecision.js'
@@ -2240,6 +2240,25 @@ export class Jobs {
     })
   }
 
+  // #1642: the stage mode and merge method a job runs under, decided by the
+  // function the settings page also calls. The repository column wins when it
+  // is not the compiled default, so an existing document with a NULL field
+  // falls back to the row before the user default.
+  private resolvedStageMerge(repo: RepoRow): ResolvedPolicyStageMerge {
+    // #1642 acceptance 4: with the documents off this is the row read the job
+    // made before the card, and no `policies` row is touched at all.
+    if (this.config.policyDocuments !== 'on') {
+      return { stageMode: repo.stage_mode, mergeMethod: repo.merge_method }
+    }
+    return resolvePolicyStageMerge({
+      mode: 'on',
+      document: this.store.getPolicy(repo.user_id, repo.id),
+      columns: { stageMode: repo.stage_mode, mergeMethod: repo.merge_method },
+      user: this.store.getPolicy(repo.user_id, null) ?? { stageMode: null, mergeMethod: null },
+      defaults: { stageMode: 'off', mergeMethod: 'squash' },
+    })
+  }
+
   // #1647: the budget half of the digest, or `undefined` when the repository
   // sits on the compiled defaults — those are the values every row carried
   // before this card, so a repository that never chose a budget keeps the
@@ -2260,6 +2279,7 @@ export class Jobs {
     return effectivePolicyHash(
       { allow: splitPathPatterns(resolved.allowPaths), deny: splitPathPatterns(resolved.denyPaths) },
       this.budgetDigest(this.resolvedBudgets(repo)),
+      stageMergeDigest(this.resolvedStageMerge(repo)),
     )
   }
 
@@ -2289,6 +2309,7 @@ export class Jobs {
       ? effectivePolicyHash(
         { allow: splitPathPatterns(allow), deny: splitPathPatterns(deny) },
         this.budgetDigest(this.resolvedBudgets(repo)),
+        stageMergeDigest(this.resolvedStageMerge(repo)),
       )
       : null
     if (splitPathPatterns(allow).length === 0 && splitPathPatterns(deny).length === 0) {
@@ -2549,7 +2570,7 @@ export class Jobs {
           verification.ok = false
         }
       }
-      this.store.updateJob(job.id, { verification_json: JSON.stringify(verification), path_guard_json: JSON.stringify(guard) })
+      this.store.updateJob(job.id, { verification_json: JSON.stringify(verification), path_guard_json: JSON.stringify({ ...guard, ...this.resolvedStageMerge(repo) }) })
       if (!guard.ok) {
         this.recordPolicyRefusal(job, policyHash)
         incCounter('fledge_path_guard_blocked_total', {}, 1, 'Pull requests blocked by path guard')
@@ -2937,7 +2958,7 @@ export class Jobs {
       }
       if (pr.state !== 'open' || pr.draft) return { ok: false, message: 'PR 不是 open 状态。', gate: 'not-open' }
       const { guard, policyHash } = await this.pathGuardFor(client, owner, name, number, job, repo, pr.changedFiles)
-      this.store.updateJob(job.id, { path_guard_json: JSON.stringify(guard) })
+      this.store.updateJob(job.id, { path_guard_json: JSON.stringify({ ...guard, ...this.resolvedStageMerge(repo) }) })
       const changedRules = await this.ruleChangePaths(job, client, owner, name, number, pr.changedFiles, guard.files)
       if (changedRules.length > 0 && this.store.getSetting(`rule_change_ack:${job.id}:${pr.headSha}`) === undefined) {
         this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: rule change needs acknowledgement (${changedRules.length} paths)`)
@@ -3096,7 +3117,10 @@ export class Jobs {
           }
         }
       }
-      const requestedMethod = repo.merge_method === 'merge' || repo.merge_method === 'rebase' ? repo.merge_method : 'squash'
+      // #1642: the merge method a job runs under is resolved per field, so a
+      // user default reaches a repository that never chose one.
+      const resolvedStageMerge = this.resolvedStageMerge(repo)
+      const requestedMethod = resolvedStageMerge.mergeMethod === 'merge' || resolvedStageMerge.mergeMethod === 'rebase' ? resolvedStageMerge.mergeMethod : 'squash'
       const merged = await client.mergePullRequest(owner, name, number, { sha: pr.headSha, mergeMethod: requestedMethod })
       if (merged.merged) {
         if (ownership.fallback !== null) {
@@ -3396,7 +3420,7 @@ export class Jobs {
     if (job === undefined || job.pr_url === null) return
     const repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return
-    if (job.kind === 'iterate' && repo.stage_mode !== 'off') {
+    if (job.kind === 'iterate' && this.resolvedStageMerge(repo).stageMode !== 'off') {
       let testSession = ''
       try {
         testSession = this.instances?.bridgeFor(repo.id).team.test ?? ''

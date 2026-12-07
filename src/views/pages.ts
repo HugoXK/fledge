@@ -47,7 +47,7 @@ import type { PreviewResult } from '../schedules/preview.js'
 import { intervalFieldText, type FrozenSnapshotField, type ScheduleConsoleState } from '../schedules/console.js'
 import { contractOf, resolveWorkType, workTypeLabel, workTypePurpose } from '../lib/workTypes.js'
 import { parseTriageJson, triageSummaryLine } from '../lib/triage.js'
-import { repositoryPolicy, resolvePolicy, resolvePolicyBudgets, EMPTY_POLICY_DOCUMENT, type PolicyDocumentValues, type PolicyFieldValues } from '../lib/policy.js'
+import { repositoryPolicy, resolvePolicy, resolvePolicyBudgets, resolvePolicyStageMerge, COMPILED_STAGE_MERGE, EMPTY_POLICY_DOCUMENT, type PolicyDocumentValues, type PolicyFieldValues } from '../lib/policy.js'
 import { MIN_DISCOVERY_INTERVAL_MINUTES, carryOverHeaderFromBlock, carryOverHeaderText, parseCarryOverReport } from '../jobs/continuity.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import { mergeReadiness, parsePathGuard, parseVerification } from '../lib/verification.js'
@@ -2254,6 +2254,8 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   const policyColumns = input.policy?.columns ?? {
     allowPaths: repo.allow_paths,
     denyPaths: repo.deny_paths,
+    stageMode: repo.stage_mode,
+    mergeMethod: repo.merge_method,
     monthlyBudgetCny: repo.monthly_budget_cny,
     jobBudgetCny: repo.job_budget_cny,
     jobBudgetAction: repo.job_budget_action,
@@ -2326,6 +2328,32 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
         <label>${escapeHtml(t('月度预算（CNY，留空继承）', 'Monthly budget (CNY; empty inherits)'))} <input name="monthlyBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(budgetInputValue(repoPolicy.monthlyBudgetCny))}"${policyOff ? ' disabled' : ''} /></label>
         <label>${escapeHtml(t('单任务预算（CNY，留空继承）', 'Per-job budget (CNY; empty inherits)'))} <input name="jobBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(budgetInputValue(repoPolicy.jobBudgetCny))}"${policyOff ? ' disabled' : ''} /></label>
         <label>${escapeHtml(t('超限动作（留空继承）', 'Over the budget (empty inherits)'))} <select name="jobBudgetAction"${policyOff ? ' disabled' : ''}>${policyBudgetActionOptions(repoPolicy.jobBudgetAction)}</select></label>`
+  // #1642: the two settings the documents now carry. The empty option is
+  // "inherit" and is distinct from the compiled defaults, so the card never
+  // pre-fills a value the row does not own.
+  const stageModeOptions = (own: string | null | undefined): string => {
+    const value = own ?? ''
+    const option = (optionValue: string, label: string): string =>
+      `<option value="${escapeHtml(optionValue)}"${value === optionValue ? ' selected' : ''}>${escapeHtml(label)}</option>`
+    return `${option('', t('继承', 'Inherit'))}${option('off', t('关闭（默认）', 'Off (default)'))}${option('shadow', t('观察', 'Shadow'))}${option('enforced', t('强制', 'Enforced'))}`
+  }
+  const mergeMethodOptions = (own: string | null | undefined): string => {
+    const value = own ?? ''
+    const option = (optionValue: string, label: string): string =>
+      `<option value="${escapeHtml(optionValue)}"${value === optionValue ? ' selected' : ''}>${escapeHtml(label)}</option>`
+    return `${option('', t('继承', 'Inherit'))}${option('squash', t('squash（默认）', 'squash (default)'))}${option('merge', 'merge')}${option('rebase', 'rebase')}`
+  }
+  const policyStageMerge = resolvePolicyStageMerge({
+    mode: policyOff ? 'off' : 'on',
+    document: input.policy?.repository,
+    columns: { stageMode: policyColumns.stageMode ?? repo.stage_mode, mergeMethod: policyColumns.mergeMethod ?? repo.merge_method },
+    user: { stageMode: policyUser.stageMode ?? null, mergeMethod: policyUser.mergeMethod ?? null },
+    defaults: COMPILED_STAGE_MERGE,
+  })
+  const stageMergeFields = `
+        <label>${escapeHtml(t('阶段门禁（留空继承）', 'Stage gate (empty inherits)'))} <select name="stageMode"${policyOff ? ' disabled' : ''}>${stageModeOptions(input.policy?.repository?.stageMode)}</select></label>
+        <label>${escapeHtml(t('合并方式（留空继承）', 'Merge method (empty inherits)'))} <select name="mergeMethod"${policyOff ? ' disabled' : ''}>${mergeMethodOptions(input.policy?.repository?.mergeMethod)}</select></label>
+        <p class="fine" data-policy-stage-merge-line="1">${escapeHtml(t('此刻生效', 'In force right now'))} <code data-policy-stage-merge="stageMode">${escapeHtml(policyStageMerge.stageMode)}</code> · <code data-policy-stage-merge="mergeMethod">${escapeHtml(policyStageMerge.mergeMethod)}</code></p>`
   // #1647 review B3: with the switch off only the operator column and the
   // compiled default are in force, so the level is computed from that branch
   // too — otherwise the line labels the column's number "this repository
@@ -2371,6 +2399,7 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
         ${policyField('allowPaths', t('允许修改路径（可选）', 'Allowed paths (optional)'), repoPolicy.allowPaths)}
         ${policyField('denyPaths', t('禁止修改路径（可选）', 'Forbidden paths (optional)'), repoPolicy.denyPaths)}
         ${budgetFields}
+        ${stageMergeFields}
         ${budgetLine}
         <p class="fine" data-policy-enforced-line="repo">${escapeHtml(t('任务守卫此刻生效', 'In force for the job guard right now'))} <code data-policy-enforced="allowPaths">${escapeHtml(enforced(enforcedPair.allowPaths ?? ''))}</code> · <code data-policy-enforced="denyPaths">${escapeHtml(enforced(enforcedPair.denyPaths ?? ''))}</code>${escapeHtml(policyOff
           ? t('（取自下面“高级：运维设置”的两个路径字段；策略文档未启用）', ' (from the two path fields under “Advanced: operator settings” below; the policy documents are off)')
@@ -2717,6 +2746,14 @@ export function settingsPage(input: {
     return `<label>${escapeHtml(t('超限动作', 'Over the budget'))} <select name="jobBudgetAction"${policyOff ? ' disabled' : ''}>${option('', t('继承编译默认（只提醒）', 'Inherit the compiled default (alert only)'))}${option('alert', t('只提醒（默认）', 'Alert only (default)'))}${option('pause', t('暂停任务，可从断点恢复', 'Pause the job; it can resume from its checkpoint'))}${option('cancel', t('取消任务', 'Cancel the job'))}</select></label>
       <p class="fine" data-policy-field="jobBudgetAction" data-policy-state="${own === '' ? 'unset' : 'set'}">${escapeHtml(own === '' ? t('未设置：继承编译默认（只提醒）', 'Unset: the compiled default applies (alert only)') : t('已设置：没有单独设置的仓库继承这个动作', 'Set: repositories without their own action inherit this one'))}</p>`
   }
+  const userStageMergeFields = (): string => {
+    const stage = userPolicy.stageMode ?? ''
+    const merge = userPolicy.mergeMethod ?? ''
+    const option = (optionValue: string, label: string, selected: string): string =>
+      `<option value="${escapeHtml(optionValue)}"${selected === optionValue ? ' selected' : ''}>${escapeHtml(label)}</option>`
+    return `<label>${escapeHtml(t('默认阶段门禁（留空继承）', 'Default stage gate (empty inherits)'))} <select name="stageMode"${policyOff ? ' disabled' : ''}>${option('', t('继承编译默认（关闭）', 'Inherit the compiled default (off)'), stage)}${option('off', t('关闭', 'Off'), stage)}${option('shadow', t('观察', 'Shadow'), stage)}${option('enforced', t('强制', 'Enforced'), stage)}</select></label>
+      <label>${escapeHtml(t('默认合并方式（留空继承）', 'Default merge method (empty inherits)'))} <select name="mergeMethod"${policyOff ? ' disabled' : ''}>${option('', t('继承编译默认（squash）', 'Inherit the compiled default (squash)'), merge)}${option('squash', 'squash', merge)}${option('merge', 'merge', merge)}${option('rebase', 'rebase', merge)}</select></label>`
+  }
   const userPolicyMark = (value: string | null): string =>
     value !== null && value.trim() !== ''
       ? t('已设置：没有单独设置的仓库继承这个值', 'Set: repositories without their own value inherit this')
@@ -2737,6 +2774,7 @@ export function settingsPage(input: {
       ${userBudgetField('monthlyBudgetCny', t('默认月度预算（CNY，留空继承／不限）', 'Default monthly budget (CNY; empty inherits / no cap)'))}
       ${userBudgetField('jobBudgetCny', t('默认单任务预算（CNY，留空继承／不限）', 'Default per-job budget (CNY; empty inherits / no cap)'))}
       ${userBudgetActionField()}
+      ${userStageMergeFields()}
       ${policyOff
         ? `<p class="fine">${escapeHtml(t('策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。', 'Policy documents are off (POLICY_DOCUMENTS=off); an administrator enables them, and this page writes no row meanwhile.'))}</p>`
         : `<div class="row"><button class="btn" type="submit">${escapeHtml(t('保存默认策略', 'Save default policy'))}</button></div>`}

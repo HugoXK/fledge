@@ -117,6 +117,10 @@
         <label>月度预算（CNY，留空继承） <input name="monthlyBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="" disabled /></label>
         <label>单任务预算（CNY，留空继承） <input name="jobBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="" disabled /></label>
         <label>超限动作（留空继承） <select name="jobBudgetAction" disabled><option value="" selected>继承</option><option value="alert">只提醒（默认）</option><option value="pause">暂停任务，可从断点恢复</option><option value="cancel">取消任务</option></select></label>
+        
+        <label>阶段门禁（留空继承） <select name="stageMode" disabled><option value="" selected>继承</option><option value="off">关闭（默认）</option><option value="shadow">观察</option><option value="enforced">强制</option></select></label>
+        <label>合并方式（留空继承） <select name="mergeMethod" disabled><option value="" selected>继承</option><option value="squash">squash（默认）</option><option value="merge">merge</option><option value="rebase">rebase</option></select></label>
+        <p class="fine" data-policy-stage-merge-line="1">此刻生效 <code data-policy-stage-merge="stageMode">off</code> · <code data-policy-stage-merge="mergeMethod">squash</code></p>
         <p class="fine" data-policy-budget-line="1">此刻生效的预算 <code data-policy-budget="monthlyBudgetCny">0</code>（编译默认） · <code data-policy-budget="jobBudgetCny">0</code>（编译默认） · <code data-policy-budget="jobBudgetAction">只提醒</code>（编译默认）</p>
         <p class="fine" data-policy-enforced-line="repo">任务守卫此刻生效 <code data-policy-enforced="allowPaths">不限制</code> · <code data-policy-enforced="denyPaths">不限制</code>（取自下面“高级：运维设置”的两个路径字段；策略文档未启用）</p>
         <p class="fine">策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。</p>

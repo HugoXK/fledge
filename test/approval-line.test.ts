@@ -51,9 +51,23 @@ test('AC2: a quoted template is a placeholder, never an approval', () => {
   assert.match(result.reason, /placeholder|template/i)
 })
 
-test('AC2: a literal "hex" or "UTC" word in the line is a placeholder too', () => {
-  const line = `Owner approval ${'0'.repeat(40)} — by HugoXK-bot 2026-12-02T23:20:19Z reason said hex, UTC`
-  const result = judge({ comments: [comment('HugoXK-bot', line)] })
+test('AC2: a marker word in the free-text reason is still an approval (#1675)', () => {
+  // These lines satisfy LINE — real sha, named identity, real instant — so the
+  // reason clause is free text. Before #1675 the placeholder marker overrode the
+  // grammar and refused each one.
+  for (const reason of ['reason said hex, UTC', 'ship before 18:00 UTC', 'fixes the <script> tag', 'hex dump cleanup']) {
+    const line = `Owner approval ${HEAD} — by HugoXK-bot ${WHOLE} ${reason}`
+    const result = judge({ comments: [comment('HugoXK-bot', line)] })
+    assert.equal(result.ok, true, `the reason "${reason}" must not turn a valid line into a placeholder`)
+    assert.equal(result.line, line)
+  }
+})
+
+test('AC2: a bracket-free quoted template is still a placeholder', () => {
+  // This form fails LINE on the sha and instant slots; the "40-hex" wording is
+  // the marker that still classifies it as a template rather than a bad timestamp.
+  const quoted = 'Owner approval 40-hex sha — by HugoXK-bot an instant the reason'
+  const result = judge({ comments: [comment('HugoXK-bot', quoted)] })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.PLACEHOLDER_LINE)
 })

@@ -247,16 +247,18 @@ export function matchApprovalLine(input) {
         continue
       }
       phraseElsewhere = true
-      if (PLACEHOLDER.test(line)) {
-        refusals.add(APPROVAL_REFUSALS.PLACEHOLDER_LINE)
-        continue
-      }
+      // #1675: the reason clause is free text. Test the structural grammar first;
+      // only a line that fails it can be read as a quoted template, so an
+      // ordinary approval whose reason says "UTC", mentions "<script>" or
+      // describes a hex dump is still an approval. A quoted template still fails
+      // `LINE` (no 40-hex sha, identity or instant) and keeps its marker.
       const match = LINE.exec(line)
       if (match === null) {
+        if (PLACEHOLDER.test(line)) refusals.add(APPROVAL_REFUSALS.PLACEHOLDER_LINE)
         // The phrase and the sha on one line but not the rest of the grammar: an
         // approval that cannot be read is a timeline problem, not an absent one.
-        if (SHA.test(line)) refusals.add(APPROVAL_REFUSALS.BAD_TIMESTAMP)
-        else if (!SHA.test(line)) shaElsewhere = true
+        else if (SHA.test(line)) refusals.add(APPROVAL_REFUSALS.BAD_TIMESTAMP)
+        else shaElsewhere = true
         continue
       }
       const [, sha, who, stamp] = match

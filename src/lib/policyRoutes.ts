@@ -17,7 +17,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 
 import type { Config } from '../config.js'
 import { translator } from '../i18n.js'
-import { explainPath, parseBudgetAction, parseBudgetAmount, type PolicyFieldValues } from './policy.js'
+import { validatePathPatterns } from './pathGuard.js'
+import { explainPath, parseBudgetAction, parseBudgetAmount, parseMergeMethod, parseStageModeValue, type PolicyFieldValues } from './policy.js'
 
 const MAX_FIELD = 2000
 // #1641: the dry run checks one path, so its own ceiling is what a path can be
@@ -46,6 +47,8 @@ export interface PolicyRouteDeps {
       repoId: string | null
       allowPaths: string | null
       denyPaths: string | null
+      stageMode?: string | null
+      mergeMethod?: string | null
       monthlyBudgetCny?: number | null
       jobBudgetCny?: number | null
       jobBudgetAction?: string | null
@@ -77,6 +80,33 @@ function overLong(body: Record<string, string>, t: (zh: string, en: string) => s
         `${name} is longer than the ${String(MAX_FIELD)} character limit and was not saved; shorten it or split it and try again.`,
       )
     }
+  }
+  return null
+}
+
+// #1617: a pattern that normalises to nothing or carries a `.`/`..` segment can
+// never match a file, and saving it would print a rule that never runs. The
+// validator is `validatePathPatterns` (#1601), the same one the repository
+// settings door calls — this module adds no second parser. Only a field whose
+// input differs from the stored row is checked: an existing row that already
+// carries such a pattern stays readable and does not block an unrelated save.
+function patternRefusal(
+  body: Record<string, string>,
+  previous: PolicyFieldValues | undefined,
+  t: (zh: string, en: string) => string,
+): string | null {
+  for (const name of ['allowPaths', 'denyPaths'] as const) {
+    const next = field(body[name])
+    if (next === (previous?.[name] ?? '')) continue
+    const verdict = validatePathPatterns(next)
+    if (verdict.ok) continue
+    const why = verdict.reason === 'empty'
+      ? t('归一化后为空，永远匹配不到文件', 'normalises to nothing, so it can never match a file')
+      : t('包含 . 或 .. 段，永远匹配不到文件', 'contains a . or .. segment, so it can never match a file')
+    return t(
+      `${name} 中的模式「${verdict.pattern}」${why}；未保存。请修改后重试。`,
+      `The pattern "${verdict.pattern}" in ${name} ${why}; nothing was saved. Fix it and try again.`,
+    )
   }
   return null
 }
@@ -118,6 +148,29 @@ function budgetFields(
   return { monthlyBudgetCny: monthly.value, jobBudgetCny: perJob.value, jobBudgetAction: action.value }
 }
 
+// #1642: the two settings as the form wrote them. An unknown value names the
+// field and saves nothing; it is never coerced to `squash`/`off`, because a
+// silent fallback would let a page claim an inheritance the row does not carry.
+function stageMergeFields(
+  body: Record<string, string>,
+  t: (zh: string, en: string) => string,
+): { stageMode: string | null; mergeMethod: string | null } | { error: string } {
+  const stage = parseStageModeValue(body.stageMode ?? '')
+  if ('error' in stage) {
+    return { error: t('stageMode 只能是 off、shadow 或 enforced；未保存。', 'stageMode must be off, shadow or enforced; nothing was saved.') }
+  }
+  const merge = parseMergeMethod(body.mergeMethod ?? '')
+  if ('error' in merge) {
+    return { error: t('mergeMethod 只能是 squash、merge 或 rebase；未保存。', 'mergeMethod must be squash, merge or rebase; nothing was saved.') }
+  }
+  return { stageMode: stage.value, mergeMethod: merge.value }
+}
+
+function describeStageMerge(values: { stageMode: string | null; mergeMethod: string | null }): string {
+  const part = (value: string | null): string => (value === null ? 'inherit' : value)
+  return `${part(values.stageMode)}/${part(values.mergeMethod)}`
+}
+
 // #1641: what refuses a dry-run input. The three shapes are the ones that would
 // otherwise be answered for a file nobody named: nothing, a `..` segment that
 // normalises to a different path, and a value past the ceiling. A newline means
@@ -153,12 +206,16 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       const body = deps.form(request)
       const refused = overLong(body, t)
       if (refused !== null) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', refused))
+      const badPattern = patternRefusal(body, deps.store.getPolicy(repo.user_id, repo.id), t)
+      if (badPattern !== null) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', badPattern))
       const budgets = budgetFields(body, t)
       if ('error' in budgets) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', budgets.error))
+      const settings = stageMergeFields(body, t)
+      if ('error' in settings) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', settings.error))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
-      deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths, ...budgets })
-      deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)}`)
+      deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths, ...budgets, ...settings })
+      deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)} stage=${describeStageMerge(settings)}`)
       return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'notice', t('仓库策略已保存。', 'Repository policy saved.')))
     },
     // The user comes from the session, never from the form. A body that names
@@ -175,12 +232,16 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       }
       const refused = overLong(body, t)
       if (refused !== null) return reply.redirect(deps.banner('/settings#user-policy', 'error', refused))
+      const badPattern = patternRefusal(body, deps.store.getPolicy(viewer.user.id, null), t)
+      if (badPattern !== null) return reply.redirect(deps.banner('/settings#user-policy', 'error', badPattern))
       const budgets = budgetFields(body, t)
       if ('error' in budgets) return reply.redirect(deps.banner('/settings#user-policy', 'error', budgets.error))
+      const settings = stageMergeFields(body, t)
+      if ('error' in settings) return reply.redirect(deps.banner('/settings#user-policy', 'error', settings.error))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
-      deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths, ...budgets })
-      deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)}`)
+      deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths, ...budgets, ...settings })
+      deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)} stage=${describeStageMerge(settings)}`)
       return reply.redirect(deps.banner('/settings#user-policy', 'notice', t('默认策略已保存。', 'Default policy saved.')))
     },
     // #1641: the dry run. A POST because a form posts, and CSRF-checked like
