@@ -51,9 +51,30 @@ test('AC2: a quoted template is a placeholder, never an approval', () => {
   assert.match(result.reason, /placeholder|template/i)
 })
 
-test('AC2: a literal "hex" or "UTC" word in the line is a placeholder too', () => {
+test('#1675: a reason word is prose, not a placeholder — the line is read', () => {
+  // The same shape that used to refuse as `placeholder-line`: `hex` and `UTC`
+  // after the instant are the reason talking, and the line parses. The sha here
+  // is not the head, so the line is answered by the slot check instead of being
+  // discarded as a template.
   const line = `Owner approval ${'0'.repeat(40)} — by HugoXK-bot 2026-12-02T23:20:19Z reason said hex, UTC`
   const result = judge({ comments: [comment('HugoXK-bot', line)] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.WRONG_SHA)
+})
+
+test('#1675: a reason saying UTC at the head is an approval', () => {
+  const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', WHOLE, 'ship before 18:00 UTC'))] })
+  assert.equal(result.ok, true)
+})
+
+test('#1675: a reason naming an angle-bracketed tag at the head is an approval', () => {
+  const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', WHOLE, 'fixes the <script> tag'))] })
+  assert.equal(result.ok, true)
+})
+
+test('#1675: the bracketed template still refuses as a placeholder', () => {
+  const quoted = `Owner approval <head sha> — by <relay> <ISO-8601 UTC timestamp> <reason>`
+  const result = judge({ comments: [comment('HugoXK-bot', quoted)] })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.PLACEHOLDER_LINE)
 })

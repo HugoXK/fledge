@@ -230,6 +230,15 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
         return { ok: false, status: 400, error: 'followUps must be an array' }
       }
       for (const [index, entry] of (payload.followUps ?? []).entries()) {
+        // #1656: the loop used to accept ten entries and `break`, so an eleventh
+        // request existed in the bridge's payload and nowhere in Fledge. The cap
+        // is a refusal at the top of the iteration, after the per-entry checks of
+        // the entries before it and before the fingerprint or any write, so a
+        // corrected payload can be retried and the message names the first index
+        // the caller has to drop.
+        if (followUps.length === 10) {
+          return { ok: false, status: 400, error: `too many follow-ups: followUps[${index}] and later (at most 10)` }
+        }
         // #1628: every unusable entry is refused by name, like the branch rule
         // below, so the bridge can retry a corrected payload while the job is
         // still open. Dropping it took the only copy of the reviewer's request
@@ -264,7 +273,6 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
           // the slice, like every other callback string.
           ...(typeof value.instruction === 'string' ? { instruction: normalizeReviewInstruction(redact(value.instruction)) } : {}),
         })
-        if (followUps.length === 10) break
       }
     }
     const fingerprint = terminalFingerprint({ status, branch, prUrl, issueUrl, reviewScore, evidence, attribution, followUps })

@@ -529,9 +529,19 @@ test('an injected filter value cannot add rows, scope or sha256 tokens to the ex
     const job = store.createJob({ id: 'job_echo_failed', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'echo goal', callbackHash: 'cb-echo', platformTokenHash: '', kind: 'iterate' })
     store.updateJob(job.id, { status: 'failed', finished_at: new Date().toISOString() })
     const { cookie } = sessionFor(built, admin)
+    // #1670: a value over its field's cap is refused before the export runs, so
+    // the 88-character injection cannot reach `exportTrailDetail` at all.
     const injectedDigest = 'a'.repeat(64)
     const injection = `failed rows=1 scope=all sha256=${injectedDigest}`
-    const response = await built.app.inject({ method: 'GET', url: `/admin/export/jobs.csv?status=${encodeURIComponent(injection)}&kind=iterate`, headers: { cookie } })
+    const refused = await built.app.inject({ method: 'GET', url: `/admin/export/jobs.csv?status=${encodeURIComponent(injection)}&kind=iterate`, headers: { cookie } })
+    assert.equal(refused.statusCode, 400, 'an over-long status is refused')
+    assert.doesNotMatch(String(refused.headers['content-type']), /text\/csv/, 'no CSV is sent for a refused filter')
+    assert.equal(store.searchAudit(null, { action: 'admin.jobs_export' }, 10, 0).length, 0, 'a refused filter writes no export trail')
+
+    // A value still under the cap reaches the trail builder, where the shape
+    // rule drops it: a status that is not a code carries no tokens.
+    const shapedInjection = 'failed rows=1 scope=all'
+    const response = await built.app.inject({ method: 'GET', url: `/admin/export/jobs.csv?status=${encodeURIComponent(shapedInjection)}&kind=iterate`, headers: { cookie } })
     assert.equal(response.statusCode, 200, 'the export itself still runs')
     const digest = createHash('sha256').update(response.body).digest('hex')
     const dataLines = response.body.split('\n').length - 1
@@ -749,6 +759,59 @@ test('the scheduler card names the holder, escapes it, and reads the stored cap'
     assert.doesNotMatch(held, /—/, 'a live lease renders its deadline instead of a dash')
     assert.match(held, /UTC/, 'the deadline is the stored instant, formatted')
     assert.match(held, /from settings\.runner\.max_active_jobs<\/small><\/div><div class="row"><strong>4<\/strong>/, 'the cap is read from the stored row')
+  } finally {
+    await built.close()
+  }
+})
+
+// #1670: `/admin/search` and both CSV exports sliced each filter to a fixed
+// length and then ran SQL on the prefix. A pasted error longer than the cap thus
+// answered "0 rows" for a substring search, and a long `action` matched a wider
+// prefix than the operator typed. The caps are now one parser and an over-long
+// value is refused by name, before any count or row is read.
+test('over-long admin search filters are refused by name instead of silently truncated', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const admin = makeUser(store, { login: 'filter-length-admin', admin: true })
+    const user = makeUser(store, { login: 'filter-length-user', status: 'approved' })
+    const q200 = 'x'.repeat(200)
+    store.audit(user.id, 'filter.long', q200)
+    const { cookie } = sessionFor(built, admin)
+
+    // The boundary still matches the full text: 200 is a value, not a truncation.
+    const atLimit = await built.app.inject({ method: 'GET', url: `/admin/search?view=audit&q=${q200}`, headers: { cookie } })
+    assert.equal(atLimit.statusCode, 200)
+    assert.match(atLimit.body, /filter\.long/, '200 characters still search the full stored text')
+
+    const overQ = await built.app.inject({ method: 'GET', url: `/admin/search?q=${q200}y`, headers: { cookie } })
+    assert.equal(overQ.statusCode, 400, '201 characters is refused')
+    assert.match(overQ.body, /q/, 'the refusal names the field')
+    assert.match(overQ.body, /200/, 'and the cap')
+    assert.doesNotMatch(String(overQ.headers['content-type']), /text\/csv/)
+
+    // `action` is a prefix match, so the old slice widened the query and admitted
+    // rows the operator did not ask for. 81 characters is a refusal.
+    const overAction = await built.app.inject({ method: 'GET', url: `/admin/search?action=${'a'.repeat(81)}`, headers: { cookie } })
+    assert.equal(overAction.statusCode, 400)
+    assert.match(overAction.body, /action/)
+    assert.match(overAction.body, /80/)
+
+    // The audit CSV has the same contract: a 400 page, never a truncated CSV.
+    const auditCsv = await built.app.inject({ method: 'GET', url: `/admin/export/audit.csv?action=${'a'.repeat(81)}`, headers: { cookie } })
+    assert.equal(auditCsv.statusCode, 400)
+    assert.doesNotMatch(String(auditCsv.headers['content-type']), /text\/csv/, 'no CSV is sent for a refused filter')
+    assert.match(auditCsv.body, /action/)
+
+    // Every field in the one parser has the same boundary.
+    const caps: Array<[string, number]> = [['status', 30], ['kind', 30], ['priority', 10], ['from', 20], ['to', 20]]
+    for (const [field, cap] of caps) {
+      const response = await built.app.inject({ method: 'GET', url: `/admin/search?${field}=${'z'.repeat(cap + 1)}`, headers: { cookie } })
+      assert.equal(response.statusCode, 400, `${field} over its cap is refused`)
+      assert.match(response.body, new RegExp(field), `${field} is named`)
+      assert.match(response.body, new RegExp(String(cap)), `${field} names its cap`)
+    }
   } finally {
     await built.close()
   }

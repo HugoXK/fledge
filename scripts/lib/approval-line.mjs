@@ -247,16 +247,17 @@ export function matchApprovalLine(input) {
         continue
       }
       phraseElsewhere = true
-      if (PLACEHOLDER.test(line)) {
-        refusals.add(APPROVAL_REFUSALS.PLACEHOLDER_LINE)
-        continue
-      }
       const match = LINE.exec(line)
       if (match === null) {
+        // A marker only means "placeholder" when the line does not read as an
+        // approval at all: the reason clause is free text, so `UTC`, an
+        // angle-bracketed tag or the word `hex` after the instant is prose, not a
+        // template (#1675). A line that satisfies LINE is judged on its slots.
+        if (PLACEHOLDER.test(line)) refusals.add(APPROVAL_REFUSALS.PLACEHOLDER_LINE)
         // The phrase and the sha on one line but not the rest of the grammar: an
         // approval that cannot be read is a timeline problem, not an absent one.
-        if (SHA.test(line)) refusals.add(APPROVAL_REFUSALS.BAD_TIMESTAMP)
-        else if (!SHA.test(line)) shaElsewhere = true
+        else if (SHA.test(line)) refusals.add(APPROVAL_REFUSALS.BAD_TIMESTAMP)
+        else shaElsewhere = true
         continue
       }
       const [, sha, who, stamp] = match

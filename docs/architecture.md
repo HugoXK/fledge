@@ -88,9 +88,12 @@ closed.
 `#1647` adds the three budget numbers to the same documents and the same
 per-field precedence (`resolvePolicyBudgets()` beside `resolvePolicy()`); the
 card records the decision that a default replaces a value and never pools it.
-The four readers of a budget are the monthly admission check, the checkpoint and
-the post-finish notice in `src/jobs/service.ts`, and the repository page — all
-four call the resolver, so an inherited number is enforced where it is printed.
+The five readers of a budget are the monthly admission check, the checkpoint and
+the post-finish notice in `src/jobs/service.ts`, the repository page, and the
+alert feed in `src/db.ts` — all five call the resolver, so an inherited number is
+enforced where it is printed and warned about. The feed takes the
+`POLICY_DOCUMENTS` mode from the caller, exactly like the page, so a stored
+document speaks only when the switch is on.
 
 `#1642` adds the repository's stage gate and merge method to the same documents,
 resolved per field by `resolvePolicyStageMerge()`: the repository document, then
@@ -4537,6 +4540,17 @@ shape: `2026-13-45`, `2026-02-30` and `2026-12-01T00:00:00Z` are refused with a
 refusal keeps `admin.search_refused` with `parameter=from|to` and the lossy
 value. `from` starts at `T00:00:00.000Z` and `to` ends at `T23:59:59.999Z`, so
 the last day is included.
+
+`parseAdminSearchFilters` in `src/lib/adminSearchFilters.ts` owns the length cap
+of each filter — `q` 200, `action` 80, `status` 30, `kind` 30, `priority` 10,
+`from` 20, `to` 20 — and `/admin/search`, `/admin/export/audit.csv` and
+`/admin/export/jobs.csv` all pass their raw query through it. A value within its
+cap is returned unchanged, so the existing exact/prefix/date semantics are
+untouched; an over-long value answers the same 400 error page as the other admin
+refusals, naming the field and the cap, and writes `admin.search_refused` with
+the lossy value. A refused export therefore never sends a truncated
+`text/csv` body, and a pasted 250-character error no longer becomes a 200-word
+substring that cannot match its own row.
 
 The exports page by key cursor, never by `OFFSET`: audit rows by `(at, id)` and
 jobs by `(created_at, rowid)`. A row written between two pages is newer than the

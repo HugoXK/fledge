@@ -54,6 +54,7 @@ import { parseVerification } from './lib/verification.js'
 import { cachedRouterProbe } from './lib/routerHealth.js'
 import { registerIncidentRoute } from './lib/incidentRoute.js'
 import { previewQuery, queryText } from './lib/queryText.js'
+import { parseAdminSearchFilters } from './lib/adminSearchFilters.js'
 import { dayEnd, dayStart, parseCalendarDay, parseWindowDays } from './lib/queryRange.js'
 import { changeStoryAttribution, readChangeStory, type ChangeStory } from './lib/changeStory.js'
 import { DEFAULT_TRIAGE_GOAL, Jobs } from './jobs/service.js'
@@ -1558,7 +1559,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     }
     const since = new Date(Date.now() - windowDays * 86_400_000).toISOString()
     const personal = store.personalMetrics(viewer.user.id, since)
-    const alerts = store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' })
+    const alerts = store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments })
     const perPage = 10
     const allRepos = store.listRepos(viewer.user.id)
     // #232: the job filters are read from the query on every request and applied
@@ -1692,10 +1693,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         team: store.teamMetrics(since),
         repoCosts: store.repoCostMetrics(since),
         modelCosts: store.modelCostMetrics(since),
-        alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' }),
+        alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments }),
       }
     }
-    return { windowDays, since, personal: store.personalMetrics(viewer.user.id, since), alerts: store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' }) }
+    return { windowDays, since, personal: store.personalMetrics(viewer.user.id, since), alerts: store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments }) }
   })
 
   // #392: the first token-authenticated read route. It sits outside the session
@@ -5502,7 +5503,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       repoCosts: store.repoCostMetrics(since),
       modelCosts: store.modelCostMetrics(since),
       currency: store.costByCurrency(since),
-      alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' }),
+      alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments }),
       windowDays,
       failures: failureBreakdown(store.failedJobsSince(since)),
       ...adminHealthPayload(store),
@@ -5542,9 +5543,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // old reader accepted `2026-13-45` and then compared it as text, and it
   // appended `T23:59:59.999Z` to anything ten characters long, so a malformed
   // `to=` matched every row. Both admin routes share this reader.
-  const adminDateRange = (request: FastifyRequest): { ok: true; from: string; to: string; fromDay: string; toDay: string } | { ok: false; parameter: 'from' | 'to'; value: string } => {
-    const rawFrom = (queryText(request, 'from') ?? '').slice(0, 20)
-    const rawTo = (queryText(request, 'to') ?? '').slice(0, 20)
+  const adminDateRange = (rawFrom: string, rawTo: string): { ok: true; from: string; to: string; fromDay: string; toDay: string } | { ok: false; parameter: 'from' | 'to'; value: string } => {
     const fromDay = parseCalendarDay(rawFrom === '' ? undefined : rawFrom)
     if (fromDay === 'invalid') return { ok: false, parameter: 'from', value: rawFrom }
     const toDay = parseCalendarDay(rawTo === '' ? undefined : rawTo)
@@ -5556,6 +5555,23 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       fromDay: fromDay ?? '',
       toDay: toDay ?? '',
     }
+  }
+
+  // #1670: a value over its cap is refused by name, before the count or any row
+  // is read. The shape is the same error page as the other admin refusals, so a
+  // CSV export answers with a page and never a truncated `text/csv` file.
+  const filterRefusal = (request: FastifyRequest, reply: FastifyReply, viewer: ReturnType<typeof requireAdmin>, route: string, refusal: { field: string; limit: number; value: string }): FastifyReply => {
+    store.audit(viewer.user.id, 'admin.search_refused', `route=${route} parameter=${refusal.field} limit=${String(refusal.limit)} ${lossyFilter('value', refusal.value)}`)
+    const locale = request.locale ?? 'zh'
+    const t = translator(locale)
+    return htmlPage(reply, 400, errorPage(
+      config,
+      viewOf(viewer), 400,
+      t('筛选条件过长', 'Filter too long'),
+      t(`${refusal.field} 最多 ${String(refusal.limit)} 个字符；请缩短后再试。`, `${refusal.field} is limited to ${String(refusal.limit)} characters; shorten it and try again.`),
+      locale,
+      { href: '/admin/search', label: t('返回搜索', 'Back to search') },
+    ))
   }
 
   const rangeRefusal = (request: FastifyRequest, reply: FastifyReply, viewer: ReturnType<typeof requireAdmin>, route: string, refusal: { parameter: 'from' | 'to'; value: string }): FastifyReply => {
@@ -5647,11 +5663,18 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const viewer = requireAdmin(request)
     if (viewer.preview === true) return reply.redirect('/console')
     const userIds = adminVisibleUserIds(viewer)
-    const q = (queryText(request, 'q') ?? '').slice(0, 200)
-    const status = (queryText(request, 'status') ?? '').slice(0, 30)
-    const kind = (queryText(request, 'kind') ?? '').slice(0, 30)
-    const action = (queryText(request, 'action') ?? '').slice(0, 80)
-    const range = adminDateRange(request)
+    const parsed = parseAdminSearchFilters({
+      q: queryText(request, 'q'),
+      action: queryText(request, 'action'),
+      status: queryText(request, 'status'),
+      kind: queryText(request, 'kind'),
+      priority: queryText(request, 'priority'),
+      from: queryText(request, 'from'),
+      to: queryText(request, 'to'),
+    })
+    if (!parsed.ok) return filterRefusal(request, reply, viewer, '/admin/search', parsed)
+    const { q, action, status, kind, priority, from, to } = parsed.filters
+    const range = adminDateRange(from, to)
     if (!range.ok) return rangeRefusal(request, reply, viewer, '/admin/search', range)
     const view = queryText(request, 'view') === 'audit' ? 'audit' : 'jobs'
     const perPage = 20
@@ -5660,7 +5683,6 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       return Number.isFinite(n) && n >= 1 ? Math.min(Math.floor(n), Math.max(1, Math.ceil(total / perPage))) : 1
     }
     const auditFilters = { q, action, from: range.from, to: range.to }
-    const priority = (queryText(request, 'priority') ?? '').slice(0, 10)
     const jobFilters = { q, status, kind, priority }
     const auditTotal = store.countSearchAudit(userIds, auditFilters)
     const jobsTotal = store.countSearchJobs(userIds, jobFilters)
@@ -5799,9 +5821,19 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const viewer = requireAdmin(request)
     if (viewer.preview === true) return reply.code(403).send({ error: 'preview' })
     const userIds = adminVisibleUserIds(viewer)
-    const range = adminDateRange(request)
+    const parsed = parseAdminSearchFilters({
+      q: queryText(request, 'q'),
+      action: queryText(request, 'action'),
+      status: queryText(request, 'status'),
+      kind: queryText(request, 'kind'),
+      priority: queryText(request, 'priority'),
+      from: queryText(request, 'from'),
+      to: queryText(request, 'to'),
+    })
+    if (!parsed.ok) return filterRefusal(request, reply, viewer, '/admin/export/audit.csv', parsed)
+    const range = adminDateRange(parsed.filters.from, parsed.filters.to)
     if (!range.ok) return rangeRefusal(request, reply, viewer, '/admin/export/audit.csv', range)
-    const filters = { q: (queryText(request, 'q') ?? '').slice(0, 200), action: (queryText(request, 'action') ?? '').slice(0, 80), from: range.from, to: range.to }
+    const filters = { q: parsed.filters.q, action: parsed.filters.action, from: range.from, to: range.to }
     const matched = store.countSearchAudit(userIds, filters)
     if (matched > EXPORT_ROW_CAP) return refuseLargeExport(request, reply, viewer, 'audit', matched)
     let cursor: { at: string; id: number } | null = null
@@ -5831,7 +5863,17 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const viewer = requireAdmin(request)
     if (viewer.preview === true) return reply.code(403).send({ error: 'preview' })
     const userIds = adminVisibleUserIds(viewer)
-    const filters = { q: (queryText(request, 'q') ?? '').slice(0, 200), status: (queryText(request, 'status') ?? '').slice(0, 30), kind: (queryText(request, 'kind') ?? '').slice(0, 30), priority: (queryText(request, 'priority') ?? '').slice(0, 10) }
+    const parsed = parseAdminSearchFilters({
+      q: queryText(request, 'q'),
+      action: queryText(request, 'action'),
+      status: queryText(request, 'status'),
+      kind: queryText(request, 'kind'),
+      priority: queryText(request, 'priority'),
+      from: queryText(request, 'from'),
+      to: queryText(request, 'to'),
+    })
+    if (!parsed.ok) return filterRefusal(request, reply, viewer, '/admin/export/jobs.csv', parsed)
+    const filters = { q: parsed.filters.q, status: parsed.filters.status, kind: parsed.filters.kind, priority: parsed.filters.priority }
     const matched = store.countSearchJobs(userIds, filters)
     if (matched > EXPORT_ROW_CAP) return refuseLargeExport(request, reply, viewer, 'jobs', matched)
     let cursor: { created_at: string; rowid: number } | null = null

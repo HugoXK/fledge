@@ -168,3 +168,96 @@ test('AC3: a transition the class refuses is answered 409, never ok', async () =
     store.close()
   }
 })
+
+// #1656: the review callback accepted ten follow-ups and silently discarded the
+// rest. The cap is now a refusal in the same shape as the per-entry refusals:
+// after the entries are validated, before the fingerprint or any write, and it
+// names the first index the caller has to drop.
+function reviewJob(store: Store, name: string): Job {
+  const job = seed(store, name, { kind: 'review' })
+  store.updateJob(job.id, { status: 'running' })
+  return job
+}
+
+function usableFollowUps(count: number): Array<{ prUrl: string; branch: string }> {
+  return Array.from({ length: count }, (_, index) => ({
+    prUrl: `https://github.com/acme/app/pull/${String(10 + index)}`,
+    branch: `fledge/fix-${String(index)}`,
+  }))
+}
+
+test('#1656 AC 1: eleven usable follow-ups are refused by the cap, not dropped', async () => {
+  const store = new Store(':memory:')
+  const job = reviewJob(store, 'follow-up-cap')
+  const queued: unknown[][] = []
+  const ctx = contextFor(store)
+  ctx.queueReviewFollowUps = async (_job, followUps) => {
+    queued.push(followUps)
+  }
+  try {
+    const before = store.getJob(job.id)!
+    const result = await handleCallback(ctx, job.id, job.secret, {
+      status: 'succeeded',
+      summary: 'done',
+      followUps: usableFollowUps(11),
+    })
+    assert.deepEqual(result, { ok: false, status: 400, error: 'too many follow-ups: followUps[10] and later (at most 10)' })
+    assert.equal(queued.length, 0, 'a refused list queues nothing')
+    const after = store.getJob(job.id)!
+    assert.equal(after.status, 'running', 'the job is still open for a corrected payload')
+    assert.equal(after.callback_fingerprint, before.callback_fingerprint, 'no fingerprint is written')
+    assert.equal(after.decision_json, before.decision_json, 'no decision is written')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1656 AC 2: ten usable follow-ups still queue ten', async () => {
+  const store = new Store(':memory:')
+  const job = reviewJob(store, 'follow-up-ten')
+  const queued: unknown[][] = []
+  const ctx = contextFor(store)
+  ctx.queueReviewFollowUps = async (_job, followUps) => {
+    queued.push(followUps)
+  }
+  try {
+    const result = await handleCallback(ctx, job.id, job.secret, {
+      status: 'succeeded',
+      summary: 'done',
+      followUps: usableFollowUps(10),
+    })
+    assert.deepEqual(result, { ok: true })
+    assert.equal(queued.length, 1, 'the accepted list is queued once')
+    assert.equal(queued[0]?.length, 10, 'all ten survive')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1656 AC 3: a bad entry before the cap keeps the per-entry refusal', async () => {
+  const store = new Store(':memory:')
+  const job = reviewJob(store, 'follow-up-bad-before-cap')
+  const ctx = contextFor(store)
+  try {
+    const entries = usableFollowUps(11)
+    entries[2] = { prUrl: 'https://github.com/acme/app/pull/30', branch: 'not a branch' }
+    const result = await handleCallback(ctx, job.id, job.secret, { status: 'succeeded', summary: 'done', followUps: entries })
+    assert.deepEqual(result, { ok: false, status: 400, error: 'invalid follow-up branch: followUps[2].branch' })
+  } finally {
+    store.close()
+  }
+})
+
+test('#1656 AC 4: an entry past the cap answers the cap, not an index the caller cannot act on', async () => {
+  const store = new Store(':memory:')
+  const job = reviewJob(store, 'follow-up-bad-after-cap')
+  const ctx = contextFor(store)
+  try {
+    const entries: Array<{ prUrl: string; branch: string }> = usableFollowUps(12)
+    entries[11] = { prUrl: 'https://github.com/acme/app/pull/40', branch: 'not a branch' }
+    const result = await handleCallback(ctx, job.id, job.secret, { status: 'succeeded', summary: 'done', followUps: entries })
+    assert.deepEqual(result, { ok: false, status: 400, error: 'too many follow-ups: followUps[10] and later (at most 10)' })
+  } finally {
+    store.close()
+  }
+})
