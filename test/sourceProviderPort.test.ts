@@ -30,24 +30,23 @@ test('#1241 AC: no file under src/jobs names the GitHub adapter', () => {
   assert.deepEqual(naming('src/jobs', /\bGithubClient\b/), [])
 })
 
-test('#1241 AC: the adapter is constructed only by the port factory and the one allowlisted file', () => {
+test('#1241 AC: the adapter is constructed only by the port factory and the adapter itself', () => {
   // `src/repos/source.ts` is the port's own factory and `src/repos/github.ts`
   // builds the client inside its own auth helpers (the card keeps those call
-  // sites); `src/app.ts` is the one allowlisted caller, and #1652 moves it.
-  assert.deepEqual(naming('src', /new GithubClient\(/), ['src/app.ts', 'src/repos/github.ts', 'src/repos/source.ts'])
+  // sites). #1652 moved the last caller, `src/app.ts`, onto `sourceForToken`.
+  assert.deepEqual(naming('src', /new GithubClient\(/), ['src/repos/github.ts', 'src/repos/source.ts'])
 })
 
-test('#1241 AC: src/app.ts is the only file outside src/repos that names the adapter', () => {
-  // The helpers `app.ts` hands the client to — `src/releases/**`,
-  // `src/gates/apply.ts` — are typed by the port, so the allowlist is one entry
-  // and #1652 deletes it. A second entry here is a module that would keep the
-  // GitHub shape after the follow-up.
+test('#1241 AC: no file outside src/repos names the adapter', () => {
+  // No allowlist any more: `src/app.ts` was the last entry and #1652 removed it.
+  // A file appearing here is a module that keeps the GitHub shape instead of the
+  // port, and the fix is a `SourceProvider` signature, never a second entry.
   // `\bGithubClient\b` is the class; `ReleaseGithubClient` in
   // `src/releases/release.ts` is a narrow two-method type for the tag writer, not
   // the adapter, so it does not count as a name.
   assert.deepEqual(
     naming('src', /\bGithubClient\b/).filter((file) => !file.startsWith('src/repos/')),
-    ['src/app.ts'],
+    [],
   )
 })
 
