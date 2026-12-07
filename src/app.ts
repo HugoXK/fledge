@@ -1558,7 +1558,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     }
     const since = new Date(Date.now() - windowDays * 86_400_000).toISOString()
     const personal = store.personalMetrics(viewer.user.id, since)
-    const alerts = store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' })
+    const alerts = store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments })
     const perPage = 10
     const allRepos = store.listRepos(viewer.user.id)
     // #232: the job filters are read from the query on every request and applied
@@ -1692,10 +1692,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         team: store.teamMetrics(since),
         repoCosts: store.repoCostMetrics(since),
         modelCosts: store.modelCostMetrics(since),
-        alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' }),
+        alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments }),
       }
     }
-    return { windowDays, since, personal: store.personalMetrics(viewer.user.id, since), alerts: store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' }) }
+    return { windowDays, since, personal: store.personalMetrics(viewer.user.id, since), alerts: store.alerts({ userId: viewer.user.id, usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments }) }
   })
 
   // #392: the first token-authenticated read route. It sits outside the session
@@ -5502,7 +5502,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       repoCosts: store.repoCostMetrics(since),
       modelCosts: store.modelCostMetrics(since),
       currency: store.costByCurrency(since),
-      alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '' }),
+      alerts: store.alerts({ usdCny: config.quota.usdCny, automationIdleMinutes: config.ops.automationIdleAlertMinutes, instancesManaged: config.flybot.instanceImage !== '', policyDocuments: config.policyDocuments }),
       windowDays,
       failures: failureBreakdown(store.failedJobsSince(since)),
       ...adminHealthPayload(store),

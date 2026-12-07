@@ -88,9 +88,12 @@ closed.
 `#1647` adds the three budget numbers to the same documents and the same
 per-field precedence (`resolvePolicyBudgets()` beside `resolvePolicy()`); the
 card records the decision that a default replaces a value and never pools it.
-The four readers of a budget are the monthly admission check, the checkpoint and
-the post-finish notice in `src/jobs/service.ts`, and the repository page — all
-four call the resolver, so an inherited number is enforced where it is printed.
+The five readers of a budget are the monthly admission check, the checkpoint and
+the post-finish notice in `src/jobs/service.ts`, the repository page, and the
+alert feed in `src/db.ts` — all five call the resolver, so an inherited number is
+enforced where it is printed and warned about. The feed takes the
+`POLICY_DOCUMENTS` mode from the caller, exactly like the page, so a stored
+document speaks only when the switch is on.
 
 Above the repository half the resolver precedence is per field, not per
 document: repository, else the user default,
