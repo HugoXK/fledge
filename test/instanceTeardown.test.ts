@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { InstanceManager, type DockerRunner } from '../src/flybot/instances.js'
@@ -44,7 +44,7 @@ function harness(fail: (args: string[]) => string | null, removeTree?: (path: st
     bridge_token_enc: null, bridge_pid: null, log_pid: null,
     last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
   })
-  return { store, user, repo, dir, dataDir, manager, docker, close: () => { store.close(); rmSync(root, { recursive: true, force: true }) } }
+  return { store, user, repo, dir, dataDir, root, manager, docker, close: () => { store.close(); rmSync(root, { recursive: true, force: true }) } }
 }
 
 test('#1618 a failed container removal is recorded, not written as stopped', async () => {
@@ -237,6 +237,90 @@ test('#1682 a successful teardown deletes the whole workspace directory, bridge.
     await h.manager.remove(h.repo.id)
     assert.equal(h.store.getRepoInstance(h.repo.id), undefined)
     assert.ok(!existsSync(h.dir), 'the workspace directory survived the row')
+  } finally {
+    h.close()
+  }
+})
+
+// #1682 review round 2: the first fix validated `resolve(data_dir)` and then
+// deleted `dirname()` of the raw string, and `resolve()` is lexical. These tests
+// pin one path for check and delete, a real-path containment check, and an
+// authoritative owner, so a hand-edited row cannot delete the row while the
+// token survives or steer the recursive delete at another workspace.
+test('#1682 a data_dir spelled with a trailing /. still deletes the whole workspace', async () => {
+  const h = harness(() => null)
+  try {
+    writeFileSync(join(h.dir, 'bridge.env'), 'BRIDGE_TOKEN=x\n', { mode: 0o600 })
+    const row = h.store.getRepoInstance(h.repo.id)!
+    h.store.saveRepoInstance({ ...row, data_dir: `${h.dataDir}/.` })
+    await h.manager.remove(h.repo.id)
+    assert.equal(h.store.getRepoInstance(h.repo.id), undefined)
+    assert.ok(!existsSync(h.dir), 'the workspace directory survived the row')
+  } finally {
+    h.close()
+  }
+})
+
+test('#1682 a data_dir spelled data/../data still deletes the whole workspace', async () => {
+  const h = harness(() => null)
+  try {
+    writeFileSync(join(h.dir, 'bridge.env'), 'BRIDGE_TOKEN=x\n', { mode: 0o600 })
+    const row = h.store.getRepoInstance(h.repo.id)!
+    h.store.saveRepoInstance({ ...row, data_dir: `${h.dataDir}/../data` })
+    await h.manager.remove(h.repo.id)
+    assert.equal(h.store.getRepoInstance(h.repo.id), undefined)
+    assert.ok(!existsSync(h.dir), 'the workspace directory survived the row')
+  } finally {
+    h.close()
+  }
+})
+
+test('#1682 a symlinked ancestor that resolves outside the instance root is refused', async () => {
+  const h = harness(() => null)
+  const outside = mkdtempSync(join(tmpdir(), 'fledge-symlink-target-'))
+  try {
+    writeFileSync(join(h.dir, 'bridge.env'), 'BRIDGE_TOKEN=x\n', { mode: 0o600 })
+    // The lexical path is still the repository's own workspace, but `users` is
+    // now a link to a tree outside the instance root.
+    renameSync(join(h.root, 'users'), join(outside, 'users'))
+    symlinkSync(join(outside, 'users'), join(h.root, 'users'), 'dir')
+    const realWorkspace = realpathSync(h.dir)
+    await assert.rejects(() => h.manager.remove(h.repo.id), /outside the instance root/)
+    const row = h.store.getRepoInstance(h.repo.id)
+    assert.ok(row !== undefined, 'the row is the last pointer to the directory, so it stays')
+    assert.equal(row.status, 'ready')
+    assert.match(String(row.last_error), /repo_teardown/)
+    assert.ok(existsSync(join(realWorkspace, 'bridge.env')), 'the symlink target was deleted through the ancestor link')
+    const refused = h.store.listAudit(50).filter((entry) => entry.action === 'flybot.instance.teardown_refused')
+    assert.equal(refused.length, 1, 'one refusal, one audit row')
+    assert.deepEqual(h.docker.calls, [], 'nothing is stopped before the real path is proven inside the root')
+  } finally {
+    h.close()
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('#1682 a tampered row with dot-dot ids cannot steer the delete at the instance root', async () => {
+  const h = harness(() => null)
+  try {
+    h.store.upsertGithubUser({ id: '..', githubId: 424242, login: 'dots', name: 'dots', email: null, avatarUrl: null, isAdmin: false, initialQuotaCny: 1 })
+    h.store.createRepo({ id: '..', userId: '..', owner: 'o', name: 'dots', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    h.store.saveRepoInstance({
+      repo_id: '..', user_id: '..', container: 'fledge-c3', network: 'fledge-n3', data_dir: join(h.root, 'users', '..', 'repos', '..', 'data'), bridge_script: '/tmp/bridge',
+      dsh_port: 4821, bridge_port: 4822, model_port: 4823, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'c', team_json: null,
+      bridge_token_enc: null, bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    await assert.rejects(() => h.manager.remove('..'), /outside the instance root/)
+    assert.ok(existsSync(h.root), 'the instance root was deleted by the tampered row')
+    assert.ok(existsSync(h.dir), 'a sibling workspace was deleted by the tampered row')
+    const row = h.store.getRepoInstance('..')
+    assert.ok(row !== undefined, 'the row is the last pointer to the directory, so it stays')
+    assert.equal(row.status, 'ready')
+    const refused = h.store.listAudit(50).filter((entry) => entry.action === 'flybot.instance.teardown_refused')
+    assert.equal(refused.length, 1, 'one refusal, one audit row')
+    assert.deepEqual(h.docker.calls, [], 'nothing is stopped before the target is proven')
   } finally {
     h.close()
   }
