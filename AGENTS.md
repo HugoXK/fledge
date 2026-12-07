@@ -194,6 +194,17 @@ Verdict: INC at <sha>
 Verdict: REQUEST_CHANGES at <sha>
 ```
 
+A T3 PASS declares the seat it occupies on a `Reviewer:` line; a PASS without
+that line sits in its login's single implicit seat. The head of a T3 body looks
+like:
+
+```
+Verdict: PASS at <sha>
+Written-by: HugoXK-bot
+Author: Fledge Platform Dev-1
+Reviewer: Fledge Reviewer 1
+```
+
 The lines after the verdict are `Written-by: <GitHub account>` from the policy's
 `writers` list and `Author: <Bot identity>`. Identity comes from the platform
 object: a verdict submitted as a review is decided by `review.user.login`, and

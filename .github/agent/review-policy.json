@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "note": "Owner HugoXK keeps repository merge authority. Reviewer work is hosted by the HugoXK-bot account, and a T2/T3 PASS must be written and posted by that login. The author of the tip may never PASS it — the bot reviews human- and bot-authored tips alike — and this policy carries no self-review waiver. `writers` decides who may author a verdict; `authors` decides who may be named as a pull request's author. The policy is read from the base branch so a pull request cannot weaken its own gate, and `authors` falls back to `writers` on a base branch that predates the split. Declared-seat counting is ratified by the Owner in comment 7480323201 (2026-12-07T11:18:05Z): a T3 verdict declares the seat it occupies on a `Reviewer:` line, and the gate counts distinct declared seats against `t3Seats`, so two reviewer seats may share one posting login. `seatNames` names those seats. `t3Seats` is 1 here; the pull request that raises it to 2 also teaches `check-verdict.sh` to count declared seats, so the value and the tool that reads it move in one write. A policy that asks for more seats than `seatNames` names is refused at the tip instead of counting one seat twice.",
+  "note": "Owner HugoXK keeps repository merge authority. Reviewer work is hosted by the HugoXK-bot account, and a T2/T3 PASS must be written and posted by that login. The author of the tip may never PASS it — the bot reviews human- and bot-authored tips alike — and this policy carries no self-review waiver. `writers` decides who may author a verdict; `authors` decides who may be named as a pull request's author. The policy is read from the base branch so a pull request cannot weaken its own gate, and `authors` falls back to `writers` on a base branch that predates the split. Declared-seat counting is ratified by the Owner in comment 7480323201 (2026-12-07T11:18:05Z): a T3 verdict declares the seat it occupies on a `Reviewer:` line, and this repository's `review-gate` counts distinct declared seats against `t3Seats`, so two reviewer seats may share one posting login; a PASS that declares no seat sits in its login's single implicit seat. `t3Seats` is 1 here. The team merge helper `check-verdict.sh` still counts admitted logins and refuses a policy that asks for more seats than it names, so `t3Seats` is raised to 2 only by the activation pull request that also teaches that helper to count declared seats: merging this policy does not arm a rule the helper cannot read.",
   "reviewers": [
     "HugoXK-bot"
   ],
@@ -18,9 +18,5 @@
     "Fledge Platform Dev-4",
     "Fledge Platform Dev-5"
   ],
-  "t3Seats": 1,
-  "seatNames": [
-    "Fledge Reviewer 1",
-    "Fledge Reviewer 2"
-  ]
+  "t3Seats": 1
 }

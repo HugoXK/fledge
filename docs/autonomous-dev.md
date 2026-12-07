@@ -22,9 +22,9 @@ The required reviewer/PASS identity is `HugoXK-bot`, the GitHub account for
 `hugo2001xk@gmail.com`. The owner `HugoXK` keeps repository merge authority and
 remains a valid PR author; the bot gets write access so it can post the required
 PASS and merge when delegated. A T2/T3 PASS must be written and posted by the
-bot, and a T3 needs `t3Seats` distinct declared reviewer seats if the policy
-names them (it names one today; one admitted login may hold every declared seat,
-which the Owner ratified in comment `7480323201`). Both the review gate and `pr-lint`
+bot, and a T3 needs `t3Seats` distinct declared seats at the tip (`t3Seats: 1`
+today; one admitted login may hold every declared seat, which the Owner ratified
+in comment `7480323201`). Both the review gate and `pr-lint`
 read the policy from the base branch, so a PR cannot relax the requirement that
 applies to its own merge.
 
@@ -154,10 +154,13 @@ decision=<request|no-op|refused> reason=<code>`) and performs no write.
   seat, an undeclared PASS sits in its login's single implicit seat, a `Seat:`
   line adds nothing, and the pull request's own author is never a seat. One
   admitted login may therefore hold every declared seat — ratified by the Owner
-  in comment `7480323201` (2026-12-07), and the reading `check-verdict.sh`
-  already applies at merge — so `t3Seats` is the number of declared seats the
-  maintainers attest (1 today; the activation pull request raises it to 2 with
-  the merge helper), not the number of logins. A base branch that
+  in comment `7480323201` (2026-12-07) — so `t3Seats` is the number of declared
+  seats the maintainers attest (`t3Seats: 1` today), not the number of logins.
+  The team merge helper `check-verdict.sh` still counts unique admitted logins
+  and refuses a policy that asks for more seats than it names, so it is the
+  activation pull request that raises `t3Seats` to 2 and teaches that helper to
+  count declared seats; merging this policy arms no rule the helper cannot read.
+  A base branch that
   predates the key reads as one seat. A policy whose `t3Seats` is unusable fails
   the tip as a verdict rather than defaulting to one seat.
 - Enqueue with `gh pr merge --auto --squash --match-head-commit <sha>`. A green
