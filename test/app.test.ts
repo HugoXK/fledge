@@ -45,6 +45,34 @@ test('verified github webhooks are stored and bad ones are rejected', async () =
 })
 
 
+// #1691: the work item is looked up by the webhook's canonical `html_url` before
+// the merge branch is reached, so an item created from a link stored as typed was
+// never found and the `closed` event returned early with the item still `pr_ready`.
+test('a merge webhook updates the work item created from a non-canonical pr_url', async () => {
+  const config = appConfig()
+  const store = new Store(':memory:')
+  const runner = { name: 'capture', async run() { return { status: 'running' as const } } }
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner, startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'canonical-webhook', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_canonical', userId: user.id, owner: 'HugoXK', name: 'canonical', defaultBranch: 'main', tokenEnc: '', permission: 'admin', repoRole: 'maintainer', installationId: 4242, goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createWorkItem({ id: 'wi_legacy', repoId: repo.id, userId: user.id, title: 'legacy item', prUrl: 'https://github.com/HugoXK/canonical/pull/9?diff=split', state: 'pr_ready', prState: 'open' })
+    const body = Buffer.from(JSON.stringify({
+      action: 'closed',
+      installation: { id: 4242 },
+      repository: { full_name: 'HugoXK/canonical' },
+      pull_request: { html_url: 'https://github.com/HugoXK/canonical/pull/9', title: 'legacy item', state: 'closed', merged: true, merged_at: '2026-12-07T10:00:00.000Z', merge_commit_sha: 'abc123' },
+    }))
+    const result = await built.app.inject({ method: 'POST', url: '/api/github/webhook', headers: { 'content-type': 'application/json', 'x-github-event': 'pull_request', 'x-github-delivery': 'd-canonical', 'x-hub-signature-256': sign(body) }, payload: body })
+    assert.equal(result.statusCode, 200)
+    const item = store.getWorkItem('wi_legacy')!
+    assert.equal(item.state, 'merged', 'the legacy item is the same pull request')
+    assert.equal(item.pr_state, 'merged')
+  } finally {
+    await built.close()
+  }
+})
+
 test('a failed check on a Fledge PR enqueues a follow-up job', async () => {
   const config = appConfig()
   const store = new Store(':memory:')

@@ -856,6 +856,23 @@ function likePrefix(q: string): string {
   return `${q.replace(/[\\%_]/g, (char) => `\\${char}`)}%`
 }
 
+/**
+ * #1691: before `repoLink` kept `parsePrUrl`'s canonical form, a callback stored
+ * the link as typed, so `jobs.pr_url` and `work_items.pr_url` can hold a row with
+ * a trailing slash, a query string or a fragment. Every reader compares the
+ * column by exact string, so a merge for the canonical URL matched nothing and
+ * the row stayed `open`. Each probe names the five legal shapes in one
+ * constant-size statement: two exact comparisons and three prefix ranges built
+ * with `likePrefix`, which `jobs_user_pr_idx` and `work_items_pr_idx` still serve.
+ * A row written after #1691 is canonical and matches the first comparison alone.
+ */
+function prUrlProbe(column: string, prUrl: string): { sql: string; params: string[] } {
+  return {
+    sql: `(${column} = ? OR ${column} = ? || '/' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\')`,
+    params: [prUrl, prUrl, likePrefix(`${prUrl}/?`), likePrefix(`${prUrl}?`), likePrefix(`${prUrl}#`)],
+  }
+}
+
 function postmortemRepositories(value: string | null | undefined): string[] {
   try {
     const parsed: unknown = JSON.parse(value ?? '[]')
@@ -7296,8 +7313,13 @@ export class Store {
     )
   }
 
-  updateJobsPrState(prUrl: string, state: string): void {
-    this.run('UPDATE jobs SET pr_state = ? WHERE pr_url = ?', state, prUrl)
+  updateJobsPrState(prUrl: string, state: string, userId: string): number {
+    const probe = prUrlProbe('pr_url', prUrl)
+    const changed = this.runChanges(`UPDATE jobs SET pr_state = ? WHERE user_id = ? AND ${probe.sql}`, state, userId, ...probe.params)
+    // #1691: a miss used to be silent — the webhook answered 200 while the row
+    // kept `open` forever. One audit line makes it a visible record without a scan.
+    if (changed === 0) this.audit(userId, 'job.pr_state_unmatched', `${prUrl} → ${state}`)
+    return changed
   }
 
   listJobsPageForRepo(repoId: string, limit: number, offset: number): JobRow[] {
@@ -7309,11 +7331,13 @@ export class Store {
   }
 
   latestJobByPrUrl(userId: string, prUrl: string): JobRow | undefined {
-    return this.get<JobRow>(`SELECT * FROM jobs AS j WHERE j.user_id = ? AND j.pr_url = ? ORDER BY ${newestJobOrder('j')} LIMIT 1`, userId, prUrl)
+    const probe = prUrlProbe('j.pr_url', prUrl)
+    return this.get<JobRow>(`SELECT * FROM jobs AS j WHERE j.user_id = ? AND ${probe.sql} ORDER BY ${newestJobOrder('j')} LIMIT 1`, userId, ...probe.params)
   }
 
   newestIterateJobByPrUrl(userId: string, prUrl: string): JobRow | undefined {
-    return this.get<JobRow>(`SELECT * FROM jobs AS j WHERE j.user_id = ? AND j.pr_url = ? AND j.kind = 'iterate' ORDER BY ${newestJobOrder('j')} LIMIT 1`, userId, prUrl)
+    const probe = prUrlProbe('j.pr_url', prUrl)
+    return this.get<JobRow>(`SELECT * FROM jobs AS j WHERE j.user_id = ? AND j.kind = 'iterate' AND ${probe.sql} ORDER BY ${newestJobOrder('j')} LIMIT 1`, userId, ...probe.params)
   }
 
   createWorkItem(input: { id: string; repoId: string; userId: string; title: string; detail?: string; issueUrl?: string | null; prUrl?: string | null; state?: string; closedReason?: string | null; priority?: number; assigneeUserId?: string | null; jobId?: string | null; prState?: string | null; mergedAt?: string | null; mergeCommit?: string | null }): WorkItemRow {
@@ -7333,7 +7357,11 @@ export class Store {
   }
 
   findWorkItemByPrUrl(repoId: string, prUrl: string): WorkItemRow | undefined {
-    return this.get<WorkItemRow>('SELECT * FROM work_items WHERE repo_id = ? AND pr_url = ? ORDER BY updated_at DESC LIMIT 1', repoId, prUrl)
+    // #1691: a work item created from a link stored before the canonical form is
+    // the same pull request, and the merge event already returned early when this
+    // lookup missed, so the item stayed `pr_ready` for good.
+    const probe = prUrlProbe('pr_url', prUrl)
+    return this.get<WorkItemRow>(`SELECT * FROM work_items WHERE repo_id = ? AND ${probe.sql} ORDER BY updated_at DESC LIMIT 1`, repoId, ...probe.params)
   }
 
   findWorkItemByIssueUrl(repoId: string, issueUrl: string): WorkItemRow | undefined {

@@ -153,6 +153,22 @@ test('a terminal callback still stores and verifies a link on the repository ori
   }
 })
 
+// #1691: the column is a job's PR identity. The merge webhook compares GitHub's
+// canonical `html_url` against it, and every reader compares exact strings, so a
+// callback that stores the URL as typed (`?diff=split`, a trailing slash) makes
+// two identities for one pull request and the merge updates no row.
+test('a callback stores the canonical pull request URL', async () => {
+  const h = await harness()
+  try {
+    const { id, secret } = runningJob(h)
+    const result = await h.jobs.handleCallback(id, secret, { status: 'succeeded', prUrl: `${ORIGIN}/o/r/pull/12?diff=split#discussion`, summary: 'done' })
+    assert.equal(result.ok, true, result.error ?? 'no error')
+    assert.equal(h.store.getJob(id)!.pr_url, `${ORIGIN}/o/r/pull/12`, 'the query and the fragment are not part of the identity')
+  } finally {
+    await h.close()
+  }
+})
+
 test('look-alike and malformed links are dropped instead of stored', async () => {
   const h = await harness()
   try {

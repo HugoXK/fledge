@@ -263,7 +263,8 @@ outcomes. `#1395` gives the module its call site: when an iterate job opens a
 pull request, the routing step reads the changed-file list and the `CODEOWNERS`
 candidates at the base branch, matches them, and writes one `review_routing` row
 before the review job is enqueued. The row is the packet — `repo_id`, `job_id`,
-`pr_url`, `required_owners` (the individual logins of the matched rules, in rule
+`pr_url` in its canonical form (`https://<host>/<owner>/<name>/pull/<n>`, #1691),
+`required_owners` (the individual logins of the matched rules, in rule
 order), `rule_path`, `rule_line`, the chosen `reviewer` (or null), one
 `fallback_reason` token and the `load_at_decision` figure — and it is read back
 on replay instead of re-parsing the file, so a later `CODEOWNERS` edit cannot
