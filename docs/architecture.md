@@ -2998,7 +2998,12 @@ actually gone: a docker command that fails writes `teardown_failed` with a
 bounded, path-free `last_error` and one `flybot.instance.teardown_failed` audit
 row, the health sweep skips that status so it cannot be recovered into `ready`,
 and `remove()` throws instead of erasing the row and the data directory while
-the container still exists. The user page's danger zone links
+the container still exists. `remove()` then deletes the whole workspace
+directory, the level above `data/` that also holds `bridge.env`, and a directory
+that cannot be deleted keeps the row with a bounded, path-free `last_error`; a
+`data_dir` that is not this repository's own workspace path is refused before
+anything is stopped, as one `flybot.instance.teardown_refused` audit row naming
+the repository and no host path. The user page's danger zone links
 to the preview; `adminDeleteUserPage` renders both languages, the counts, the
 backup warning and the blocked state.
 

@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createServer } from 'node:net'
 import { promisify } from 'node:util'
 import type { Config } from '../config.js'
@@ -142,6 +142,11 @@ export function clearStaleDshLock(dataDir: string): void {
 
 export type DockerRunner = (args: string[], timeout?: number) => Promise<string>
 
+// #1682: deleting the workspace directory is only testable if the call is a
+// seam, like the docker runner above; production passes nothing and keeps
+// `rmSync` with `force`.
+export type RemoveTree = (path: string) => void
+
 // #1684: the sweep has two failure classes and only one of them is repaired by
 // restarting the container. This marks the other one — the bridge token the
 // deployment holds cannot be used — so `healthSweep()` can record it and stop.
@@ -160,6 +165,7 @@ export class InstanceManager {
     // Production passes nothing and keeps the `execFileAsync` behaviour; a test
     // passes a fake and never invokes a real docker.
     private readonly dockerRunner: DockerRunner | null = null,
+    private readonly removeTree: RemoveTree | null = null,
   ) {}
 
   private readonly provisioning = new Set<string>()
@@ -1129,12 +1135,39 @@ server.listen(3081, '0.0.0.0')
   async remove(repoId: string): Promise<void> {
     const instance = this.store.getRepoInstance(repoId)
     if (instance === undefined) return
+    // #1682: the row is the only pointer to the directory, so the directory has
+    // to be provably this repository's workspace before anything is deleted: a
+    // row naming another path would turn a repository delete into a recursive
+    // delete outside the instance root. The refusal is one audit row carrying
+    // the repo id and no host path, and the row keeps its status — the container
+    // may still be running, so a `teardown_failed` row would hand it to the
+    // health sweep as gone when it is not.
+    const expected = join(this.repoDir(instance.user_id, instance.repo_id), 'data')
+    if (resolve(instance.data_dir) !== resolve(expected)) {
+      const detail = `teardown refused: ${repoId}`
+      this.store.updateRepoInstance(repoId, { last_error: detail, updated_at: nowIso() })
+      this.store.audit(instance.user_id, 'flybot.instance.teardown_refused', detail)
+      throw new Error(`workspace directory for ${repoId} is outside the instance root`)
+    }
     // #1618: the row and the data directory are the only record of a container
     // this server can still remove, so a failed teardown keeps both and reports
     // the failure to the caller instead of erasing the evidence.
     const gone = await this.stop(repoId)
     if (!gone) throw new Error(`workspace container ${instance.container} could not be removed`)
-    try { rmSync(instance.data_dir, { recursive: true, force: true }) } catch {}
+    // #1682: `bridge.env` sits one level above `data`, so deleting the data
+    // directory alone left the bridge token on the host. The whole workspace
+    // goes, and a delete that fails keeps the row with `last_error` instead of
+    // erasing the only pointer to it.
+    const dir = dirname(instance.data_dir)
+    try {
+      if (this.removeTree !== null) this.removeTree(dir)
+      else rmSync(dir, { recursive: true, force: true })
+    } catch (error) {
+      const text = String(error instanceof Error ? error.message : error).split(dir).join('<workspace>')
+      const detail = `the workspace directory could not be deleted: ${text}`.slice(0, 500)
+      this.store.updateRepoInstance(repoId, { status: 'teardown_failed', last_error: detail, updated_at: nowIso() })
+      throw new Error(`workspace directory for ${repoId} could not be removed`)
+    }
     this.store.deleteRepoInstance(repoId)
   }
 

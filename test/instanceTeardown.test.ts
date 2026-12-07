@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { InstanceManager, type DockerRunner } from '../src/flybot/instances.js'
@@ -23,12 +23,19 @@ function fakeDocker(fail: (args: string[]) => string | null): { run: DockerRunne
   return { run, calls }
 }
 
-function harness(fail: (args: string[]) => string | null) {
+function harness(fail: (args: string[]) => string | null, removeTree?: (path: string) => void) {
   const config = testConfig()
+  // #1682: teardown refuses a data directory outside the manager's own root, so
+  // the fixture keeps the workspace where production puts it.
+  const root = mkdtempSync(join(tmpdir(), 'fledge-instance-root-'))
+  config.flybot.instanceRoot = root
   const store = new Store(':memory:')
   const user = makeUser(store, { login: 'teardown-user', status: 'approved' })
   const repo = store.createRepo({ id: 'repo_teardown', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
-  const dataDir = mkdtempSync(join(tmpdir(), 'fledge-teardown-'))
+  const docker = fakeDocker(fail)
+  const manager = new InstanceManager(store, config, docker.run, removeTree)
+  const dir = manager.repoDir(user.id, repo.id)
+  const dataDir = join(dir, 'data')
   mkdirSync(join(dataDir, 'bot'), { recursive: true })
   store.saveRepoInstance({
     repo_id: repo.id, user_id: user.id, container: 'fledge-c1', network: 'fledge-n1', data_dir: dataDir, bridge_script: '/tmp/bridge',
@@ -37,9 +44,7 @@ function harness(fail: (args: string[]) => string | null) {
     bridge_token_enc: null, bridge_pid: null, log_pid: null,
     last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
   })
-  const docker = fakeDocker(fail)
-  const manager = new InstanceManager(store, config, docker.run)
-  return { store, repo, dataDir, manager, docker, close: () => { store.close(); rmSync(dataDir, { recursive: true, force: true }) } }
+  return { store, user, repo, dir, dataDir, manager, docker, close: () => { store.close(); rmSync(root, { recursive: true, force: true }) } }
 }
 
 test('#1618 a failed container removal is recorded, not written as stopped', async () => {
@@ -162,6 +167,76 @@ test('#1618 a container that is already absent is not a failed teardown', async 
     assert.equal(await h.manager.stop(h.repo.id), true)
     assert.equal(h.store.getRepoInstance(h.repo.id)!.status, 'stopped')
     assert.equal(h.store.listAudit(50).filter((row) => row.action === 'flybot.instance.teardown_failed').length, 0)
+  } finally {
+    h.close()
+  }
+})
+
+// #1682: the row is the only pointer to the workspace directory, so teardown
+// deleted the row and then swallowed a failed `rmSync`, leaving an orphaned
+// directory nothing names. A data directory outside this manager's root is
+// refused before anything is stopped, and a directory that cannot be deleted
+// keeps the row with `last_error` rather than erasing the evidence.
+test('#1682 an out-of-root data directory refuses teardown and is recorded once', async () => {
+  const h = harness(() => null)
+  const outside = mkdtempSync(join(tmpdir(), 'fledge-outside-'))
+  const outsideDir = join(outside, 'data')
+  mkdirSync(join(outsideDir, 'bot'), { recursive: true })
+  try {
+    const other = h.store.createRepo({ id: 'repo_outside', userId: h.user.id, owner: 'o', name: 'r2', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    h.store.saveRepoInstance({
+      repo_id: other.id, user_id: h.user.id, container: 'fledge-c2', network: 'fledge-n2', data_dir: outsideDir, bridge_script: '/tmp/bridge',
+      dsh_port: 4811, bridge_port: 4812, model_port: 4813, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'c', team_json: null,
+      bridge_token_enc: null, bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    await assert.rejects(() => h.manager.remove(other.id), /outside the instance root/)
+    const row = h.store.getRepoInstance(other.id)
+    assert.ok(row !== undefined, 'the row is the last pointer to the directory, so it stays')
+    assert.equal(row.status, 'ready', 'a refused teardown leaves the running instance tracked')
+    assert.match(String(row.last_error), /repo_outside/)
+    assert.ok(!String(row.last_error).includes(outside), 'the row kept the host path')
+    const refused = h.store.listAudit(50).filter((entry) => entry.action === 'flybot.instance.teardown_refused')
+    assert.equal(refused.length, 1, 'one refusal, one audit row')
+    assert.match(String(refused[0]!.detail), /repo_outside/)
+    assert.ok(!String(refused[0]!.detail).includes(outside), 'the audit row carried the host path')
+    assert.ok(existsSync(outsideDir), 'the refused directory was deleted anyway')
+    assert.deepEqual(h.docker.calls, [], 'nothing is stopped before the path is proven inside the root')
+  } finally {
+    h.close()
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('#1682 a directory that cannot be deleted keeps the row and writes last_error', async () => {
+  let failurePath = ''
+  const h = harness(() => null, (_path) => {
+    const error = new Error(`EACCES: permission denied, rmdir '${failurePath}'`) as Error & { code: string }
+    error.code = 'EACCES'
+    throw error
+  })
+  failurePath = h.dataDir
+  try {
+    await assert.rejects(() => h.manager.remove(h.repo.id), /workspace directory/)
+    const row = h.store.getRepoInstance(h.repo.id)
+    assert.ok(row !== undefined, 'the row is the last pointer to the directory, so it stays')
+    assert.equal(row.status, 'teardown_failed')
+    assert.match(String(row.last_error), /EACCES/)
+    assert.ok(!String(row.last_error).includes(h.dataDir), 'last_error kept the host path')
+    assert.ok(existsSync(h.dataDir), 'the data directory is still there')
+  } finally {
+    h.close()
+  }
+})
+
+test('#1682 a successful teardown deletes the whole workspace directory, bridge.env included', async () => {
+  const h = harness(() => null)
+  try {
+    writeFileSync(join(h.dir, 'bridge.env'), 'BRIDGE_TOKEN=x\n', { mode: 0o600 })
+    await h.manager.remove(h.repo.id)
+    assert.equal(h.store.getRepoInstance(h.repo.id), undefined)
+    assert.ok(!existsSync(h.dir), 'the workspace directory survived the row')
   } finally {
     h.close()
   }
