@@ -252,6 +252,51 @@ test('an empty authors list rejects every name instead of falling back to writer
   assert.match(errors[0]!, /is not in the authors list/)
 })
 
+// --- the template carries the machine-read lines (#1706) --------------------
+// Every Dev opens their first pull request by copying this file, so the copy is
+// what pr-lint judges: the blanks must fill into a body that passes, and the
+// template must not ship a line that switches a check off for everyone after it.
+
+const templatePath = fileURLToPath(new URL('../.github/PULL_REQUEST_TEMPLATE.md', import.meta.url))
+
+function filledTemplate(): string {
+  return readFileSync(templatePath, 'utf8')
+    .replace(/^Written-by:.*$/m, 'Written-by: Fledge Platform Dev-1')
+    .replace(/^Author:.*$/m, 'Author: Fledge Platform Dev-1')
+    .replace(/^Fixes #N$/m, 'Fixes #1706')
+    .replace('`<command>`', '`npm run check`')
+    .replace('<what was not run, and why>', 'Docker image, real SMTP')
+}
+
+test('a copy of the template with its blanks filled carries every machine-read line', async () => {
+  const { checkBody } = await bodyRules()
+  const { parseClosingRefs } = await import('../scripts/lib/pr-bundle.mjs')
+  const body = filledTemplate()
+  assert.deepEqual(checkBody(body, POLICY, 'HugoXK'), [])
+  const closing = parseClosingRefs(body)
+  assert.deepEqual(closing.errors, [])
+  assert.deepEqual(closing.refs, [1706])
+  assert.equal(closing.present, true)
+})
+
+test('the template keeps its blanks until a Dev fills them', () => {
+  const raw = readFileSync(templatePath, 'utf8')
+  assert.match(raw.split('\n').find((line) => line.trim() !== '') ?? '', /^Written-by: <.+>$/)
+  assert.match(raw, /^Fixes #N$/m)
+  assert.match(raw, /^Ran:$/m)
+  assert.match(raw, /^Not run: .+$/m)
+})
+
+test('the template ships no line that turns the doc-ownership check off', () => {
+  const raw = readFileSync(templatePath, 'utf8')
+  assert.equal(/(^|\n)\s*Docs-not-needed\s*:/i.test(raw), false)
+})
+
+test('the template stays short enough to read as scaffolding', () => {
+  const lines = readFileSync(templatePath, 'utf8').split('\n')
+  assert.ok(lines.length <= 40, `the template is ${String(lines.length)} lines`)
+})
+
 // --- the dependency-bump exemption (#982) ----------------------------------
 // The pair decides: the author login and the generated first line. Neither half
 // alone may relax a rule, and nothing outside the four body rules moves.
