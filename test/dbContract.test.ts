@@ -221,3 +221,30 @@ test('only the SQLite adapter imports node:sqlite under src/', () => {
   walk(join(root, 'src'))
   assert.deepEqual(found.sort(), [...allowed].sort(), 'only the adapter and the two named exceptions touch node:sqlite')
 })
+
+test('#1640: the port carries the pragma set, the schema version and the column list', () => {
+  const dialect = new SqliteDialect(':memory:')
+  try {
+    assert.equal(dialect.schemaVersion(), 0, 'a fresh database reports version 0')
+    dialect.setSchemaVersion(41)
+    assert.equal(dialect.schemaVersion(), 41, 'the version read is the version written')
+    assert.deepEqual(dialect.columns('absent'), [], 'a table that does not exist yet has no columns')
+    dialect.configure()
+    assert.equal(dialect.get<{ foreign_keys: number }>('PRAGMA foreign_keys')?.foreign_keys, 1, 'configure() turns the pragma set on')
+    dialect.exec('CREATE TABLE keys (id TEXT PRIMARY KEY, n INTEGER NOT NULL)')
+    assert.deepEqual(dialect.columns('keys').sort(), ['id', 'n'].sort())
+    const spelled = dialect.insertOrReplace()
+    dialect.run(`${spelled} INTO keys (id, n) VALUES (?, ?)`, 'a', 1)
+    dialect.run(`${spelled} INTO keys (id, n) VALUES (?, ?)`, 'a', 2)
+    assert.equal(dialect.all('SELECT id FROM keys').length, 1, 'the second write replaces the row')
+    assert.equal(dialect.get<{ n: number }>('SELECT n FROM keys WHERE id = ?', 'a')?.n, 2, 'and keeps the second value')
+  } finally {
+    dialect.close()
+  }
+})
+
+test('#1640: src/db.ts carries only portable SQL, not the dialect spellings', () => {
+  const source = readFileSync(new URL('../src/db.ts', import.meta.url), 'utf8')
+  assert.ok(!source.includes('PRAGMA'), 'pragma text belongs to the adapter, not to src/db.ts')
+  assert.ok(!source.includes('INSERT OR REPLACE'), 'insert-or-replace spelling belongs to the adapter, not to src/db.ts')
+})

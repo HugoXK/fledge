@@ -2833,10 +2833,10 @@ export class Store {
     this.slowQueryMs = Math.max(0, options.slowQueryMs ?? DEFAULT_SLOW_QUERY_MS)
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.dialect = new SqliteDialect(path)
-    this.dialect.exec('PRAGMA journal_mode = WAL;')
-    this.dialect.exec('PRAGMA foreign_keys = ON;')
-    this.dialect.exec('PRAGMA busy_timeout = 5000;')
-    const previousVersion = Number(this.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0)
+    // #1640: the pragma set, the version read/write and the column list live
+    // behind the port, so this file carries portable SQL only.
+    this.dialect.configure()
+    const previousVersion = this.dialect.schemaVersion()
     if (previousVersion > SCHEMA_VERSION) {
       this.dialect.close()
       throw new Error(`database schema version ${previousVersion} is newer than this build supports (${String(SCHEMA_VERSION)})`)
@@ -2873,7 +2873,7 @@ export class Store {
       this.run('UPDATE repos SET role_checked_at = ? WHERE repo_role IS NOT NULL AND role_checked_at IS NULL', nowIso())
     }
     this.migrateIdentity()
-    this.dialect.exec(`PRAGMA user_version = ${Math.max(previousVersion, SCHEMA_VERSION)};`)
+    this.dialect.setSchemaVersion(Math.max(previousVersion, SCHEMA_VERSION))
   }
 
   // #544 slice 3B-B2: a database written by slice B1 already has the occurrence
@@ -2886,14 +2886,14 @@ export class Store {
   // its grace bound. The column is added in place: a row written before it keeps
   // no bound, which is exactly the behaviour it had.
   private migrateScheduleMisfireColumns(): void {
-    const columns = this.all<{ name: string }>('PRAGMA table_info(schedules)').map((column) => column.name)
+    const columns = this.dialect.columns('schedules')
     if (!columns.includes('grace_ms')) this.dialect.exec('ALTER TABLE schedules ADD COLUMN grace_ms INTEGER')
   }
 
   // #544 slice 6: the run budget adds one nullable column. A row written before
   // it keeps no limit, which is the behaviour it had; nothing else is rewritten.
   private migrateScheduleBudgetColumns(): void {
-    const columns = this.all<{ name: string }>('PRAGMA table_info(schedules)').map((column) => column.name)
+    const columns = this.dialect.columns('schedules')
     if (!columns.includes('daily_runs')) this.dialect.exec('ALTER TABLE schedules ADD COLUMN daily_runs INTEGER')
   }
 
@@ -2901,7 +2901,7 @@ export class Store {
   // active with no pause instant, which is the behaviour it had; nothing else is
   // rewritten, and the default is what makes that true without a backfill.
   private migrateSchedulePauseColumns(): void {
-    const columns = this.all<{ name: string }>('PRAGMA table_info(schedules)').map((column) => column.name)
+    const columns = this.dialect.columns('schedules')
     if (!columns.includes('status')) this.dialect.exec("ALTER TABLE schedules ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
     if (!columns.includes('paused_at')) this.dialect.exec('ALTER TABLE schedules ADD COLUMN paused_at INTEGER')
   }
@@ -2912,7 +2912,7 @@ export class Store {
   // to a run afterwards, and guessing from the idempotency key would attach the
   // wrong one. Such rows answer `none` for an old run, never a fabricated state.
   private migrateNotificationJobColumns(): void {
-    const columns = this.all<{ name: string }>('PRAGMA table_info(notification_outbox)').map((column) => column.name)
+    const columns = this.dialect.columns('notification_outbox')
     if (!columns.includes('job_id')) this.dialect.exec('ALTER TABLE notification_outbox ADD COLUMN job_id TEXT')
     this.run('CREATE INDEX IF NOT EXISTS notification_outbox_job_idx ON notification_outbox(job_id, created_at DESC)')
   }
@@ -2922,12 +2922,12 @@ export class Store {
   // with no backfill: every existing row is an enabled principal, which is the
   // behaviour it has today.
   private migratePrincipalColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(principals)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('principals'))
     if (!columns.has('disabled_at')) this.run('ALTER TABLE principals ADD COLUMN disabled_at TEXT')
   }
 
   private migrateScheduleOccurrenceColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(schedule_occurrences)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('schedule_occurrences'))
     const additions: Array<[string, string]> = [
       ['attempts', 'INTEGER NOT NULL DEFAULT 1'],
       ['lease_token', 'TEXT'],
@@ -2941,14 +2941,14 @@ export class Store {
   }
 
   // #1026: `CREATE TABLE IF NOT EXISTS` is a no-op on a database that already has
-  // `test_runs`, and `PRAGMA user_version` reports the same `SCHEMA_VERSION` on
+  // `test_runs`, and the schema version reports the same `SCHEMA_VERSION` on
   // both shapes, so nothing noticed a ledger created before the head sha joined
   // the key — the first write after the upgrade threw `table test_runs has no
   // column named head_sha`. The ledger is derived data: nothing references it and
   // a run can be recorded again, so an old-shape table is replaced from the same
   // statement instead of being copied row by row.
   private migrateTestRunsShape(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(test_runs)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('test_runs'))
     if (columns.size === 0 || columns.has('head_sha')) return
     this.dialect.exec('DROP TABLE test_runs')
     this.dialect.exec(TEST_RUNS_SCHEMA)
@@ -3046,12 +3046,12 @@ export class Store {
   // (`BRANCH_MISSING:main`, `DUPLICATE_WORK:<pr url>`), so replaying the receipt
   // answers with the same sentence instead of a bare code. Additive.
   private migrateManagementColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(management_commands)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('management_commands'))
     if (!columns.has('error_detail')) this.run('ALTER TABLE management_commands ADD COLUMN error_detail TEXT')
   }
 
   private migrateWebhookColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(webhook_deliveries)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('webhook_deliveries'))
     const additions: Array<[string, string]> = [
       ['payload_json', 'TEXT'],
       ['repository_full_name', 'TEXT'],
@@ -3067,7 +3067,7 @@ export class Store {
   // `kind = 'unspecified'` is the honest value for a row written before the
   // evolvable set existed; it is not silently claimed to be an evolvable kind.
   private migrateArtifactColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(artifact_versions)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('artifact_versions'))
     const additions: Array<[string, string]> = [
       ['kind', "TEXT NOT NULL DEFAULT 'unspecified'"],
       ['scope', "TEXT NOT NULL DEFAULT 'global'"],
@@ -3106,7 +3106,7 @@ export class Store {
       )
       if (pointer !== undefined) continue
       this.run(
-        "INSERT OR REPLACE INTO artifact_pointers (artifact, channel, version_id, updated_at) VALUES (?, 'stable', ?, ?)",
+        `${this.dialect.insertOrReplace()} INTO artifact_pointers (artifact, channel, version_id, updated_at) VALUES (?, 'stable', ?, ?)`,
         row.artifact,
         row.id,
         // A row can carry status `promoted` without a timestamp: `promoted_at`
@@ -3123,7 +3123,7 @@ export class Store {
   // #1070: the document proof lives on the entry row. Both columns are nullable,
   // so every existing entry keeps its meaning and the old build ignores them.
   private migrateProjectMemoryColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(project_memories)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('project_memories'))
     const additions: Array<[string, string]> = [
       ['document_path', 'TEXT'],
       ['document_pr', 'INTEGER'],
@@ -3134,7 +3134,7 @@ export class Store {
   }
 
   private migrateReleaseColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(repo_releases)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('repo_releases'))
     const additions: Array<[string, string]> = [
       ['run_id', 'TEXT'],
       ['run_attempt', 'INTEGER'],
@@ -3157,7 +3157,7 @@ export class Store {
   // #814 follow-up: the triage row existed before the Lead delivery outbox, so
   // an older database gains the retry columns in place.
   private migrateFeedbackTriageColumns(): void {
-    const columns = this.all<{ name: string }>('PRAGMA table_info(feedback_triage)').map((column) => column.name)
+    const columns = this.dialect.columns('feedback_triage')
     if (!columns.includes('lead_delivered_at')) this.dialect.exec('ALTER TABLE feedback_triage ADD COLUMN lead_delivered_at TEXT')
     if (!columns.includes('lead_attempts')) this.dialect.exec('ALTER TABLE feedback_triage ADD COLUMN lead_attempts INTEGER NOT NULL DEFAULT 0')
     if (!columns.includes('lead_last_error')) this.dialect.exec('ALTER TABLE feedback_triage ADD COLUMN lead_last_error TEXT')
@@ -3168,13 +3168,13 @@ export class Store {
   // NULL and is reported unverified by `audit:verify`, never treated as a forged
   // link. No backfill rewrites history.
   private migrateAuditColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(audit_log)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('audit_log'))
     if (!columns.has('prev_hash')) this.run('ALTER TABLE audit_log ADD COLUMN prev_hash TEXT')
     if (!columns.has('hash')) this.run('ALTER TABLE audit_log ADD COLUMN hash TEXT')
   }
 
   private migrateColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(users)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('users'))
     const additions: Array<[string, string]> = [
       ['disclaimer_version', 'TEXT'],
       ['disclaimer_name', 'TEXT'],
@@ -3208,7 +3208,7 @@ export class Store {
   // rather than in a second table; NULL keeps meaning "inherit", which is why the
   // columns are nullable and carry no default.
   private migratePolicyColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(policies)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('policies'))
     const additions: Array<[string, string]> = [
       // #1642: NULL means inherit, an empty string counts as absent.
       ['stage_mode', 'TEXT'],
@@ -3223,7 +3223,7 @@ export class Store {
   }
 
   private migrateRepoColumns(): void {
-    const repoColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(repos)').map((row) => row.name))
+    const repoColumns = new Set(this.dialect.columns('repos'))
     const repoAdditions: Array<[string, string]> = [
       ['installation_id', 'INTEGER'],
       ['job_mode', "TEXT NOT NULL DEFAULT 'iterate'"],
@@ -3276,9 +3276,9 @@ export class Store {
     this.run("UPDATE repos SET upstream_default_branch = default_branch WHERE upstream_default_branch = 'main'")
     this.run("UPDATE repos SET fork_default_branch = default_branch WHERE fork_default_branch = 'main'")
     this.run("UPDATE repos SET target_branch = upstream_default_branch WHERE target_branch = ''")
-    const sessionColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(sessions)').map((row) => row.name))
+    const sessionColumns = new Set(this.dialect.columns('sessions'))
     if (!sessionColumns.has('recent_auth_at')) this.run('ALTER TABLE sessions ADD COLUMN recent_auth_at TEXT')
-    const jobColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(jobs)').map((row) => row.name))
+    const jobColumns = new Set(this.dialect.columns('jobs'))
     if (!jobColumns.has('kind')) this.run("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'iterate'")
     if (!jobColumns.has('work_type')) this.run("ALTER TABLE jobs ADD COLUMN work_type TEXT NOT NULL DEFAULT 'iterate'")
     if (!jobColumns.has('triage_json')) this.run('ALTER TABLE jobs ADD COLUMN triage_json TEXT')
@@ -3381,19 +3381,19 @@ export class Store {
     // #359: additive on purpose; every existing row backfills as NULL, which is
     // exactly "no recorded reason", so no close that happened earlier is read as
     // a plan expiry.
-    const workItemColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(work_items)').map((row) => row.name))
+    const workItemColumns = new Set(this.dialect.columns('work_items'))
     if (!workItemColumns.has('closed_reason')) this.run('ALTER TABLE work_items ADD COLUMN closed_reason TEXT')
     // #542 slice 2: the log fields are additive on purpose. A row written by
     // slice 1 reads back as "no excerpt, no error", which is exactly true.
-    const workflowFailureColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(workflow_failures)').map((row) => row.name))
+    const workflowFailureColumns = new Set(this.dialect.columns('workflow_failures'))
     if (!workflowFailureColumns.has('log_excerpt')) this.run('ALTER TABLE workflow_failures ADD COLUMN log_excerpt TEXT')
     if (!workflowFailureColumns.has('log_error')) this.run('ALTER TABLE workflow_failures ADD COLUMN log_error TEXT')
-    const notificationColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(notifications)').map((row) => row.name))
+    const notificationColumns = new Set(this.dialect.columns('notifications'))
     if (!notificationColumns.has('code')) this.run('ALTER TABLE notifications ADD COLUMN code TEXT')
     // #633: a notice written before this column is not about a recorded action,
     // which is exactly what NULL says; nothing is backfilled.
     if (!notificationColumns.has('action_id')) this.run('ALTER TABLE notifications ADD COLUMN action_id TEXT')
-    const tokenColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(api_tokens)').map((row) => row.name))
+    const tokenColumns = new Set(this.dialect.columns('api_tokens'))
     if (!tokenColumns.has('repo_id')) this.run('ALTER TABLE api_tokens ADD COLUMN repo_id TEXT')
     // #355: the column is additive with a default, so existing rows are
     // `gateway` without a second pass; the UPDATE also repairs a row that a
@@ -3411,7 +3411,7 @@ export class Store {
       )
       this.setSetting(PAT_EXPIRY_BACKFILL_KEY, nowIso())
     }
-    const ledgerColumns = new Set(this.all<{ name: string }>('PRAGMA table_info(quota_ledger)').map((row) => row.name))
+    const ledgerColumns = new Set(this.dialect.columns('quota_ledger'))
     if (!ledgerColumns.has('repo_id')) this.run('ALTER TABLE quota_ledger ADD COLUMN repo_id TEXT')
     // #636: a row now carries the currency and price snapshot it was charged at,
     // and `cost_known` separates "costs nothing" from "cannot be priced".
@@ -3427,12 +3427,12 @@ export class Store {
   // carry that fact so the console can say it. Additive: a row written before the
   // column keeps NULL, which is exactly the "live" it was always shown as.
   private migrateProviderModelColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(provider_models)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('provider_models'))
     if (!columns.has('retired_at')) this.run('ALTER TABLE provider_models ADD COLUMN retired_at TEXT')
   }
 
   private migrateProviderColumns(): void {
-    const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(model_providers)').map((row) => row.name))
+    const columns = new Set(this.dialect.columns('model_providers'))
     const additions: Array<[string, string]> = [
       ['region', "TEXT NOT NULL DEFAULT ''"],
       ['data_policy_url', "TEXT NOT NULL DEFAULT ''"],
@@ -3463,7 +3463,7 @@ export class Store {
   }
 
   // #1231: the read-only handle the admin database card uses. It is the port,
-  // never the driver, so the card can read PRAGMA/page counts without a raw
+  // never the driver, so the card can read the health pragmas without a raw
   // `node:sqlite` object escaping the adapter.
   healthHandle(): HealthHandle {
     return this.dialect
@@ -6861,7 +6861,7 @@ export class Store {
 
   saveRepoInstance(input: RepoInstanceRow): RepoInstanceRow {
     this.run(
-      `INSERT OR REPLACE INTO repo_instances
+      `${this.dialect.insertOrReplace()} INTO repo_instances
        (repo_id, user_id, container, network, data_dir, bridge_script, dsh_port, bridge_port, model_port, model_bind, image, status, chief_session, team_json, bridge_token_enc, bridge_pid, log_pid, last_error, created_at, updated_at, last_health_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.repo_id,
