@@ -8,6 +8,7 @@ import { notifyEmail } from '../email/recipient.js'
 import { testEmail } from '../email/templates.js'
 import { assertSafeModelUrl, normalizeDataPolicyUrl, normalizeProviderRegion } from '../gateway/modelUrl.js'
 import { translator } from '../i18n.js'
+import { EMPTY_POLICY_DOCUMENT } from '../lib/policy.js'
 import { queryText } from '../lib/queryText.js'
 import { type RouteLimiters, rateLimitKey } from '../lib/rateLimit.js'
 import { decryptSecret, encryptSecret, randomId, randomToken, sha256Hex } from '../lib/secrets.js'
@@ -79,7 +80,7 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
         currentSessionHash: viewer.sessionHash,
         providers: store.listModelProviders(viewer.user.id).map((provider) => ({ ...provider, models: store.listProviderModels(provider.id) })),
         feedback: store.listFeedbackTriageForUser(viewer.user.id, 10),
-        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? { allowPaths: null, denyPaths: null } },
+        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? EMPTY_POLICY_DOCUMENT },
         discoveredProvider: queryText(request, 'discoveredProvider'),
         discovered: (queryText(request, 'discovered') ?? '').split(',').filter((value) => value !== ''),
         notice: request.flash?.notice?.text,
@@ -394,7 +395,7 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
         sessions: store.listSessions(viewer.user.id),
         currentSessionHash: viewer.sessionHash,
         providers: store.listModelProviders(viewer.user.id).map((provider) => ({ ...provider, models: store.listProviderModels(provider.id) })),
-        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? { allowPaths: null, denyPaths: null } },
+        policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? EMPTY_POLICY_DOCUMENT },
         newToken: raw,
         notice: '新 token 只显示这一次，请现在复制保存。',
       }),

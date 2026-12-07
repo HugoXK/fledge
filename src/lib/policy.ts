@@ -96,6 +96,7 @@ export function guardPolicy(input: GuardPolicyInput): PolicyFieldValues {
  * this one.
  */
 export const POLICY_HASH_PREFIX = 'policy-v1:'
+export const POLICY_HASH_BUDGET_PREFIX = 'policy-v2:'
 
 /**
  * The effective policy's identity: `sha256('policy-v1:' + JSON.stringify({allow,
@@ -104,8 +105,150 @@ export const POLICY_HASH_PREFIX = 'policy-v1:'
  * who wrote the same patterns in a different order wrote two documents, and the
  * digest has to say which one a job ran under.
  */
-export function effectivePolicyHash(pair: { allow: string[]; deny: string[] }): string {
-  return sha256Hex(`${POLICY_HASH_PREFIX}${JSON.stringify({ allow: pair.allow, deny: pair.deny })}`)
+export function effectivePolicyHash(
+  pair: { allow: string[]; deny: string[] },
+  budgets?: ResolvedPolicyBudgets,
+): string {
+  // The budgeted digest uses its own prefix so a document from before this card
+  // cannot hash equal to one after it, and the switch-off call site keeps
+  // `policy-v1:` byte for byte.
+  if (budgets === undefined) {
+    return sha256Hex(`${POLICY_HASH_PREFIX}${JSON.stringify({ allow: pair.allow, deny: pair.deny })}`)
+  }
+  return sha256Hex(
+    `${POLICY_HASH_BUDGET_PREFIX}${JSON.stringify({
+      allow: pair.allow,
+      deny: pair.deny,
+      monthlyBudgetCny: budgets.monthlyBudgetCny,
+      jobBudgetCny: budgets.jobBudgetCny,
+      jobBudgetAction: budgets.jobBudgetAction,
+    })}`,
+  )
+}
+
+// #1647: the three budget numbers join the documents, and the card records the
+// decision they carry — a default is a default, never a pool. Every function
+// here replaces a value or refuses an input; nothing adds, divides or aggregates,
+// because a shared pool would let one repository's spend change another's
+// refusals, which is a different product with its own fairness question.
+export interface PolicyBudgetValues {
+  monthlyBudgetCny: number | null
+  jobBudgetCny: number | null
+  jobBudgetAction: string | null
+}
+
+export interface ResolvedPolicyBudgets {
+  monthlyBudgetCny: number
+  jobBudgetCny: number
+  jobBudgetAction: string
+}
+
+export const BUDGET_ACTIONS = ['alert', 'pause', 'cancel'] as const
+export type BudgetAction = (typeof BUDGET_ACTIONS)[number]
+
+export interface ResolveBudgetInput {
+  mode: PolicyDocumentsMode
+  /** The `policies` row; a NULL field inherits. `undefined` means no document. */
+  document: PolicyBudgetValues | undefined
+  /** The repository's own columns, the values every job read before this card. */
+  columns: { monthlyBudgetCny: number; jobBudgetCny: number; jobBudgetAction: string }
+  user: PolicyBudgetValues
+  defaults: ResolvedPolicyBudgets
+}
+
+function columnAmount(value: number): number | null {
+  // Every repository row already carries 0, and the existing checks read 0 as
+  // "no cap" (`src/jobs/service.ts` tests `capCny > 0`). A column at that value
+  // is therefore unset, not a budget of zero; a document can still pin a real
+  // zero, which is why this normalization belongs to the column half alone.
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
+function columnAction(value: string): string | null {
+  // Same reasoning for `'alert'`: it is the compiled default every row carries.
+  // A document that means "alert" says so explicitly and keeps it.
+  const trimmed = (value ?? '').trim()
+  return trimmed === '' || trimmed === 'alert' ? null : trimmed
+}
+
+function documentAmount(value: number | null | undefined): number | null {
+  return value === null || value === undefined ? null : value
+}
+
+function documentAction(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+/**
+ * The three numbers a job may start under. Precedence is per field, exactly like
+ * the path pair: the repository document, then its own column, then the user
+ * default, then the compiled default. With the switch off the repository columns
+ * are returned unchanged, so turning the slice on cannot change a running budget
+ * and turning it off cannot widen one.
+ */
+export function resolvePolicyBudgets(input: ResolveBudgetInput): ResolvedPolicyBudgets {
+  if (input.mode !== 'on') {
+    return {
+      monthlyBudgetCny: input.columns.monthlyBudgetCny,
+      jobBudgetCny: input.columns.jobBudgetCny,
+      jobBudgetAction: input.columns.jobBudgetAction,
+    }
+  }
+  const document = input.document
+  return {
+    monthlyBudgetCny:
+      documentAmount(document?.monthlyBudgetCny)
+      ?? columnAmount(input.columns.monthlyBudgetCny)
+      ?? columnAmount(input.user.monthlyBudgetCny ?? 0)
+      ?? input.defaults.monthlyBudgetCny,
+    jobBudgetCny:
+      documentAmount(document?.jobBudgetCny)
+      ?? columnAmount(input.columns.jobBudgetCny)
+      ?? columnAmount(input.user.jobBudgetCny ?? 0)
+      ?? input.defaults.jobBudgetCny,
+    jobBudgetAction:
+      documentAction(document?.jobBudgetAction)
+      ?? columnAction(input.columns.jobBudgetAction)
+      ?? documentAction(input.user.jobBudgetAction)
+      ?? input.defaults.jobBudgetAction,
+  }
+}
+
+/** A document row as the surfaces pass it: the path pair plus the three numbers. */
+export interface PolicyDocumentValues extends PolicyFieldValues, PolicyBudgetValues {}
+
+export const EMPTY_POLICY_DOCUMENT: PolicyDocumentValues = {
+  allowPaths: null,
+  denyPaths: null,
+  monthlyBudgetCny: null,
+  jobBudgetCny: null,
+  jobBudgetAction: null,
+}
+
+export type BudgetParse<T> = { value: T } | { error: string }
+
+/**
+ * One budget field as the settings form wrote it. `null` means the field was
+ * left empty and therefore inherits; a whole number of CNY is a value; anything
+ * else is refused with the field named rather than coerced, because a budget
+ * that silently loses its decimals or its sign is worse than a refused save.
+ */
+export function parseBudgetAmount(field: string, raw: string): BudgetParse<number | null> {
+  const text = raw.trim()
+  if (text === '') return { value: null }
+  if (!/^\d+$/.test(text)) {
+    return { error: `${field} must be a whole number of CNY, 0 or more; "${text}" was not saved.` }
+  }
+  return { value: Number(text) }
+}
+
+export function parseBudgetAction(raw: string): BudgetParse<string | null> {
+  const text = raw.trim()
+  if (text === '') return { value: null }
+  if ((BUDGET_ACTIONS as readonly string[]).includes(text)) return { value: text }
+  return { error: `jobBudgetAction must be one of ${BUDGET_ACTIONS.join(', ')}; "${text}" was not saved.` }
 }
 
 /**

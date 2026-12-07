@@ -191,6 +191,15 @@ caps default to `0` (disabled) and are recorded in the repository audit entry
 when changed; `job_budget_action` defaults to `alert`, so no existing repository
 changes behaviour until its maintainer picks a stop.
 
+With the policy documents on (#1647), those two numbers and the action resolve
+per field through `policies(user_id, repo_id)`: the repository document, then its
+own `repos` column, then the user default, then the compiled default. A default
+is a default and not a pool — the resolver replaces a value and never sums or
+divides, so one repository's spend cannot change another's refusals. A column at
+`0`/`alert` is treated as unset, because those are the values every row already
+carries and the checks read `0` as "no cap"; a document that writes a real zero
+pins it.
+
 ## Budget scopes
 
 Two more caps sit beside the per-job one (#697), and all three are one mechanism

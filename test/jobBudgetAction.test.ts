@@ -35,8 +35,8 @@ function repoFor(store: Store, userId: string, id: string, input: { jobBudgetCny
   } as Parameters<Store['createRepo']>[0])
 }
 
-function build(): { store: Store; mailer: MemoryMailer; jobs: Jobs } {
-  const config = testConfig()
+function build(policyDocuments: 'on' | 'off' = 'off'): { store: Store; mailer: MemoryMailer; jobs: Jobs } {
+  const config = testConfig({ policyDocuments })
   const store = new Store(':memory:')
   const mailer = new MemoryMailer()
   const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, mailer)
@@ -132,6 +132,31 @@ test('alert is the default and only writes the audit row after the spend', async
     await jobs.handleCallback(id, secret, { status: 'succeeded', summary: 'done' })
     assert.equal(store.getJob(id)?.status, 'succeeded', 'the job still finishes normally')
     assert.ok(store.listAudit(50).some((row) => row.action === 'job.budget_exceeded'), 'the audit row is still written')
+  } finally {
+    store.close()
+  }
+})
+
+test('alert hears an inherited per-job cap when the job finishes', async () => {
+  // #1658 review B1: with the documents on, the cap can arrive through the user
+  // default while the repository column still says 0. The finish notice is the
+  // only place an `alert` scope is heard, so it must read the resolved number.
+  const { store, jobs } = build('on')
+  try {
+    const user = makeUser(store, { login: 'budget-inherited-alert', status: 'approved' })
+    store.setPolicy({ userId: user.id, repoId: null, allowPaths: null, denyPaths: null, jobBudgetCny: 0.01, jobBudgetAction: 'alert' })
+    const repo = repoFor(store, user.id, 'repo_budget_inherited_alert')
+    assert.equal(store.getRepo(repo.id)?.job_budget_cny, 0, 'the column itself says no cap')
+    const { id, secret } = startJob(store, repo, user.id)
+    store.recordUsage(user.id, id, 1, null, repo.id)
+
+    await jobs.handleCallback(id, secret, { status: 'succeeded', summary: 'done' })
+
+    assert.equal(store.getJob(id)?.status, 'succeeded', 'alert does not stop the job')
+    assert.ok(
+      store.listAudit(50).some((row) => row.action === 'job.budget_exceeded'),
+      'the inherited cap is heard at the finish notice',
+    )
   } finally {
     store.close()
   }

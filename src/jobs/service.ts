@@ -38,7 +38,7 @@ import { incCounter, observeHistogram, setGauge } from '../lib/metrics.js'
 import { readBackupReadings } from '../lib/backupMetrics.js'
 import { checkPathGuard, splitPathPatterns, type PathGuardResult } from '../lib/pathGuard.js'
 // #1392: the guard resolves the policy document instead of reading the row.
-import { effectivePolicyHash, guardPolicy, repositoryPolicy, resolvePolicy, type PolicyFieldValues } from '../lib/policy.js'
+import { effectivePolicyHash, guardPolicy, repositoryPolicy, resolvePolicy, resolvePolicyBudgets, type PolicyFieldValues, type ResolvedPolicyBudgets } from '../lib/policy.js'
 import { levelFromRank, priorityRank, validatePriorityClaim, type PriorityLevel } from '../lib/priority.js'
 import { validateRelationClaim, type RelationKind } from '../lib/relations.js'
 import { DEFAULT_DECISION, isDecisionKind, repairDecision, validateDecision, type DecisionKind } from '../lib/taskDecision.js'
@@ -1259,10 +1259,11 @@ export class Jobs {
       const credential = await this.checkCredential(repo)
       if (!credential.ok) return { ok: false, error: credential.error ?? 'GitHub token 权限不足。', code: credential.code ?? 'REPO_CREDENTIAL_INVALID' }
     }
-    if (repo.monthly_budget_cny > 0) {
+    const admissionBudgets = this.resolvedBudgets(repo)
+    if (admissionBudgets.monthlyBudgetCny > 0) {
       const since = new Date(Date.now() - 30 * 86_400_000).toISOString()
       const spentCny = this.store.repoUsageSince(repo.id, since) * this.config.quota.usdCny
-      if (spentCny >= repo.monthly_budget_cny) {
+      if (spentCny >= admissionBudgets.monthlyBudgetCny) {
         return { ok: false, error: '仓库月度预算已用完。', code: 'REPO_BUDGET_EXHAUSTED' }
       }
     }
@@ -1881,13 +1882,18 @@ export class Jobs {
       }, `job.${job.id}:${result.status}:webhook`, job.id)
     }
     const repo = this.store.getRepo(job.repo_id)
-    if (repo !== undefined && repo.job_budget_cny > 0) {
+    // #1647 review B1: the per-job cap can arrive through a repository document
+    // or the user default while `repos.job_budget_cny` still says 0, so the
+    // finish notice reads the resolver the checkpoint reads. Reading the column
+    // here made an inherited `alert` cap — the compiled action — silent.
+    const finishBudgets = repo === undefined ? undefined : this.resolvedBudgets(repo)
+    if (finishBudgets !== undefined && finishBudgets.jobBudgetCny > 0) {
       // #636 review: the post-finish notice sums the chain, like the checkpoint
       // that may already have stopped the job, so both name the same figure.
       const jobCostCny = this.store.usageForJobChain(jobId) * this.config.quota.usdCny
-      if (jobCostCny > repo.job_budget_cny) {
-        this.store.audit(job.user_id, 'job.budget_exceeded', `${jobId}: ${jobCostCny.toFixed(4)} > ${repo.job_budget_cny}`)
-        this.store.notify(job.user_id, 'quota', `任务 ${jobId} 成本 ${jobCostCny.toFixed(2)} 元，超过单任务预算 ${repo.job_budget_cny.toFixed(2)} 元。`)
+      if (jobCostCny > finishBudgets.jobBudgetCny) {
+        this.store.audit(job.user_id, 'job.budget_exceeded', `${jobId}: ${jobCostCny.toFixed(4)} > ${finishBudgets.jobBudgetCny}`)
+        this.store.notify(job.user_id, 'quota', `任务 ${jobId} 成本 ${jobCostCny.toFixed(2)} 元，超过单任务预算 ${finishBudgets.jobBudgetCny.toFixed(2)} 元。`)
       }
     }
     // #697: an `alert` scope never stops a job, so it speaks here instead — the
@@ -2215,13 +2221,46 @@ export class Jobs {
     })
   }
 
+  // #1647: the three budget numbers a job may start under, resolved by the one
+  // function the settings page also calls, so the number a refusal names and the
+  // number the page prints cannot disagree. A default is a default, never a
+  // pool: the resolver replaces a value, so this call can only pick one.
+  private resolvedBudgets(repo: RepoRow): ResolvedPolicyBudgets {
+    return resolvePolicyBudgets({
+      mode: this.config.policyDocuments,
+      document: this.store.getPolicy(repo.user_id, repo.id),
+      columns: {
+        monthlyBudgetCny: repo.monthly_budget_cny,
+        jobBudgetCny: repo.job_budget_cny,
+        jobBudgetAction: repo.job_budget_action,
+      },
+      user: this.store.getPolicy(repo.user_id, null)
+        ?? { monthlyBudgetCny: null, jobBudgetCny: null, jobBudgetAction: null },
+      defaults: { monthlyBudgetCny: 0, jobBudgetCny: 0, jobBudgetAction: 'alert' },
+    })
+  }
+
+  // #1647: the budget half of the digest, or `undefined` when the repository
+  // sits on the compiled defaults — those are the values every row carried
+  // before this card, so a repository that never chose a budget keeps the
+  // `policy-v1:` digest it recorded, byte for byte. A repository that did choose
+  // one cannot share a digest with an unbudgeted one.
+  private budgetDigest(budgets: ResolvedPolicyBudgets): ResolvedPolicyBudgets | undefined {
+    return budgets.monthlyBudgetCny === 0 && budgets.jobBudgetCny === 0 && budgets.jobBudgetAction === 'alert'
+      ? undefined
+      : budgets
+  }
+
   // #1392: the digest the job row carries. With the switch off there is no
   // document to identify and nothing is written — a digest the job never
   // computed would claim a policy that was never read.
   private policyHashFor(repo: RepoRow): string | null {
     if (this.config.policyDocuments !== 'on') return null
     const resolved = this.resolvedPolicy(repo)
-    return effectivePolicyHash({ allow: splitPathPatterns(resolved.allowPaths), deny: splitPathPatterns(resolved.denyPaths) })
+    return effectivePolicyHash(
+      { allow: splitPathPatterns(resolved.allowPaths), deny: splitPathPatterns(resolved.denyPaths) },
+      this.budgetDigest(this.resolvedBudgets(repo)),
+    )
   }
 
   private async pathGuardFor(
@@ -2247,7 +2286,10 @@ export class Jobs {
     // enqueue digest can name a different document than the guard ran under.
     // The job row keeps the enqueue value; a refusal's evidence carries this one.
     const policyHash = this.config.policyDocuments === 'on'
-      ? effectivePolicyHash({ allow: splitPathPatterns(allow), deny: splitPathPatterns(deny) })
+      ? effectivePolicyHash(
+        { allow: splitPathPatterns(allow), deny: splitPathPatterns(deny) },
+        this.budgetDigest(this.resolvedBudgets(repo)),
+      )
       : null
     if (splitPathPatterns(allow).length === 0 && splitPathPatterns(deny).length === 0) {
       return { guard: { ok: true, checkedAt: nowIso(), allow: [], deny: [], files: [], violations: [], checkedFiles: 0, reportedFiles, truncated: false }, policyHash }
@@ -3454,15 +3496,17 @@ export class Jobs {
   //
   // #697: the same checkpoint enforces the repository and principal scopes, and
   // it stays one function so a second enforcement point cannot disagree with
-  // this one. The job scope still reads `repos.job_budget_cny`; the two new
-  // scopes read `budget_scopes`. Precedence is job > repository > principal, and
+  // this one. The job scope reads `resolvedBudgets(repo)` — the document, the
+  // column, the user default, then the compiled default (#1647); the two scope
+  // rows read `budget_scopes`. Precedence is job > repository > principal, and
   // `budgetStop` decides which fire.
   private async enforceJobBudget(job: JobRow, repo: RepoRow | undefined): Promise<void> {
     if (repo === undefined) return
     const since = new Date(Date.now() - 30 * 86_400_000).toISOString()
     const candidates: BudgetScopeCandidate[] = []
-    if (repo.job_budget_cny > 0) {
-      candidates.push({ kind: 'job', id: job.id, capCny: repo.job_budget_cny, action: repo.job_budget_action, spentUsd: this.store.usageForJobChain(job.id) })
+    const budgets = this.resolvedBudgets(repo)
+    if (budgets.jobBudgetCny > 0) {
+      candidates.push({ kind: 'job', id: job.id, capCny: budgets.jobBudgetCny, action: budgets.jobBudgetAction, spentUsd: this.store.usageForJobChain(job.id) })
     }
     const repoScope = this.store.getBudgetScope('repository', repo.id)
     if (repoScope !== undefined) {

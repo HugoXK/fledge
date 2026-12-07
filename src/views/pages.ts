@@ -47,7 +47,7 @@ import type { PreviewResult } from '../schedules/preview.js'
 import { intervalFieldText, type FrozenSnapshotField, type ScheduleConsoleState } from '../schedules/console.js'
 import { contractOf, resolveWorkType, workTypeLabel, workTypePurpose } from '../lib/workTypes.js'
 import { parseTriageJson, triageSummaryLine } from '../lib/triage.js'
-import { repositoryPolicy, resolvePolicy, type PolicyFieldValues } from '../lib/policy.js'
+import { repositoryPolicy, resolvePolicy, resolvePolicyBudgets, EMPTY_POLICY_DOCUMENT, type PolicyDocumentValues, type PolicyFieldValues } from '../lib/policy.js'
 import { MIN_DISCOVERY_INTERVAL_MINUTES, carryOverHeaderFromBlock, carryOverHeaderText, parseCarryOverReport } from '../jobs/continuity.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import { mergeReadiness, parsePathGuard, parseVerification } from '../lib/verification.js'
@@ -1631,7 +1631,7 @@ export function dashboardPage(input: {
 
 // #697: one row per budget scope the repository page can set. The route reads
 // the caps and the spend; the page only decides how they read.
-export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer; recentAuthAt?: string | null; repo: RepoRow; instance?: RepoInstanceRow; jobs: JobRow[]; prJobs?: JobRow[]; workItems?: WorkItemRow[]; pendingPlan?: { jobId: string; deadline: string }; workState?: string; reviewTrend?: { week: ReviewTrendWindow; month: ReviewTrendWindow }; commands?: Record<string, { revision: number; idempotencyKey: string }>; models?: Array<ProviderModelRow & { provider_label: string }>; repoModelIds?: string[]; repoDefaultModelId?: string; repoBotModels?: Array<{ role: string; provider_model_id: string }>; repoSpendCny?: number; questions?: InboxQuestion[]; chiefMessages?: ChiefMessage[]; activeJob?: boolean; jobsPage?: number; jobsTotal?: number; queued?: JobRow[]; notice?: string; error?: string; errorField?: string; releases?: ReleaseRow[]; releaseRefused?: string; releaseTagged?: string; releaseRetagged?: string; releaseChecked?: string; postmortems?: PostmortemRow[]; recurrences?: PostmortemRecurrenceRow[];  providers?: ModelProviderRow[]; workflowFailures?: WorkflowFailureRow[]; usage?: { repos: number; reposCap: number; instances: number; instancesCap: number }; scheduledNext?: ScheduledNext; securityFindings?: SecurityFindingRow[]; budgetScopes?: BudgetScopeView[]; skillSources?: SkillBundleSourceRow[]; policy?: { userDefault: PolicyFieldValues; repository?: PolicyFieldValues; columns?: PolicyFieldValues; defaults: PolicyFieldValues }; canMaintain?: boolean; deliveryOutcomes?: DeliveryOutcomeRow[]; playbookTextHash?: string | null; clock?: ClockState }): string {
+export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer; recentAuthAt?: string | null; repo: RepoRow; instance?: RepoInstanceRow; jobs: JobRow[]; prJobs?: JobRow[]; workItems?: WorkItemRow[]; pendingPlan?: { jobId: string; deadline: string }; workState?: string; reviewTrend?: { week: ReviewTrendWindow; month: ReviewTrendWindow }; commands?: Record<string, { revision: number; idempotencyKey: string }>; models?: Array<ProviderModelRow & { provider_label: string }>; repoModelIds?: string[]; repoDefaultModelId?: string; repoBotModels?: Array<{ role: string; provider_model_id: string }>; repoSpendCny?: number; questions?: InboxQuestion[]; chiefMessages?: ChiefMessage[]; activeJob?: boolean; jobsPage?: number; jobsTotal?: number; queued?: JobRow[]; notice?: string; error?: string; errorField?: string; releases?: ReleaseRow[]; releaseRefused?: string; releaseTagged?: string; releaseRetagged?: string; releaseChecked?: string; postmortems?: PostmortemRow[]; recurrences?: PostmortemRecurrenceRow[];  providers?: ModelProviderRow[]; workflowFailures?: WorkflowFailureRow[]; usage?: { repos: number; reposCap: number; instances: number; instancesCap: number }; scheduledNext?: ScheduledNext; securityFindings?: SecurityFindingRow[]; budgetScopes?: BudgetScopeView[]; skillSources?: SkillBundleSourceRow[]; policy?: { userDefault: PolicyDocumentValues; repository?: PolicyDocumentValues; columns?: PolicyDocumentValues; defaults: PolicyFieldValues }; canMaintain?: boolean; deliveryOutcomes?: DeliveryOutcomeRow[]; playbookTextHash?: string | null; clock?: ClockState }): string {
   const { config, locale, viewer, repo, instance, jobs, notice, error } = input
   const ranks = input.queued === undefined ? undefined : queueRanks(input.queued)
   const workItems = input.workItems ?? []
@@ -2249,9 +2249,15 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   // a state, not by pre-filling the inherited value: an operator who cannot tell
   // "inherited" from "set here" duplicates the policy on every repository, which
   // is the duplication #389 exists to remove.
-  const policyUser = input.policy?.userDefault ?? { allowPaths: null, denyPaths: null }
-  const repoPolicy = input.policy?.repository ?? { allowPaths: null, denyPaths: null }
-  const policyColumns = input.policy?.columns ?? { allowPaths: repo.allow_paths, denyPaths: repo.deny_paths }
+  const policyUser = input.policy?.userDefault ?? EMPTY_POLICY_DOCUMENT
+  const repoPolicy = input.policy?.repository ?? EMPTY_POLICY_DOCUMENT
+  const policyColumns = input.policy?.columns ?? {
+    allowPaths: repo.allow_paths,
+    denyPaths: repo.deny_paths,
+    monthlyBudgetCny: repo.monthly_budget_cny,
+    jobBudgetCny: repo.job_budget_cny,
+    jobBudgetAction: repo.job_budget_action,
+  }
   const policyDefaults = input.policy?.defaults ?? { allowPaths: null, denyPaths: null }
   const policyOff = config.policyDocuments !== 'on'
   // #1392: the repository half is decided by the helper the job guard also
@@ -2273,6 +2279,70 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
     user: policyUser,
     defaults: policyDefaults,
   })
+  // #1647: the three budget numbers, resolved by the function the job service
+  // also calls. The page prints the number in force and the level that supplied
+  // it, because "why was this job refused" is answered by a number whose origin
+  // is visible, not by a row an operator has to read out of the database.
+  const policyBudgets = resolvePolicyBudgets({
+    mode: policyOff ? 'off' : 'on',
+    document: input.policy?.repository,
+    columns: {
+      monthlyBudgetCny: policyColumns.monthlyBudgetCny ?? repo.monthly_budget_cny,
+      jobBudgetCny: policyColumns.jobBudgetCny ?? repo.job_budget_cny,
+      jobBudgetAction: policyColumns.jobBudgetAction ?? repo.job_budget_action,
+    },
+    user: {
+      monthlyBudgetCny: policyUser.monthlyBudgetCny ?? null,
+      jobBudgetCny: policyUser.jobBudgetCny ?? null,
+      jobBudgetAction: policyUser.jobBudgetAction ?? null,
+    },
+    defaults: { monthlyBudgetCny: 0, jobBudgetCny: 0, jobBudgetAction: 'alert' },
+  })
+  type BudgetLevel = 'overriding' | 'column' | 'inherited' | 'default'
+  const budgetLevelNumber = (own: number | null | undefined, column: number | null | undefined, user: number | null | undefined): BudgetLevel =>
+    own !== null && own !== undefined ? 'overriding' : column !== null && column !== undefined && column > 0 ? 'column' : user !== null && user !== undefined && user > 0 ? 'inherited' : 'default'
+  const budgetLevelAction = (own: string | null | undefined, column: string | null | undefined, user: string | null | undefined): BudgetLevel =>
+    own !== null && own !== undefined && own.trim() !== ''
+      ? 'overriding'
+      : column !== null && column !== undefined && column.trim() !== '' && column.trim() !== 'alert'
+        ? 'column'
+        : user !== null && user !== undefined && user.trim() !== '' ? 'inherited' : 'default'
+  const budgetSource = (level: BudgetLevel): string =>
+    level === 'overriding'
+      ? t('本仓库文档', 'this repository document')
+      : level === 'column'
+        ? t('本仓库运维列', 'this repository operator column')
+        : level === 'inherited' ? t('用户默认', 'the user default') : t('编译默认', 'the compiled default')
+  const budgetActionLabel = (value: string): string =>
+    value === 'pause' ? t('暂停任务', 'pause the job') : value === 'cancel' ? t('取消任务', 'cancel the job') : t('只提醒', 'alert only')
+  const budgetInputValue = (value: number | null | undefined): string => (value === null || value === undefined ? '' : String(value))
+  const policyBudgetActionOptions = (own: string | null | undefined): string => {
+    const value = own ?? ''
+    const option = (optionValue: string, label: string): string =>
+      `<option value="${escapeHtml(optionValue)}"${value === optionValue ? ' selected' : ''}>${escapeHtml(label)}</option>`
+    return `${option('', t('继承', 'Inherit'))}${option('alert', t('只提醒（默认）', 'Alert only (default)'))}${option('pause', t('暂停任务，可从断点恢复', 'Pause the job; it can resume from its checkpoint'))}${option('cancel', t('取消任务', 'Cancel the job'))}`
+  }
+  const budgetFields = `
+        <label>${escapeHtml(t('月度预算（CNY，留空继承）', 'Monthly budget (CNY; empty inherits)'))} <input name="monthlyBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(budgetInputValue(repoPolicy.monthlyBudgetCny))}"${policyOff ? ' disabled' : ''} /></label>
+        <label>${escapeHtml(t('单任务预算（CNY，留空继承）', 'Per-job budget (CNY; empty inherits)'))} <input name="jobBudgetCny" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(budgetInputValue(repoPolicy.jobBudgetCny))}"${policyOff ? ' disabled' : ''} /></label>
+        <label>${escapeHtml(t('超限动作（留空继承）', 'Over the budget (empty inherits)'))} <select name="jobBudgetAction"${policyOff ? ' disabled' : ''}>${policyBudgetActionOptions(repoPolicy.jobBudgetAction)}</select></label>`
+  // #1647 review B3: with the switch off only the operator column and the
+  // compiled default are in force, so the level is computed from that branch
+  // too — otherwise the line labels the column's number "this repository
+  // document", an origin it never came from.
+  const budgetLevels = policyOff
+    ? {
+        monthlyBudgetCny: budgetLevelNumber(undefined, policyColumns.monthlyBudgetCny, undefined),
+        jobBudgetCny: budgetLevelNumber(undefined, policyColumns.jobBudgetCny, undefined),
+        jobBudgetAction: budgetLevelAction(undefined, policyColumns.jobBudgetAction, undefined),
+      }
+    : {
+        monthlyBudgetCny: budgetLevelNumber(input.policy?.repository?.monthlyBudgetCny, policyColumns.monthlyBudgetCny, policyUser.monthlyBudgetCny),
+        jobBudgetCny: budgetLevelNumber(input.policy?.repository?.jobBudgetCny, policyColumns.jobBudgetCny, policyUser.jobBudgetCny),
+        jobBudgetAction: budgetLevelAction(input.policy?.repository?.jobBudgetAction, policyColumns.jobBudgetAction, policyUser.jobBudgetAction),
+      }
+  const budgetLine = `<p class="fine" data-policy-budget-line="1">${escapeHtml(t('此刻生效的预算', 'Budgets in force right now'))} <code data-policy-budget="monthlyBudgetCny">${escapeHtml(String(policyBudgets.monthlyBudgetCny))}</code>（${escapeHtml(budgetSource(budgetLevels.monthlyBudgetCny))}） · <code data-policy-budget="jobBudgetCny">${escapeHtml(String(policyBudgets.jobBudgetCny))}</code>（${escapeHtml(budgetSource(budgetLevels.jobBudgetCny))}） · <code data-policy-budget="jobBudgetAction">${escapeHtml(budgetActionLabel(policyBudgets.jobBudgetAction))}</code>（${escapeHtml(budgetSource(budgetLevels.jobBudgetAction))}）</p>`
+
   // #1393 review / #1392: the line that says what is in force has to print what
   // the job guard reads. Since #1392 the guard resolves through
   // `resolvePolicy`, so with the switch on the line prints the resolved pair —
@@ -2300,6 +2370,8 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
         ${csrf(viewer)}
         ${policyField('allowPaths', t('允许修改路径（可选）', 'Allowed paths (optional)'), repoPolicy.allowPaths)}
         ${policyField('denyPaths', t('禁止修改路径（可选）', 'Forbidden paths (optional)'), repoPolicy.denyPaths)}
+        ${budgetFields}
+        ${budgetLine}
         <p class="fine" data-policy-enforced-line="repo">${escapeHtml(t('任务守卫此刻生效', 'In force for the job guard right now'))} <code data-policy-enforced="allowPaths">${escapeHtml(enforced(enforcedPair.allowPaths ?? ''))}</code> · <code data-policy-enforced="denyPaths">${escapeHtml(enforced(enforcedPair.denyPaths ?? ''))}</code>${escapeHtml(policyOff
           ? t('（取自下面“高级：运维设置”的两个路径字段；策略文档未启用）', ' (from the two path fields under “Advanced: operator settings” below; the policy documents are off)')
           : t('（此仓库解析后的策略；任务自己的计划还能再收窄）', ' (the pair resolved for this repository; a job\'s own plan can narrow it further)'))}</p>
@@ -2607,7 +2679,7 @@ export function settingsPage(input: {
   feedback?: FeedbackTriageRow[]
   discoveredProvider?: string
   discovered?: string[]
-  policy?: { userDefault: PolicyFieldValues }
+  policy?: { userDefault: PolicyDocumentValues }
   newToken?: string
   notice?: string
   error?: string
@@ -2625,7 +2697,26 @@ export function settingsPage(input: {
   // an empty box alone cannot say whether nothing is set or a compiled default
   // is already in force, and an operator who cannot tell duplicates the value.
   const policyOff = config.policyDocuments !== 'on'
-  const userPolicy = input.policy?.userDefault ?? { allowPaths: null, denyPaths: null }
+  const userPolicy = input.policy?.userDefault ?? EMPTY_POLICY_DOCUMENT
+  // #1647: the three budget numbers as defaults. The mark says "unset" rather than
+  // printing a zero, because a default of 0 and "no default" mean the same thing to
+  // the resolver and an operator must not think a budget is in force.
+  const userBudgetMark = (value: number | string | null): string =>
+    value === null || value === ''
+      ? t('未设置：使用编译默认（0，不限）', 'Unset: the compiled default applies (0, no cap)')
+      : t('已设置：没有单独设置的仓库继承这个值', 'Set: repositories without their own value inherit this')
+  const userBudgetField = (name: 'monthlyBudgetCny' | 'jobBudgetCny', label: string): string => {
+    const own = userPolicy[name]
+    return `<label>${escapeHtml(label)} <input name="${name}" type="number" min="0" step="1" inputmode="numeric" value="${escapeHtml(own === null ? '' : String(own))}"${policyOff ? ' disabled' : ''} /></label>
+      <p class="fine" data-policy-field="${name}" data-policy-state="${own === null ? 'unset' : 'set'}">${escapeHtml(userBudgetMark(own))}</p>`
+  }
+  const userBudgetActionField = (): string => {
+    const own = userPolicy.jobBudgetAction ?? ''
+    const option = (optionValue: string, label: string): string =>
+      `<option value="${escapeHtml(optionValue)}"${own === optionValue ? ' selected' : ''}>${escapeHtml(label)}</option>`
+    return `<label>${escapeHtml(t('超限动作', 'Over the budget'))} <select name="jobBudgetAction"${policyOff ? ' disabled' : ''}>${option('', t('继承编译默认（只提醒）', 'Inherit the compiled default (alert only)'))}${option('alert', t('只提醒（默认）', 'Alert only (default)'))}${option('pause', t('暂停任务，可从断点恢复', 'Pause the job; it can resume from its checkpoint'))}${option('cancel', t('取消任务', 'Cancel the job'))}</select></label>
+      <p class="fine" data-policy-field="jobBudgetAction" data-policy-state="${own === '' ? 'unset' : 'set'}">${escapeHtml(own === '' ? t('未设置：继承编译默认（只提醒）', 'Unset: the compiled default applies (alert only)') : t('已设置：没有单独设置的仓库继承这个动作', 'Set: repositories without their own action inherit this one'))}</p>`
+  }
   const userPolicyMark = (value: string | null): string =>
     value !== null && value.trim() !== ''
       ? t('已设置：没有单独设置的仓库继承这个值', 'Set: repositories without their own value inherit this')
@@ -2643,6 +2734,9 @@ export function settingsPage(input: {
       ${csrf(viewer)}
       ${userPolicyField('allowPaths', t('允许修改路径（可选）', 'Allowed paths (optional)'))}
       ${userPolicyField('denyPaths', t('禁止修改路径（可选）', 'Forbidden paths (optional)'))}
+      ${userBudgetField('monthlyBudgetCny', t('默认月度预算（CNY，留空继承／不限）', 'Default monthly budget (CNY; empty inherits / no cap)'))}
+      ${userBudgetField('jobBudgetCny', t('默认单任务预算（CNY，留空继承／不限）', 'Default per-job budget (CNY; empty inherits / no cap)'))}
+      ${userBudgetActionField()}
       ${policyOff
         ? `<p class="fine">${escapeHtml(t('策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。', 'Policy documents are off (POLICY_DOCUMENTS=off); an administrator enables them, and this page writes no row meanwhile.'))}</p>`
         : `<div class="row"><button class="btn" type="submit">${escapeHtml(t('保存默认策略', 'Save default policy'))}</button></div>`}
