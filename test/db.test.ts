@@ -460,6 +460,121 @@ test('a query-string pr_url still reaches the merge readers', () => {
   }
 })
 
+// #1707: `parsePrUrl` accepts an optional trailing slash and the URL's fragment
+// is free-form, so `<canonical>/#discussion_r1` was a legal callback link. The
+// #1691 probe carried `<c>#%` and `<c>/?%` but not `<c>/#%`, so a merge for that
+// row still matched nothing. The five comparisons are now six.
+test('a fragment after the trailing slash is the same pull request', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'legacy-fragment', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_legacy_fragment', userId: user.id, owner: 'o', name: 'f', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_legacy_discussion', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_legacy_discussion', { pr_url: 'https://github.com/o/f/pull/5/#discussion_r1' })
+    assert.equal(store.latestJobByPrUrl(user.id, 'https://github.com/o/f/pull/5')?.id, 'job_legacy_discussion')
+    assert.equal(store.updateJobsPrState('https://github.com/o/f/pull/5', 'merged', user.id), 1, 'the row is found')
+    assert.equal(store.getJob('job_legacy_discussion')!.pr_state, 'merged')
+    assert.equal(store.listAudit(20).filter((row) => row.action === 'job.pr_state_unmatched').length, 0, 'a hit is not audited')
+  } finally {
+    store.close()
+  }
+})
+
+test('a bare fragment after the trailing slash is the same pull request', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'legacy-empty-fragment', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_legacy_empty_fragment', userId: user.id, owner: 'o', name: 'e', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_legacy_empty_fragment', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_legacy_empty_fragment', { pr_url: 'https://github.com/o/e/pull/5/#' })
+    assert.equal(store.updateJobsPrState('https://github.com/o/e/pull/5', 'merged', user.id), 1)
+    assert.equal(store.getJob('job_legacy_empty_fragment')!.pr_state, 'merged')
+  } finally {
+    store.close()
+  }
+})
+
+test('a longer number is not reached by the fragment probe', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'legacy-fragment-num', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_legacy_fragment_num', userId: user.id, owner: 'o', name: 'n', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_legacy_fifty', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_legacy_fifty', { pr_url: 'https://github.com/o/n/pull/50' })
+    assert.equal(store.latestJobByPrUrl(user.id, 'https://github.com/o/n/pull/5'), undefined)
+    assert.equal(store.updateJobsPrState('https://github.com/o/n/pull/5', 'merged', user.id), 0)
+    assert.equal(store.getJob('job_legacy_fifty')!.pr_state, null, 'the row keeps the state it was created with')
+  } finally {
+    store.close()
+  }
+})
+
+// #1707: `updateJobsPrState` runs for every `pull_request` webhook, so an
+// unrelated human PR's `opened`/`synchronize` wrote one `job.pr_state_unmatched`
+// line each — an unbounded trickle into the shared chain for an event that could
+// not have had a local row. Only the transition states may audit a miss.
+test('an unmatched opened event leaves the audit chain alone', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'unmatched-open', status: 'approved' })
+    const unmatched = () => store.listAudit(50).filter((row) => row.action === 'job.pr_state_unmatched')
+    assert.equal(store.updateJobsPrState('https://github.com/o/x/pull/100', 'open', user.id), 0)
+    assert.equal(store.updateJobsPrState('https://github.com/o/x/pull/100', 'open', user.id), 0, 'a redelivery is still silent')
+    assert.equal(unmatched().length, 0, 'no row for an event that could not have a local job')
+    assert.equal(store.updateJobsPrState('https://github.com/o/x/pull/100', 'merged', user.id), 0)
+    const rows = unmatched()
+    assert.equal(rows.length, 1, 'a real miss on a transition is still recorded')
+    assert.match(rows[0]!.detail ?? '', /pull\/100 → merged/)
+  } finally {
+    store.close()
+  }
+})
+
+// #1707: the audit chain records the fact, not the delivery. GitHub delivers a
+// webhook at least once and the console retry re-runs a failed delivery, so the
+// same unmatched transition can be processed twice; the second pass must not
+// append a second line for it.
+test('a redelivered unmatched transition adds no second audit line', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'unmatched-redelivery', status: 'approved' })
+    const prUrl = 'https://github.com/o/x/pull/101'
+    const unmatched = () => store.listAudit(50).filter((row) => row.action === 'job.pr_state_unmatched')
+    assert.equal(store.updateJobsPrState(prUrl, 'merged', user.id), 0)
+    assert.equal(unmatched().length, 1, 'the first miss is recorded')
+    assert.equal(store.updateJobsPrState(prUrl, 'merged', user.id), 0)
+    assert.equal(unmatched().length, 1, 'the redelivery is the same fact')
+    assert.equal(store.updateJobsPrState(prUrl, 'closed', user.id), 0)
+    assert.equal(unmatched().length, 2, 'a different transition is a different fact')
+  } finally {
+    store.close()
+  }
+})
+
+// #1707: the sixth comparison reads `<canonical>/#…`, so it must not widen the
+// probe to a different number. And a fragment link that matches no row is still
+// only a miss: an `open`/`synchronize` delivery for it writes no line at all.
+test('a fragment that matches no pull request writes no line for a non-transition', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'fragment-miss', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_fragment_miss', userId: user.id, owner: 'o', name: 'm', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_fragment_fifty', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_fragment_fifty', { pr_url: 'https://github.com/o/m/pull/50/#discussion_r1' })
+    assert.equal(store.updateJobsPrState('https://github.com/o/m/pull/5/#discussion_r1', 'open', user.id), 0)
+    assert.equal(store.getJob('job_fragment_fifty')!.pr_state, null, 'the longer number keeps its state')
+    const unmatched = () => store.listAudit(50).filter((row) => row.action === 'job.pr_state_unmatched')
+    assert.equal(unmatched().length, 0, 'a miss with no transition is not recorded')
+    assert.equal(store.updateJobsPrState('https://github.com/o/m/pull/5/#discussion_r1', 'merged', user.id), 0)
+    assert.equal(store.updateJobsPrState('https://github.com/o/m/pull/5/#discussion_r1', 'merged', user.id), 0)
+    const rows = unmatched()
+    assert.equal(rows.length, 1, 'the transition records its miss once')
+    assert.match(rows[0]!.detail ?? '', /pull\/5\/#discussion_r1 → merged/)
+  } finally {
+    store.close()
+  }
+})
+
 test('existing instance and job tokens are backfilled with their repository', () => {
   const store = new Store(':memory:')
   try {

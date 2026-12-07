@@ -268,7 +268,14 @@ before the review job is enqueued. The row is the packet — `repo_id`, `job_id`
 order), `rule_path`, `rule_line`, the chosen `reviewer` (or null), one
 `fallback_reason` token and the `load_at_decision` figure — and it is read back
 on replay instead of re-parsing the file, so a later `CODEOWNERS` edit cannot
-rewrite a decision an opened pull request was reviewed under. Only individual
+rewrite a decision an opened pull request was reviewed under. The same canonical
+form is what the merge readers probe: `prUrlProbe` matches six spellings — the
+canonical URL, its trailing slash, and a query string or fragment with or without
+that slash — because a callback written before `#1691` kept the link as typed.
+`updateJobsPrState` records `job.pr_state_unmatched` only when a `merged` or
+`closed` event misses all six; `opened` and `synchronize` arrive for every pull
+request in the installation, so auditing those wrote a row per event for a job
+that could not have existed (#1707). Only individual
 logins of the matched rule may be assigned; a `@org/team` entry is opaque (a
 team-only rule stores `team-entry-unexpanded`), an address has no GitHub identity
 (`owner-unavailable`), and a missing `CODEOWNERS` file (`no-codeowners-file`) or

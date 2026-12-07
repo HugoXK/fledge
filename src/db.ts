@@ -861,15 +861,15 @@ function likePrefix(q: string): string {
  * the link as typed, so `jobs.pr_url` and `work_items.pr_url` can hold a row with
  * a trailing slash, a query string or a fragment. Every reader compares the
  * column by exact string, so a merge for the canonical URL matched nothing and
- * the row stayed `open`. Each probe names the five legal shapes in one
- * constant-size statement: two exact comparisons and three prefix ranges built
+ * the row stayed `open`. Each probe names the six legal shapes in one
+ * constant-size statement: two exact comparisons and four prefix ranges built
  * with `likePrefix`, which `jobs_user_pr_idx` and `work_items_pr_idx` still serve.
  * A row written after #1691 is canonical and matches the first comparison alone.
  */
 function prUrlProbe(column: string, prUrl: string): { sql: string; params: string[] } {
   return {
-    sql: `(${column} = ? OR ${column} = ? || '/' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\')`,
-    params: [prUrl, prUrl, likePrefix(`${prUrl}/?`), likePrefix(`${prUrl}?`), likePrefix(`${prUrl}#`)],
+    sql: `(${column} = ? OR ${column} = ? || '/' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\' OR ${column} LIKE ? ESCAPE '\\')`,
+    params: [prUrl, prUrl, likePrefix(`${prUrl}/?`), likePrefix(`${prUrl}/#`), likePrefix(`${prUrl}?`), likePrefix(`${prUrl}#`)],
   }
 }
 
@@ -7318,7 +7318,20 @@ export class Store {
     const changed = this.runChanges(`UPDATE jobs SET pr_state = ? WHERE user_id = ? AND ${probe.sql}`, state, userId, ...probe.params)
     // #1691: a miss used to be silent — the webhook answered 200 while the row
     // kept `open` forever. One audit line makes it a visible record without a scan.
-    if (changed === 0) this.audit(userId, 'job.pr_state_unmatched', `${prUrl} → ${state}`)
+    // #1707: the webhook calls this for every `pull_request` event, so an
+    // unrelated human PR's `opened`/`synchronize` would write a row each for a
+    // miss that could not have had a local job. Only a transition can mean a row
+    // was expected: `merged` and `closed` change a job that should exist.
+    if (changed === 0 && (state === 'merged' || state === 'closed')) {
+      // #1707: delivery is at-least-once and the console retry re-runs a failed
+      // one, so the same transition can be processed twice. `changes()` counts a
+      // matched row even when the value it writes is unchanged, so a re-delivered
+      // update that still matches a live job never reaches this branch; a miss
+      // matches nothing both times, and `seen` keeps that one fact to one line.
+      const detail = `${prUrl} → ${state}`
+      const seen = this.get<{ one: number }>('SELECT 1 AS one FROM audit_log WHERE user_id = ? AND action = ? AND detail = ? LIMIT 1', userId, 'job.pr_state_unmatched', detail)
+      if (seen === undefined) this.audit(userId, 'job.pr_state_unmatched', detail)
+    }
     return changed
   }
 
