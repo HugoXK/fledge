@@ -167,6 +167,11 @@ decision=<request|no-op|refused> reason=<code>`) and performs no write.
   T0/T1 pull request that nobody enqueued is merged by the `merge-clean` drain
   below, a direct squash pinned to the head SHA it read.
 - Never `--admin`; never force-push `main`; never bypass a required check.
+- If the merge API answers `405 Required status check "<ctx>" is expected.`
+  while `<ctx>` is green at the head, the head's newest suite for that context
+  is a run that never reported: `node scripts/required-check-repair.mjs --pr <n>`
+  names it and `--apply` reruns it (see [A required context superseded by a run
+  that never reported](#a-required-context-superseded-by-a-run-that-never-reported-1416)).
 - After merge: fetch, fast-forward `main`, delete the branch/worktree, and file
   follow-ups as issues (not TODOs).
 
@@ -257,6 +262,53 @@ The job uses the automatic `GITHUB_TOKEN` with `contents: read`,
 exception to the token-suppression rule, so the dispatch itself starts a run. The
 watchdog does not bypass a required check and does not change branch protection;
 it only gives an empty head a run to report.
+
+### A required context superseded by a run that never reported (#1416)
+
+GitHub keys the merge box on the **newest** check suite for a context, not on the
+newest check run. When a later attempt at the same head completes
+`startup_failure` — an Actions incident, a workflow file the runner could not
+parse — that suite carries no check run at all, so the context reads as
+`expected` and the merge API answers
+`405 Required status check "<ctx>" is expected.` although an older suite at the
+same head holds a green check run for it.
+
+Measured on `#1705` (2026-12-07): `pr-lint` was green at `d734dd15` (suite
+`129488709531`, `18:55:17Z`); a second `pr-lint` run at the same head ended
+`startup_failure` (run `47900201421`, suite `129501322557`, `19:21:44Z`); the
+merge API answered `"pr-lint" is expected` from `19:38:24Z` until a fresh run
+reported at `19:48:03Z`, and the merge then landed.
+
+`node scripts/required-check-repair.mjs --pr <n>` reads branch protection, the
+head's check runs (`filter=all`), its check suites and its workflow runs, and
+prints one line:
+
+```
+required-check-repair: RERUN pr=1705 head=<sha> required=ci-ok:ok,review-gate:ok,pr-lint:superseded would-rerun=pr-lint:47900201421
+```
+
+- `0` CLEAN — every required context is green at the head and no later suite
+  superseded one.
+- `10` RERUN — a green context was superseded by a suite whose owning workflow
+  run never reported; `--apply` reruns that run, which makes the context report
+  again. The tool publishes no check run, so it cannot turn a red context green.
+- `11` BLOCKED — a required context is absent, pending or not `success` at the
+  head. It still blocks, and this tool does not repair it.
+- `12` the tool could not read its inputs; the reason is on stderr.
+
+Only a suite from the **same workflow** as the green run counts as a
+supersession: a `startup_failure` suite carries no check to attribute, so app
+identity alone would blame an unrelated workflow. A suite whose owning run cannot
+be read is not guessed at either.
+
+A rerun already queued or running for that workflow at the head is reported
+`repair-in-flight` and is not planned again: a second rerun answers 409 and would
+loop on every tick.
+
+This is not `merge-probe.mjs`, which answers why a green head cannot merge and
+writes nothing, and not the [missing CI backstop](#missing-ci-backstop), which
+gives a head with no `CI` run at all a run to report. Three shapes, three tools;
+none of them merges and none weakens a required context.
 
 ## Issue states and labels
 
