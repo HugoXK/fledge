@@ -95,10 +95,10 @@ test('the store round-trips one user default and one repository override', () =>
   // #1647: the row now also carries the three budget fields; a row saved without
   // them keeps NULL, which is "inherit" rather than a budget of zero.
   assert.deepEqual(store.getPolicy(user.id, null), {
-    allowPaths: 'user/*', denyPaths: null, monthlyBudgetCny: null, jobBudgetCny: null, jobBudgetAction: null,
+    allowPaths: 'user/*', denyPaths: null, stageMode: null, mergeMethod: null, monthlyBudgetCny: null, jobBudgetCny: null, jobBudgetAction: null,
   })
   assert.deepEqual(store.getPolicy(user.id, repo.id), {
-    allowPaths: null, denyPaths: 'repo-secret/*', monthlyBudgetCny: null, jobBudgetCny: null, jobBudgetAction: null,
+    allowPaths: null, denyPaths: 'repo-secret/*', stageMode: null, mergeMethod: null, monthlyBudgetCny: null, jobBudgetCny: null, jobBudgetAction: null,
   })
   assert.equal(store.getPolicy(user.id, 'repo_missing'), undefined)
 })

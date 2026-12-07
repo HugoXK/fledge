@@ -162,6 +162,8 @@
       <p class="fine" data-policy-field="jobBudgetCny" data-policy-state="unset">未设置：使用编译默认（0，不限）</p>
       <label>超限动作 <select name="jobBudgetAction" disabled><option value="" selected>继承编译默认（只提醒）</option><option value="alert">只提醒（默认）</option><option value="pause">暂停任务，可从断点恢复</option><option value="cancel">取消任务</option></select></label>
       <p class="fine" data-policy-field="jobBudgetAction" data-policy-state="unset">未设置：继承编译默认（只提醒）</p>
+      <label>默认阶段门禁（留空继承） <select name="stageMode" disabled><option value="" selected>继承编译默认（关闭）</option><option value="off">关闭</option><option value="shadow">观察</option><option value="enforced">强制</option></select></label>
+      <label>默认合并方式（留空继承） <select name="mergeMethod" disabled><option value="" selected>继承编译默认（squash）</option><option value="squash">squash</option><option value="merge">merge</option><option value="rebase">rebase</option></select></label>
       <p class="fine">策略文档功能未启用（POLICY_DOCUMENTS=off）；管理员开启后才能编辑，本页目前不会写入任何行。</p>
     </form>
   </section>

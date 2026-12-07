@@ -34,10 +34,10 @@ test('the store round-trips the three budget fields on a user default and a repo
   store.setPolicy({ userId: user.id, repoId: repo.id, allowPaths: null, denyPaths: null, jobBudgetCny: 20 })
 
   assert.deepEqual(store.getPolicy(user.id, null), {
-    allowPaths: null, denyPaths: null, monthlyBudgetCny: 500, jobBudgetCny: 50, jobBudgetAction: 'cancel',
+    allowPaths: null, denyPaths: null, stageMode: null, mergeMethod: null, monthlyBudgetCny: 500, jobBudgetCny: 50, jobBudgetAction: 'cancel',
   })
   assert.deepEqual(store.getPolicy(user.id, repo.id), {
-    allowPaths: null, denyPaths: null, monthlyBudgetCny: null, jobBudgetCny: 20, jobBudgetAction: null,
+    allowPaths: null, denyPaths: null, stageMode: null, mergeMethod: null, monthlyBudgetCny: null, jobBudgetCny: 20, jobBudgetAction: null,
   })
 })
 
@@ -204,7 +204,7 @@ test('the settings card saves the three numbers, and a refused number writes not
     const saved = await postBudget(built, '/settings/policy', cookie, formBody({ csrf, monthlyBudgetCny: '500', jobBudgetCny: '50', jobBudgetAction: 'cancel' }))
     assert.equal(saved.statusCode, 302)
     assert.deepEqual(store.getPolicy(user.id, null), {
-      allowPaths: '', denyPaths: '', monthlyBudgetCny: 500, jobBudgetCny: 50, jobBudgetAction: 'cancel',
+      allowPaths: '', denyPaths: '', stageMode: null, mergeMethod: null, monthlyBudgetCny: 500, jobBudgetCny: 50, jobBudgetAction: 'cancel',
     })
 
     const bad = await postBudget(built, '/settings/policy', cookie, formBody({ csrf, monthlyBudgetCny: '-5' }))

@@ -9,6 +9,7 @@
 
 import { checkPathGuard, matchingPattern } from './pathGuard.js'
 import { sha256Hex } from './secrets.js'
+import { STAGE_MODES } from './stages.js'
 
 export type PolicyDocumentsMode = 'off' | 'on'
 
@@ -97,6 +98,7 @@ export function guardPolicy(input: GuardPolicyInput): PolicyFieldValues {
  */
 export const POLICY_HASH_PREFIX = 'policy-v1:'
 export const POLICY_HASH_BUDGET_PREFIX = 'policy-v2:'
+export const POLICY_HASH_STAGE_MERGE_PREFIX = 'policy-v3:'
 
 /**
  * The effective policy's identity: `sha256('policy-v1:' + JSON.stringify({allow,
@@ -104,14 +106,33 @@ export const POLICY_HASH_BUDGET_PREFIX = 'policy-v2:'
  * order the resolver returned them — stored order, never sorted. Two operators
  * who wrote the same patterns in a different order wrote two documents, and the
  * digest has to say which one a job ran under.
+ *
+ * #1642: when a stage mode or merge method is resolved away from its compiled
+ * default it joins a `policy-v3:` digest, so two jobs that ran under different
+ * merge methods cannot share an identity. The `undefined` third argument keeps
+ * every existing digest byte for byte, including the `policy-v2:` budget form.
  */
 export function effectivePolicyHash(
   pair: { allow: string[]; deny: string[] },
   budgets?: ResolvedPolicyBudgets,
+  stageMerge?: ResolvedPolicyStageMerge,
 ): string {
   // The budgeted digest uses its own prefix so a document from before this card
   // cannot hash equal to one after it, and the switch-off call site keeps
   // `policy-v1:` byte for byte.
+  if (stageMerge !== undefined) {
+    return sha256Hex(
+      `${POLICY_HASH_STAGE_MERGE_PREFIX}${JSON.stringify({
+        allow: pair.allow,
+        deny: pair.deny,
+        monthlyBudgetCny: budgets?.monthlyBudgetCny ?? 0,
+        jobBudgetCny: budgets?.jobBudgetCny ?? 0,
+        jobBudgetAction: budgets?.jobBudgetAction ?? 'alert',
+        stageMode: stageMerge.stageMode,
+        mergeMethod: stageMerge.mergeMethod,
+      })}`,
+    )
+  }
   if (budgets === undefined) {
     return sha256Hex(`${POLICY_HASH_PREFIX}${JSON.stringify({ allow: pair.allow, deny: pair.deny })}`)
   }
@@ -219,12 +240,112 @@ export function resolvePolicyBudgets(input: ResolveBudgetInput): ResolvedPolicyB
 /** A document row as the surfaces pass it: the path pair plus the three numbers. */
 export interface PolicyDocumentValues extends PolicyFieldValues, PolicyBudgetValues {}
 
+// #1642: the stage mode and merge method join the documents under the same
+// per-field rule the budgets use. They have compiled defaults on every
+// repository row (`'off'` and `'squash'`), so a column at that value is "unset"
+// rather than a choice; a document that means the default says so explicitly.
+export interface PolicyStageMergeValues {
+  stageMode: string | null
+  mergeMethod: string | null
+}
+
+export interface ResolvedPolicyStageMerge {
+  stageMode: string
+  mergeMethod: string
+}
+
+export const MERGE_METHODS = ['squash', 'merge', 'rebase'] as const
+export const COMPILED_STAGE_MERGE: ResolvedPolicyStageMerge = { stageMode: 'off', mergeMethod: 'squash' }
+
+export interface ResolveStageMergeInput {
+  mode: PolicyDocumentsMode
+  /** The `policies` row; a NULL field inherits. `undefined` means no document. */
+  document: PolicyStageMergeValues | undefined
+  /** The repository's own columns, the values every job read before this card. */
+  columns: ResolvedPolicyStageMerge
+  user: PolicyStageMergeValues
+  defaults: ResolvedPolicyStageMerge
+}
+
+function documentField(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+function columnStageMode(value: string): string | null {
+  const trimmed = (value ?? '').trim()
+  return trimmed === '' || trimmed === COMPILED_STAGE_MERGE.stageMode ? null : trimmed
+}
+
+function columnMergeMethod(value: string): string | null {
+  const trimmed = (value ?? '').trim()
+  return trimmed === '' || trimmed === COMPILED_STAGE_MERGE.mergeMethod ? null : trimmed
+}
+
+/**
+ * #1642: the stage mode and merge method a job runs under. Precedence is per
+ * field, exactly like the budgets: the repository document, then a non-default
+ * repository column, then the user default, then the compiled default. The
+ * column step is what makes acceptance 3 true — an existing document with a
+ * NULL field falls back to the repository's own value, not straight to the user
+ * default — while acceptance 1 still works because a repository on `'squash'`
+ * or `'off'` has not chosen anything and therefore inherits.
+ */
+export function resolvePolicyStageMerge(input: ResolveStageMergeInput): ResolvedPolicyStageMerge {
+  if (input.mode !== 'on') {
+    return { stageMode: input.columns.stageMode, mergeMethod: input.columns.mergeMethod }
+  }
+  return {
+    stageMode:
+      documentField(input.document?.stageMode)
+      ?? columnStageMode(input.columns.stageMode)
+      ?? documentField(input.user.stageMode)
+      ?? input.defaults.stageMode,
+    mergeMethod:
+      documentField(input.document?.mergeMethod)
+      ?? columnMergeMethod(input.columns.mergeMethod)
+      ?? documentField(input.user.mergeMethod)
+      ?? input.defaults.mergeMethod,
+  }
+}
+
+/** The digest half of the two fields, or `undefined` when both sit on the compiled defaults. */
+export function stageMergeDigest(resolved: ResolvedPolicyStageMerge): ResolvedPolicyStageMerge | undefined {
+  return resolved.stageMode === COMPILED_STAGE_MERGE.stageMode && resolved.mergeMethod === COMPILED_STAGE_MERGE.mergeMethod
+    ? undefined
+    : resolved
+}
+
+export type StageMergeParse = { value: string | null } | { error: string }
+
+/** #1642: the merge method as the form wrote it; an unknown value is refused, never coerced. */
+export function parseMergeMethod(raw: string): StageMergeParse {
+  const text = raw.trim()
+  if (text === '') return { value: null }
+  if ((MERGE_METHODS as readonly string[]).includes(text)) return { value: text }
+  return { error: `mergeMethod must be one of ${MERGE_METHODS.join(', ')}; "${text}" was not saved.` }
+}
+
+/** #1642: the stage mode as the form wrote it. The empty string still means inherit. */
+export function parseStageModeValue(raw: string): StageMergeParse {
+  const text = raw.trim()
+  if (text === '') return { value: null }
+  if ((STAGE_MODES as readonly string[]).includes(text)) return { value: text }
+  return { error: `stageMode must be one of ${STAGE_MODES.join(', ')}; "${text}" was not saved.` }
+}
+
+/** A document row as the surfaces pass it: the path pair, the three numbers and the two settings. */
+export interface PolicyDocumentValues extends PolicyFieldValues, PolicyBudgetValues, PolicyStageMergeValues {}
+
 export const EMPTY_POLICY_DOCUMENT: PolicyDocumentValues = {
   allowPaths: null,
   denyPaths: null,
   monthlyBudgetCny: null,
   jobBudgetCny: null,
   jobBudgetAction: null,
+  stageMode: null,
+  mergeMethod: null,
 }
 
 export type BudgetParse<T> = { value: T } | { error: string }

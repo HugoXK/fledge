@@ -17,7 +17,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 
 import type { Config } from '../config.js'
 import { translator } from '../i18n.js'
-import { explainPath, parseBudgetAction, parseBudgetAmount, type PolicyFieldValues } from './policy.js'
+import { explainPath, parseBudgetAction, parseBudgetAmount, parseMergeMethod, parseStageModeValue, type PolicyFieldValues } from './policy.js'
 
 const MAX_FIELD = 2000
 // #1641: the dry run checks one path, so its own ceiling is what a path can be
@@ -46,6 +46,8 @@ export interface PolicyRouteDeps {
       repoId: string | null
       allowPaths: string | null
       denyPaths: string | null
+      stageMode?: string | null
+      mergeMethod?: string | null
       monthlyBudgetCny?: number | null
       jobBudgetCny?: number | null
       jobBudgetAction?: string | null
@@ -118,6 +120,29 @@ function budgetFields(
   return { monthlyBudgetCny: monthly.value, jobBudgetCny: perJob.value, jobBudgetAction: action.value }
 }
 
+// #1642: the two settings as the form wrote them. An unknown value names the
+// field and saves nothing; it is never coerced to `squash`/`off`, because a
+// silent fallback would let a page claim an inheritance the row does not carry.
+function stageMergeFields(
+  body: Record<string, string>,
+  t: (zh: string, en: string) => string,
+): { stageMode: string | null; mergeMethod: string | null } | { error: string } {
+  const stage = parseStageModeValue(body.stageMode ?? '')
+  if ('error' in stage) {
+    return { error: t('stageMode 只能是 off、shadow 或 enforced；未保存。', 'stageMode must be off, shadow or enforced; nothing was saved.') }
+  }
+  const merge = parseMergeMethod(body.mergeMethod ?? '')
+  if ('error' in merge) {
+    return { error: t('mergeMethod 只能是 squash、merge 或 rebase；未保存。', 'mergeMethod must be squash, merge or rebase; nothing was saved.') }
+  }
+  return { stageMode: stage.value, mergeMethod: merge.value }
+}
+
+function describeStageMerge(values: { stageMode: string | null; mergeMethod: string | null }): string {
+  const part = (value: string | null): string => (value === null ? 'inherit' : value)
+  return `${part(values.stageMode)}/${part(values.mergeMethod)}`
+}
+
 // #1641: what refuses a dry-run input. The three shapes are the ones that would
 // otherwise be answered for a file nobody named: nothing, a `..` segment that
 // normalises to a different path, and a value past the ceiling. A newline means
@@ -155,10 +180,12 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       if (refused !== null) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', refused))
       const budgets = budgetFields(body, t)
       if ('error' in budgets) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', budgets.error))
+      const settings = stageMergeFields(body, t)
+      if ('error' in settings) return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'error', settings.error))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
-      deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths, ...budgets })
-      deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)}`)
+      deps.store.setPolicy({ userId: repo.user_id, repoId: repo.id, allowPaths, denyPaths, ...budgets, ...settings })
+      deps.store.audit(viewer.user.id, 'repo.policy_documents', `${repo.owner}/${repo.name} allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)} stage=${describeStageMerge(settings)}`)
       return reply.redirect(deps.banner('/repos/' + repo.id + '#repo-policy', 'notice', t('仓库策略已保存。', 'Repository policy saved.')))
     },
     // The user comes from the session, never from the form. A body that names
@@ -177,10 +204,12 @@ export function policyRouteHandlers(deps: PolicyRouteDeps): { repo: Handler; use
       if (refused !== null) return reply.redirect(deps.banner('/settings#user-policy', 'error', refused))
       const budgets = budgetFields(body, t)
       if ('error' in budgets) return reply.redirect(deps.banner('/settings#user-policy', 'error', budgets.error))
+      const settings = stageMergeFields(body, t)
+      if ('error' in settings) return reply.redirect(deps.banner('/settings#user-policy', 'error', settings.error))
       const allowPaths = field(body.allowPaths)
       const denyPaths = field(body.denyPaths)
-      deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths, ...budgets })
-      deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)}`)
+      deps.store.setPolicy({ userId: viewer.user.id, repoId: null, allowPaths, denyPaths, ...budgets, ...settings })
+      deps.store.audit(viewer.user.id, 'settings.policy_documents', `allow=${allowPaths === '' ? 'inherit' : 'set'} deny=${denyPaths === '' ? 'inherit' : 'set'} budget=${describeBudgets(budgets)} stage=${describeStageMerge(settings)}`)
       return reply.redirect(deps.banner('/settings#user-policy', 'notice', t('默认策略已保存。', 'Default policy saved.')))
     },
     // #1641: the dry run. A POST because a form posts, and CSRF-checked like

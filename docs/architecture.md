@@ -92,6 +92,15 @@ The four readers of a budget are the monthly admission check, the checkpoint and
 the post-finish notice in `src/jobs/service.ts`, and the repository page — all
 four call the resolver, so an inherited number is enforced where it is printed.
 
+`#1642` adds the repository's stage gate and merge method to the same documents,
+resolved per field by `resolvePolicyStageMerge()`: the repository document, then
+a repository column away from its compiled default, then the user default, then
+the compiled default. The callback's stage gate, the merge call and the
+`path_guard_json` record read that one resolver, so a job is judged under the
+switch it records. A resolved value away from the compiled default joins a
+`policy-v3:` digest; with `POLICY_DOCUMENTS=off` the resolver returns the
+repository columns and reads no `policies` row.
+
 Above the repository half the resolver precedence is per field, not per
 document: repository, else the user default,
 else the compiled default, so a repository that overrides only `deny_paths`

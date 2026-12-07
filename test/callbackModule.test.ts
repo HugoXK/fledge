@@ -50,6 +50,9 @@ function contextFor(store: Store, options: { finish?: CallbackContext['finish'] 
     releasePendingMention: async () => {},
     queueReviewFollowUps: async () => {},
     enforceJobBudget: async () => {},
+    // #1642: the module asks the class for the resolved pair; the stub keeps the
+    // pre-card column read so these cases measure the callback decisions alone.
+    resolvedStageMerge: (repo) => ({ stageMode: repo.stage_mode, mergeMethod: repo.merge_method }),
     consumeCoordination: () => false,
     pastHardTimeout: () => false,
   }
