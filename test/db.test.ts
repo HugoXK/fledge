@@ -4,8 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../src/db.js'
+import { Jobs } from '../src/jobs/service.js'
+import type { Runner } from '../src/jobs/runner.js'
 import { addDays } from '../src/lib/time.js'
-import { makeUser } from './helpers.js'
+import { makeUser, MemoryMailer, testConfig } from './helpers.js'
 
 test('users, repos, jobs, tokens and usage persist in SQLite', () => {
   const store = new Store(':memory:')
@@ -628,7 +630,9 @@ test('alerts surface stalled jobs, stale PRs and near-budget repositories', () =
     store.updateJob('job_pr_alert', { status: 'succeeded', pr_url: 'https://github.com/o/alerts/pull/1', pr_state: 'open' })
     store.createJob({ id: 'job_stalled_alert', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb-alert', platformTokenHash: '' })
     store.updateJob('job_stalled_alert', { status: 'running', started_at: '2000-01-01T00:00:00.000Z' })
-    store.run("UPDATE jobs SET created_at = '2000-01-01T00:00:00.000Z' WHERE id = 'job_pr_alert'")
+    // #1681: a stale PR is old because the PR is old, so the fixture records a
+    // real opening time instead of faking the job's queue time.
+    store.run("UPDATE jobs SET pr_opened_at = '2000-01-01T00:00:00.000Z' WHERE id = 'job_pr_alert'")
     store.recordUsage(user.id, null, 0.9, null, repo.id)
     store.markRepoCredential(repo.id, 'invalid')
     const alerts = store.alerts({ usdCny: 1 })
@@ -637,6 +641,152 @@ test('alerts surface stalled jobs, stale PRs and near-budget repositories', () =
     assert.ok(alerts.some((alert) => alert.kind === 'budget_near_limit' && (alert.spentCny ?? 0) >= 0.9))
     assert.ok(alerts.some((alert) => alert.kind === 'credential_invalid' && alert.state === 'invalid'))
     assert.equal(store.alerts({ usdCny: 1, userId: 'someone-else' }).length, 0)
+  } finally {
+    store.close()
+  }
+})
+
+// #1681: a PR is as old as the PR, not as old as the job that opened it. The
+// four tests below pin the writer, the resume path, the migration and the
+// fallback reader in that order.
+test('a PR opened an hour ago is not stale because its job was queued yesterday', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'pr-age-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_pr_age', userId: user.id, owner: 'o', name: 'age', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const prUrl = 'https://github.com/o/age/pull/1'
+    store.createJob({ id: 'job_pr_age', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb-age', platformTokenHash: '' })
+    // The ticket sat in the queue for a day and a half before its PR appeared.
+    store.run('UPDATE jobs SET created_at = ? WHERE id = ?', new Date(Date.now() - 30 * 3_600_000).toISOString(), 'job_pr_age')
+    store.updateJob('job_pr_age', { pr_url: prUrl, pr_state: 'open' })
+    const row = store.getJob('job_pr_age')
+    assert.notEqual(row?.pr_opened_at ?? null, null, 'the write that makes the PR visible records the opening')
+    assert.ok(Math.abs(Date.parse(row?.pr_opened_at ?? '') - Date.now()) < 60_000, 'the opening is now, not the queue time')
+    assert.equal(
+      store.alerts({ usdCny: 1 }).filter((alert) => alert.kind === 'pr_stale' && alert.jobId === 'job_pr_age').length,
+      0,
+      'a PR opened now is not stale because its job was queued 30h ago',
+    )
+
+    // Once the PR itself is a day old, the same alert fires with that age.
+    store.run('UPDATE jobs SET pr_opened_at = ? WHERE id = ?', new Date(Date.now() - 25 * 3_600_000).toISOString(), 'job_pr_age')
+    const stale = store.alerts({ usdCny: 1 }).filter((alert) => alert.kind === 'pr_stale' && alert.jobId === 'job_pr_age')
+    assert.equal(stale.length, 1, 'a 25h-old PR is stale')
+    assert.ok((stale[0]?.hours ?? 0) >= 24 && (stale[0]?.hours ?? 0) <= 26, `the age is the PR's, not the job's: ${stale[0]?.hours}`)
+  } finally {
+    store.close()
+  }
+})
+
+test('pr_opened_at is recorded once and never moved by a later callback', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'pr-once-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_pr_once', userId: user.id, owner: 'o', name: 'once', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const prUrl = 'https://github.com/o/once/pull/2'
+    store.createJob({ id: 'job_pr_once', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb-once', platformTokenHash: '' })
+    store.updateJob('job_pr_once', { pr_url: prUrl })
+    assert.notEqual(store.getJob('job_pr_once')?.pr_opened_at ?? null, null, 'the NULL to non-NULL write records the opening')
+
+    // A fixed sentinel makes "did it move" observable: a re-write that set the
+    // clock again would replace it with a fresh time.
+    store.run('UPDATE jobs SET pr_opened_at = ? WHERE id = ?', '2020-01-01T00:00:00.000Z', 'job_pr_once')
+    store.updateJob('job_pr_once', { pr_url: prUrl, pr_state: 'open' })
+    assert.equal(store.getJob('job_pr_once')?.pr_opened_at, '2020-01-01T00:00:00.000Z', 'a later callback keeps the recorded opening')
+  } finally {
+    store.close()
+  }
+})
+
+test('a resumed PR keeps its original pr_opened_at instead of restarting the clock', async () => {
+  const store = new Store(':memory:')
+  const runner: Runner = { name: 'capture', async run() { return { status: 'running' } } }
+  const jobs = new Jobs(store, testConfig(), runner, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'pr-resume-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_pr_resume', userId: user.id, owner: 'o', name: 'resume', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const prUrl = 'https://github.com/o/resume/pull/7'
+    const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000).toISOString()
+    store.createJob({ id: 'job_pr_original', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb-resume-old', platformTokenHash: '' })
+    store.updateJob('job_pr_original', { status: 'succeeded', pr_url: prUrl, pr_state: 'open', finished_at: threeDaysAgo })
+    store.run('UPDATE jobs SET pr_opened_at = ? WHERE id = ?', threeDaysAgo, 'job_pr_original')
+
+    const resumed = await jobs.enqueue(repo, 'followup', 'iterate on the review', 'iterate', { prUrl })
+    assert.equal(resumed.ok, true)
+    assert.equal(store.getJob(resumed.job?.id ?? '')?.pr_opened_at, threeDaysAgo, 'the same PR keeps the age it already had')
+    store.updateJob(resumed.job?.id ?? '', { status: 'failed', finished_at: new Date().toISOString() })
+
+    // A PR the platform has never seen starts its clock now.
+    const fresh = await jobs.enqueue(repo, 'followup', 'open a new PR', 'iterate', { prUrl: 'https://github.com/o/resume/pull/8' })
+    assert.equal(fresh.ok, true)
+    const freshOpened = store.getJob(fresh.job?.id ?? '')?.pr_opened_at ?? ''
+    assert.ok(Math.abs(Date.parse(freshOpened) - Date.now()) < 60_000, 'an unseen PR starts its clock now')
+  } finally {
+    store.close()
+  }
+})
+
+test('the pr_opened_at backfill fills only finished rows and is idempotent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-pr-opened-'))
+  const path = join(dir, 'fledge.db')
+  try {
+    const store = new Store(path)
+    const user = makeUser(store, { login: 'pr-backfill-user', status: 'approved' })
+    // One active job per repository is the store's own rule, so the two rows
+    // this test needs live on two repositories.
+    const doneRepo = store.createRepo({ id: 'repo_pr_backfill_done', userId: user.id, owner: 'o', name: 'backfill-done', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const runningRepo = store.createRepo({ id: 'repo_pr_backfill_running', userId: user.id, owner: 'o', name: 'backfill-running', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const finishedAt = '2026-12-01T00:00:00.000Z'
+    store.createJob({ id: 'job_pr_backfill_done', repoId: doneRepo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb-backfill-done', platformTokenHash: '' })
+    store.createJob({ id: 'job_pr_backfill_running', repoId: runningRepo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb-backfill-running', platformTokenHash: '' })
+    store.updateJob('job_pr_backfill_done', { status: 'succeeded', pr_url: 'https://github.com/o/backfill/pull/1', pr_state: 'open', finished_at: finishedAt })
+    store.updateJob('job_pr_backfill_running', { status: 'running', pr_url: 'https://github.com/o/backfill/pull/2', pr_state: 'open' })
+    // The shape of an older file: the column is absent, so neither row carries one.
+    store.run('ALTER TABLE jobs DROP COLUMN pr_opened_at')
+    store.close()
+
+    const reopened = new Store(path)
+    reopened.close()
+    const again = new Store(path)
+    try {
+      assert.equal(again.getJob('job_pr_backfill_done')?.pr_opened_at, finishedAt, 'a finished row is backfilled from its completion time')
+      assert.equal(again.getJob('job_pr_backfill_running')?.pr_opened_at, null, 'a running row waits for its own completion write')
+      // A third open backfills nothing new and leaves the recorded value alone.
+      again.run('UPDATE jobs SET pr_opened_at = ? WHERE id = ?', '2020-01-01T00:00:00.000Z', 'job_pr_backfill_done')
+    } finally {
+      again.close()
+    }
+    const last = new Store(path)
+    try {
+      assert.equal(last.getJob('job_pr_backfill_done')?.pr_opened_at, '2020-01-01T00:00:00.000Z', 'an existing value is never overwritten')
+      assert.equal(last.getJob('job_pr_backfill_running')?.pr_opened_at, null)
+    } finally {
+      last.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a NULL pr_opened_at row falls back to finished_at, then created_at', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'pr-fallback-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_pr_fallback', userId: user.id, owner: 'o', name: 'fallback', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_pr_fallback', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb-fallback', platformTokenHash: '' })
+    store.updateJob('job_pr_fallback', { pr_url: 'https://github.com/o/fallback/pull/3', pr_state: 'open' })
+    // A legacy row: the column exists but this row predates its write.
+    store.run('UPDATE jobs SET pr_opened_at = NULL, created_at = ? WHERE id = ?', new Date(Date.now() - 30 * 3_600_000).toISOString(), 'job_pr_fallback')
+    assert.equal(
+      store.alerts({ usdCny: 1 }).filter((alert) => alert.kind === 'pr_stale' && alert.jobId === 'job_pr_fallback').length,
+      1,
+      'a row with no recorded opening still alerts from its queue time',
+    )
+
+    store.run('UPDATE jobs SET finished_at = ? WHERE id = ?', new Date(Date.now() - 25 * 3_600_000).toISOString(), 'job_pr_fallback')
+    const stale = store.alerts({ usdCny: 1 }).filter((alert) => alert.kind === 'pr_stale' && alert.jobId === 'job_pr_fallback')
+    assert.equal(stale.length, 1)
+    assert.ok((stale[0]?.hours ?? 0) >= 24 && (stale[0]?.hours ?? 0) <= 26, `finished_at is preferred over queue time: ${stale[0]?.hours}`)
   } finally {
     store.close()
   }
