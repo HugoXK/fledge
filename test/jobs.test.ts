@@ -4694,3 +4694,133 @@ test('#1603 AC 5: an unparseable row and a row for a missing repository are stil
     store.close()
   }
 })
+
+// #1654: the replay bound. A refusal that is about the request itself may be
+// asked again, but not forever; a wait is not a refusal and must not spend the
+// budget, or a busy queue would drop a request that was only waiting.
+const FOLLOWUP_BOUND = 5
+const attemptsUnder = (store: Store, repoId: string): number => store.listSettings(`pending_followup_tries:${repoId}:`).length
+
+test('#1654 AC 1 and 3: a retryable refusal is replayed until the bound, then dropped with an audit row naming it', async () => {
+  const { store, jobs, repo, user } = releaseHarness('followup-bound')
+  try {
+    const key = `pending_followup:${repo.id}:bound`
+    // The pre-change shape: the request and nothing else. It must read as zero
+    // attempts, so the first drop is on pass FOLLOWUP_BOUND, not one earlier.
+    const value = JSON.stringify(parkedFollowUp())
+    store.setSetting(key, value)
+    let calls = 0
+    jobs.followUp = async () => {
+      calls += 1
+      return { ok: false, error: 'repository is disabled', code: 'REPO_DISABLED' } as FollowUpResult
+    }
+    for (let pass = 1; pass < FOLLOWUP_BOUND; pass += 1) {
+      await jobs.tick()
+      assert.equal(calls, pass, `pass ${pass} replays the request`)
+      assert.equal(store.getSetting(key), value, `pass ${pass} keeps the row byte for byte`)
+      assert.equal(store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped').length, 0, `pass ${pass} records no drop`)
+    }
+
+    await jobs.tick()
+    assert.equal(calls, FOLLOWUP_BOUND, 'the bound-th pass still asks once')
+    assert.equal(store.getSetting(key), undefined, 'the bound-th refusal drops the row')
+    const dropped = store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped' && row.user_id === user.id)
+    assert.equal(dropped.length, 1, 'the drop is recorded exactly once')
+    assert.match(dropped[0]?.detail ?? '', /bound/, 'the detail names the bound, not the last refusal')
+    assert.ok((dropped[0]?.detail ?? '').includes(repo.id), 'the audit row names the repository')
+    assert.equal(attemptsUnder(store, repo.id), 0, 'no attempt state outlives the row')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1654 AC 2: JOB_ACTIVE never spends the bound', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-bound-active')
+  try {
+    const key = `pending_followup:${repo.id}:active`
+    const value = JSON.stringify(parkedFollowUp())
+    store.setSetting(key, value)
+    jobs.followUp = async () => ({ ok: false, error: 'busy', code: 'JOB_ACTIVE' } as FollowUpResult)
+    for (let pass = 0; pass < FOLLOWUP_BOUND * 2; pass += 1) await jobs.tick()
+    assert.equal(store.getSetting(key), value, 'waiting for a running job keeps the row past the bound')
+    assert.equal(store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped').length, 0, 'a wait records no drop')
+    assert.equal(attemptsUnder(store, repo.id), 0, 'a wait writes no attempt state')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1654 AC 4: a row that stops being refused leaves no attempt state behind', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-bound-clears')
+  try {
+    const key = `pending_followup:${repo.id}:clears`
+    store.setSetting(key, JSON.stringify(parkedFollowUp()))
+    jobs.followUp = async () => ({ ok: false, error: 'quota', code: 'QUOTA_EXHAUSTED' } as FollowUpResult)
+    await jobs.tick()
+    await jobs.tick()
+    assert.equal(attemptsUnder(store, repo.id), 1, 'two refusals leave one counted row of attempt state')
+
+    jobs.followUp = async () => ({ ok: true } as FollowUpResult)
+    await jobs.tick()
+    assert.equal(store.getSetting(key), undefined, 'a queued replay drops the row')
+    assert.equal(attemptsUnder(store, repo.id), 0, 'and the attempt state goes with it')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1654 AC 6: a row waiting for a head moves no attempt count and replays once a head resolves', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-bound-head')
+  try {
+    const key = `pending_followup:${repo.id}:head`
+    // A pull request URL that is not this repository's own never reaches GitHub,
+    // so the head cannot be read and the pass has to wait — deterministically.
+    const waiting = JSON.stringify(parkedFollowUp({ headSha: '', prUrl: 'https://github.com/other/elsewhere/pull/3' }))
+    store.setSetting(key, waiting)
+    let calls = 0
+    jobs.followUp = async () => {
+      calls += 1
+      return { ok: true } as FollowUpResult
+    }
+
+    for (let pass = 0; pass < FOLLOWUP_BOUND + 1; pass += 1) await jobs.tick()
+    assert.equal(store.getSetting(key), waiting, 'every pass keeps the row while the head is unknown')
+    assert.equal(calls, 0, 'a row without a head is never replayed')
+    assert.equal(attemptsUnder(store, repo.id), 0, 'waiting for a head spends no attempt')
+    assert.equal(store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped').length, 0, 'waiting records no drop')
+
+    store.setSetting(key, JSON.stringify(parkedFollowUp()))
+    await jobs.tick()
+    assert.equal(calls, 1, 'once a head is present the replay runs')
+    assert.equal(store.getSetting(key), undefined, 'and the queued request leaves no row')
+  } finally {
+    store.close()
+  }
+})
+
+test('#1654 AC 7: an unparseable row is dropped with an audit row naming the key and unreadable', async () => {
+  const { store, jobs, repo, user } = releaseHarness('followup-bound-unreadable')
+  try {
+    const badJson = `pending_followup:${repo.id}:unreadable`
+    const good = `pending_followup:${repo.id}:still-queues`
+    store.setSetting(badJson, '{not json')
+    store.setSetting(good, JSON.stringify(parkedFollowUp({ prUrl: 'https://github.com/o/pr/pull/9' })))
+    const calls: FollowUpRequest[] = []
+    jobs.followUp = async (_repo, input) => {
+      calls.push(input)
+      return { ok: true } as FollowUpResult
+    }
+
+    await jobs.tick()
+
+    assert.equal(store.getSetting(badJson), undefined, 'the corrupt row is dropped once')
+    assert.equal(calls.length, 1, 'the pass keeps running past the corrupt row')
+    assert.equal(store.getSetting(good), undefined, 'the other row still queues')
+    const dropped = store.listAudit(50).filter((row) => row.action === 'trigger.follow_up_dropped' && row.user_id === user.id)
+    assert.equal(dropped.length, 1, 'the corrupt drop is recorded')
+    assert.ok((dropped[0]?.detail ?? '').includes(badJson), `the detail names the key: ${dropped[0]?.detail ?? ''}`)
+    assert.match(dropped[0]?.detail ?? '', /unreadable/, 'and says the row could not be read')
+  } finally {
+    store.close()
+  }
+})
