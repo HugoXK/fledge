@@ -1781,7 +1781,10 @@ The evolution ledger is intentionally separate from the job path. It adds
 held-out evidence, and a human-approved decision. AgentDescent is an offline
 engine behind this ledger; it never runs a user repository, never receives a
 GitHub token and cannot change the evaluator, CI or merge gate. See
-[decisions/0003](decisions/0003-agentdescent-evolution.md). The read-only
+[decisions/0003](decisions/0003-agentdescent-evolution.md) and the adapter
+contract in [evolution.md](evolution.md): it states dataset ownership, what may
+leave a repository, the resume/at-least-once semantics and the failure modes, and
+it rules out cross-repository execution in v1. The read-only
 `scripts/evolution-shadow.ts` exporter turns recent jobs into one dataset with a
 manifest. The manifest records the `ds_` id, the selection (`days` and the
 applied `limit`), the repositories, `rowCount`, the effective
