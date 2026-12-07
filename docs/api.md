@@ -674,11 +674,30 @@ then removed from every login the gate would require; and the token table decide
 the rest. A repository that does not route reviews records no decision, so an
 absent row there is not a missing decision and it keeps merging as before; turning
 `reviewer_enabled` or `can_review` off releases a pull request that never got a
-row, because no row is written while routing is off; it does not release a
-decision already recorded — that row stays enforced, and because no new decision
-is written either, the next head move leaves it stale (`row records <sha>, head is
-<sha>`) and it refuses until a push or a new review job writes a fresh decision at
-the new head, or the merge is done by hand.
+row, because no row is written while routing is off — the condition is "while it
+stays off": `routingExpected` is recomputed at merge time, so turning either switch
+back on before the merge makes the same row-less pull request refuse again with
+`routing row absent: <owner>/<name> (<url>)`. It does not release a decision
+already recorded — that row stays enforced, and because no new decision is written
+either, the next head move leaves it stale (`row records <sha>, head is <sha>`).
+Only a review job that review routing enqueues writes a fresh row: `autoQueueNextStage`
+calls review routing when an iterate or verify job ends, but routing queues only
+for an iterate job — `queueRoutedReview` returns for any other kind — so a verify
+job writes no row. `queueRoutedReview` is the sole caller of the row writer. A
+bare push moves the head without writing a row, and the
+other paths that start a review job — the manual `POST /repos/:id/review`, the
+scheduled review scan, a plan occurrence, `resumeJob`, `retryJob` and
+`releaseDueRetries` — write none either, so none of them clears the refusal; a
+manual merge on GitHub is the remaining way past it.
+
+A row whose `required_owners` are all unreachable — a login that left the
+organisation, a deleted account, or a typo — is a permanent refusal, not a pending
+one: nobody can post the `APPROVED` review it asks for, and the gate keeps
+answering `OWNERSHIP_APPROVAL_MISSING` with the owners listed as `@login
+(path:line)`, plus `; owner-overloaded (load N)` when the load also applied. The
+operational answer is to re-route, so that review routing enqueues a review job
+that writes a new row, or to merge by hand; waiting for the approval is waiting for
+something that cannot arrive.
 
 A refusal is recorded once per decision, not once per pass (#1521). The auto-merge
 reconciler re-reads the same head every interval and reaches the same decision
@@ -718,7 +737,7 @@ recorded exemption rather than a refusal: once the merge answers, the merge audi
 token-less owner row, and the routing row is left as written. That row is the
 evidence the gate ran — with the author excluded a merge can complete with no
 `APPROVED` review at the tip, which is also what the absent-row bug looked like. `no-rule-maintainer-fallback` with `reviewer`
-`NULL` names nobody and needs no exclusion.
+`NULL` (or `''`) names nobody and needs no exclusion.
 
 An owner decision requires an `APPROVED` review from a login the matched rule
 named, compared case-insensitively, and `COMMENTED` never counts. One approval from
@@ -733,13 +752,22 @@ carries the `APPROVED` review: `owner-unavailable`, `routing-budget`, and the
 three `no-rule-*` tokens — `no-rule-maintainer-fallback` (rows written before
 #1523), `no-codeowners-file`, and `no-rule-matched-paths`, in which the last two
 name the cause. All three accept any `APPROVED` when the row named nobody
-(`reviewer` `NULL`), and all three refuse another login with the same
-`OWNERSHIP_APPROVAL_MISSING` and a detail of `<token>:@<login> (no rule matched)`. On a lift the token is quoted in
-`job.merge_ownership_fallback` (`<token>:<login>`) once the merge answers, and a
-renamed or deleted login refuses with `OWNERSHIP_FALLBACK_NOT_APPROVED` instead.
+(`reviewer` `NULL`, and also the empty string that column accepts — `loginOf`
+trims it to nobody; no current writer stores `''`), and all three refuse another
+login with the same `OWNERSHIP_APPROVAL_MISSING` and a detail of
+`<token>:@<login> (no rule matched)`. On a lift the token is quoted in
+`job.merge_ownership_fallback` (`<token>:<login>`) once the merge answers. For
+these three tokens a renamed or deleted login still refuses with
+`OWNERSHIP_APPROVAL_MISSING`; `OWNERSHIP_FALLBACK_NOT_APPROVED` belongs to the
+other recorded fallbacks (`owner-unavailable`, `routing-budget`), whose recorded
+login must itself carry the approval and cannot when it no longer exists.
 `team-entry-unexpanded` never lifts. A row written when the routing read or the
 enqueue failed carries `routing-unavailable` and refuses with
-`OWNERSHIP_DECISION_UNAVAILABLE`.
+`OWNERSHIP_DECISION_UNAVAILABLE` — but only after the head check, which runs
+first: the routing slice writes that row with `decided_head_sha` `NULL` when the
+head read itself was what failed, so the common shape refuses as
+`OWNERSHIP_APPROVAL_MISSING` with `head unknown (row predates binding)`. An
+operator sorting refusals by code has to read the null head before the token.
 
 Each refusal carries its own code — `OWNERSHIP_APPROVAL_MISSING`,
 `OWNERSHIP_FALLBACK_NOT_APPROVED`, `OWNERSHIP_ROUTING_UNREADABLE`,

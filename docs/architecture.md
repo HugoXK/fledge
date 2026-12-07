@@ -297,21 +297,35 @@ the `APPROVED` review — and an unmatched path or missing file
 (`no-rule-maintainer-fallback`), where the login the row records must approve, or
 any `APPROVED` on a legacy row that named nobody. A row that names owners stays an
 owner requirement: `owner-overloaded` refuses until one of those owners approves,
-and the maintainer it records is not a substitute. `team-entry-unexpanded` never
+and the maintainer it records is not a substitute. Owners who are all unreachable —
+a login that left the organisation, a deleted account, a typo — make that a
+permanent refusal rather than a pending one, since no `APPROVED` review can arrive
+from them; the answer is to re-route through a review job review routing enqueues,
+which writes a new row, or to merge by hand. `team-entry-unexpanded` never
 lifts, and a row whose diff identity is not the current head refuses rather than
 standing down. In a repository that routes reviews, no row at all refuses with
 `OWNERSHIP_APPROVAL_MISSING` (`routing row absent: <owner>/<name> (<pull request
 url>)`), the same code as a missing approval because no owner was asked to approve
 anything; a repository that does not route reviews records no decision and keeps
 merging as before. Turning `reviewer_enabled` or `can_review` off releases a pull
-request that never got a row, because no row is written while routing is off; it
-does not release a decision already recorded — that row stays enforced, and
-because no new decision is written either, the next head move leaves it stale
-(`row records <sha>, head is <sha>`) and it refuses until a push or a new review
-job writes a fresh decision at the new head, or the merge is done by hand. A row
-written when the routing read or the
+request that never got a row, because no row is written while routing is off; that
+is a condition, not a state — `routingExpected` is recomputed at merge time, so
+turning either switch back on before the merge makes the same row-less pull request
+refuse again. Switching off does not release a decision already recorded — that row
+stays enforced, and because no new decision is written either, the next head move
+leaves it stale (`row records <sha>, head is <sha>`). Only a review job that review
+routing enqueues writes a fresh row (`autoQueueNextStage` calls review routing after
+an iterate or verify job, but routing queues only for an iterate job, so a verify
+job writes no row; `queueRoutedReview` is the only caller of the row writer); a
+bare push moves the head without writing a row, and the manual review
+route, the scheduled review scan, a plan occurrence, `resumeJob`, `retryJob` and
+`releaseDueRetries` write none either, so a stale row keeps refusing until a re-route
+or a manual merge. A row written when the routing read or the
 enqueue failed carries `routing-unavailable` and refuses with
-`OWNERSHIP_DECISION_UNAVAILABLE`, and a row outside the written contract refuses
+`OWNERSHIP_DECISION_UNAVAILABLE` — after the head check, which runs first: the row
+is written with `decided_head_sha` `NULL` when the head read failed, so it usually
+refuses as `OWNERSHIP_APPROVAL_MISSING` with `head unknown (row predates binding)`
+instead — and a row outside the written contract refuses
 with `OWNERSHIP_ROUTING_UNREADABLE`, naming the column. The pull request author is
 never a required approver — GitHub does not let an author approve their own change
 — so the author is excluded from every login the gate would require, the recorded
