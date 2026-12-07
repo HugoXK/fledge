@@ -36,6 +36,10 @@
         "\\beval\\(",
         "new Function\\(",
         "process\\.env\\.[A-Za-z_]*(TOKEN|KEY|SECRET)",
+        "\\bbridgeToken\\b",
+        "\\bdecryptSecret\\b",
+        "\\bbridge_token_enc\\b",
+        "\\bTOKEN_ENCRYPTION_KEY\\b",
         "\\.(only|skip)\\("
       ]
     },

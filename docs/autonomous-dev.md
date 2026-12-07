@@ -427,7 +427,13 @@ assertion leaves the suite green and the percentage flat. The rules are data in
 `.github/agent/risk-rules.json` (`escalations`), and the CI risk job,
 `scripts/lib/review-gate.mjs` and `scripts/pr-lint.mjs` all classify through
 `tierForChanges` in `scripts/lib/risk.mjs`, so the computed tier, the `risk:T*`
-label and the PASS the gate demands cannot disagree.
+label and the PASS the gate demands cannot disagree. `tiers.T3.diffPatterns`
+raises a T2 path the same way, by identifier rather than by directory: a diff
+that touches `bridgeToken`, `decryptSecret`, `bridge_token_enc` or
+`TOKEN_ENCRYPTION_KEY` computes T3 wherever it lives — `src/flybot/**` is T2 by
+the `src/**` path rule, yet that is exactly where the bridge token is decrypted
+(#1701), and a path rule for the whole directory would label its token-free
+lifecycle code T3 too.
 
 ## Gates
 

@@ -120,6 +120,23 @@ test('a src/ change keeps its own tier and the strictest file still wins', () =>
   assert.equal(withSource.tier, 'T2', 'a src file decides its own tier')
 })
 
+// #1701: `src/flybot/**` falls under the `src/**` rule, so a diff that read and
+// decrypted `bridge_token_enc` there still computed T2 and merged on a T2 review.
+// The escalation names the identifiers instead of the directory, because the same
+// directory also holds instance lifecycle code with no token surface.
+test('#1701 the bridge token surface raises src/flybot to T3 and nothing else does', () => {
+  const path = 'src/flybot/instances.ts'
+  // `diffPatterns` is read by `classify()` over the diff text; `tierForChanges`
+  // only applies the escalations, so naming the wrong reader would pass for the
+  // wrong reason.
+  const decrypted = riskModule.classify([path], unifiedDiff(path, ['  return decryptSecret(row.bridge_token_enc)'], ['  return decryptSecret(row.bridge_token_enc, key)']), rules)
+  assert.equal(decrypted.tier, 'T3')
+  assert.match(decrypted.basis, /diff pattern/)
+
+  const lifecycle = riskModule.classify([path], unifiedDiff(path, ['  const name = "old"'], ['  const name = "new"']), rules)
+  assert.equal(lifecycle.tier, 'T2', 'the directory alone is not a token surface')
+})
+
 // #1576: the path rule was not the only consumer that saw the caller's spelling.
 // The escalation loop matched the raw `change.path`, so a deleted assertion in
 // `./test/x.test.ts` stayed T1 while the bare spelling was T2. The path names the
