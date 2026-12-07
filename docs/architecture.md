@@ -4529,6 +4529,17 @@ refusal keeps `admin.search_refused` with `parameter=from|to` and the lossy
 value. `from` starts at `T00:00:00.000Z` and `to` ends at `T23:59:59.999Z`, so
 the last day is included.
 
+`parseAdminSearchFilters` in `src/lib/adminSearchFilters.ts` owns the length cap
+of each filter — `q` 200, `action` 80, `status` 30, `kind` 30, `priority` 10,
+`from` 20, `to` 20 — and `/admin/search`, `/admin/export/audit.csv` and
+`/admin/export/jobs.csv` all pass their raw query through it. A value within its
+cap is returned unchanged, so the existing exact/prefix/date semantics are
+untouched; an over-long value answers the same 400 error page as the other admin
+refusals, naming the field and the cap, and writes `admin.search_refused` with
+the lossy value. A refused export therefore never sends a truncated
+`text/csv` body, and a pasted 250-character error no longer becomes a 200-word
+substring that cannot match its own row.
+
 The exports page by key cursor, never by `OFFSET`: audit rows by `(at, id)` and
 jobs by `(created_at, rowid)`. A row written between two pages is newer than the
 cursor and therefore outside the counted set, so it cannot shift the window and
