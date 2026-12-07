@@ -402,6 +402,8 @@ issue → claim → worktree → red test → fix → gates → PR
 - [docs/code-standards.md](docs/code-standards.md) — Verifier honesty, review
   format, merge rules.
 - [docs/autonomous-dev.md](docs/autonomous-dev.md) — maintenance, claims, release.
+- [docs/evolution.md](docs/evolution.md) — the evolution-run contract: dataset
+  ownership, egress, resume semantics, failure modes.
 
 The tier is computed from the diff (`node scripts/risk-gate.mjs --base
 origin/main`), never from a label. T0/T1 merge on green `ci-ok`; T2/T3 need a
