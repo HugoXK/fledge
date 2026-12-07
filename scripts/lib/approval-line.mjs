@@ -36,13 +36,12 @@ export const APPROVAL_REFUSALS = {
 export const APPROVAL_TIER = 'T3'
 
 /**
- * The tier the CI gate itself would compute for this change: `classify()` applies
- * the T3 diff patterns, while `tierForChanges()` (the escalations-only half)
- * never does, so a T3-by-pattern tip would read T1/T2 here and clear itself.
+ * The tier the CI gate itself would compute for this change: `classify()` and
+ * `tierForChanges()` both apply the T3 diff patterns (#1701), so this reader and
+ * the review gate cannot read a T3-by-pattern tip as T1/T2.
  *
- * The diff text is rebuilt from the `+`/`-` lines alone. A patch carries three
- * context lines and `classify()` matches the patterns against the whole text, so
- * a context line nobody changed would otherwise raise the tier. A file the API
+ * The diff text is rebuilt from the `+`/`-` lines alone. Both readers ignore
+ * context lines, so a line nobody changed cannot raise the tier. A file the API
  * returned without a patch (a binary, or a diff too large to inline) refuses:
  * nothing may be inferred from lines nobody read.
  */

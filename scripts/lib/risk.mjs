@@ -161,19 +161,35 @@ export function tierForChanges(changes, rules = loadRules()) {
         basis = `${change.path} (${hitRemoved === undefined ? 'added' : 'removed'} ${hit})`
       }
     }
+    // #1701: the T3 diff patterns are part of the tier, not of one reader. The
+    // CI risk job, `pr-lint` and the review gate must see the same escalation, or
+    // a rule added to the list raises the label and leaves the gate deciding a
+    // PASS at the path tier. Only changed lines count: a context line nobody
+    // edited is not something the diff does.
+    const hitPattern = diffPatternHit([...removed, ...added], rules)
+    if (hitPattern !== undefined && tier !== 'T3') {
+      tier = 'T3'
+      basis = `diff pattern ${hitPattern}`
+    }
   }
   return { ...result, tier, basis }
+}
+
+/** The first T3 `diffPattern` a changed line matches, or `undefined`. */
+function diffPatternHit(changedLines, rules) {
+  const text = changedLines.join('\n')
+  return (rules.tiers?.T3?.diffPatterns ?? []).find((pattern) => new RegExp(pattern).test(text))
 }
 
 export function classify(files, diffText = '', rules = loadRules()) {
   const patches = patchesByFile(diffText)
   const result = tierForChanges(files.map((file) => ({ path: file, patch: patches.get(normalizePath(file))?.join('\n') })), rules)
-  if (result.tier !== 'T3') {
-    const t3 = rules.tiers?.T3
-    const hit = (t3?.diffPatterns ?? []).find((pattern) => new RegExp(pattern).test(diffText))
-    if (hit !== undefined) return { ...result, tier: 'T3', basis: `diff pattern ${hit}` }
-  }
-  return result
+  if (result.tier === 'T3') return result
+  // A diff can name a pattern in a file the caller did not list; the changed-line
+  // half still sees it, so the two callers of this module cannot disagree.
+  const changed = String(diffText).split('\n').filter((line) => /^[+-]/.test(line) && !/^(---|\+\+\+)/.test(line))
+  const hit = diffPatternHit(changed, rules)
+  return hit === undefined ? result : { ...result, tier: 'T3', basis: `diff pattern ${hit}` }
 }
 
 export function limitsFor(tier, rules = loadRules()) {

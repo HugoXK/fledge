@@ -120,6 +120,48 @@ test('a src/ change keeps its own tier and the strictest file still wins', () =>
   assert.equal(withSource.tier, 'T2', 'a src file decides its own tier')
 })
 
+// #1701: `src/flybot/**` falls under the `src/**` rule, so a diff that read and
+// decrypted `bridge_token_enc` there still computed T2 and merged on a T2 review.
+// The escalation names the identifiers instead of the directory, because the same
+// directory also holds instance lifecycle code with no token surface.
+test('#1701 the bridge token surface raises src/flybot to T3 and nothing else does', () => {
+  const path = 'src/flybot/instances.ts'
+  // Both readers apply `diffPatterns` (#1701): naming only the reader that
+  // happened to work would pass for the wrong reason.
+  const decrypted = riskModule.classify([path], unifiedDiff(path, ['  return decryptSecret(row.bridge_token_enc)'], ['  return decryptSecret(row.bridge_token_enc, key)']), rules)
+  assert.equal(decrypted.tier, 'T3')
+  assert.match(decrypted.basis, /diff pattern/)
+
+  // The gate and `pr-lint` read `tierForChanges`, so a rule that only reached
+  // `classify()` would raise the CI risk job's tier and leave the gate deciding a
+  // PASS at T2 — #1701 one layer up. Both readers must agree.
+  const viaChanges = riskModule.tierForChanges([{
+    path,
+    patch: apiPatch(['  return decryptSecret(row.bridge_token_enc)'], ['  return decryptSecret(row.bridge_token_enc, key)']),
+  }], rules)
+  assert.equal(viaChanges.tier, 'T3', 'the reader the gate and pr-lint use raises the same tier')
+
+  // A pull-request patch carries context lines. Only the lines the diff changes
+  // decide the tier, so a hunk that merely sits next to the token surface stays
+  // T2 and cannot cost a T3 seat.
+  const contextOnly = riskModule.tierForChanges([{
+    path,
+    patch: [
+      '@@ -1,3 +1,3 @@',
+      '  async function refresh(row: Row) {',
+      '    const key = row.key',
+      '    return decryptSecret(row.bridge_token_enc)',
+      '  }',
+      '  const label = "old"',
+      '+  const label = "new"',
+    ].join('\n'),
+  }], rules)
+  assert.equal(contextOnly.tier, 'T2', 'a context line nobody changed does not raise the tier')
+
+  const lifecycle = riskModule.classify([path], unifiedDiff(path, ['  const name = "old"'], ['  const name = "new"']), rules)
+  assert.equal(lifecycle.tier, 'T2', 'the directory alone is not a token surface')
+})
+
 // #1576: the path rule was not the only consumer that saw the caller's spelling.
 // The escalation loop matched the raw `change.path`, so a deleted assertion in
 // `./test/x.test.ts` stayed T1 while the bare spelling was T2. The path names the
