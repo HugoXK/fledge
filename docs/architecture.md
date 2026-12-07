@@ -314,9 +314,10 @@ turning either switch back on before the merge makes the same row-less pull requ
 refuse again. Switching off does not release a decision already recorded — that row
 stays enforced, and because no new decision is written either, the next head move
 leaves it stale (`row records <sha>, head is <sha>`). Only a review job that review
-routing enqueues writes a fresh row (`autoQueueNextStage` starts one after an
-iterate or verify job, and `queueRoutedReview` is the only caller of the row
-writer); a bare push moves the head without writing a row, and the manual review
+routing enqueues writes a fresh row (`autoQueueNextStage` calls review routing after
+an iterate or verify job, but routing queues only for an iterate job, so a verify
+job writes no row; `queueRoutedReview` is the only caller of the row writer); a
+bare push moves the head without writing a row, and the manual review
 route, the scheduled review scan, a plan occurrence, `resumeJob`, `retryJob` and
 `releaseDueRetries` write none either, so a stale row keeps refusing until a re-route
 or a manual merge. A row written when the routing read or the

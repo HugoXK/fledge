@@ -681,8 +681,10 @@ back on before the merge makes the same row-less pull request refuse again with
 already recorded — that row stays enforced, and because no new decision is written
 either, the next head move leaves it stale (`row records <sha>, head is <sha>`).
 Only a review job that review routing enqueues writes a fresh row: `autoQueueNextStage`
-starts one when an iterate or verify job ends, and `queueRoutedReview` is the sole
-caller of the row writer. A bare push moves the head without writing a row, and the
+calls review routing when an iterate or verify job ends, but routing queues only
+for an iterate job — `queueRoutedReview` returns for any other kind — so a verify
+job writes no row. `queueRoutedReview` is the sole caller of the row writer. A
+bare push moves the head without writing a row, and the
 other paths that start a review job — the manual `POST /repos/:id/review`, the
 scheduled review scan, a plan occurrence, `resumeJob`, `retryJob` and
 `releaseDueRetries` — write none either, so none of them clears the refusal; a
