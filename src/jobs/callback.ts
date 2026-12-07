@@ -189,7 +189,7 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
       const parsed = kind === 'pull'
         ? parsePrUrl(repoRow, value, ctx.config.github.apiBase)
         : parseIssueUrl(repoRow, value, ctx.config.github.apiBase)
-      return parsed.ok ? value : null
+      return parsed.ok ? parsed.canonical : null
     }
     const branch = typeof payload.branch === 'string' ? payload.branch.slice(0, 300) : undefined
     const prUrl = repoLink(payload.prUrl, 'pull')

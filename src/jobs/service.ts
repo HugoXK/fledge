@@ -3017,7 +3017,7 @@ export class Jobs {
         // merged did not fail — the effect it wanted is there. The caller records
         // the local rows the lost answer skipped; the auto-merge path keeps
         // treating it as "nothing to do" and is unchanged.
-        this.store.updateJobsPrState(prUrl, 'merged')
+        this.store.updateJobsPrState(prUrl, 'merged', job.user_id)
         return { ok: false, message: 'PR 已合并。', alreadyMerged: true }
       }
       if (pr.state !== 'open' || pr.draft) return { ok: false, message: 'PR 不是 open 状态。', gate: 'not-open' }
@@ -3230,7 +3230,7 @@ export class Jobs {
     if (workItem !== undefined) {
       this.store.updateWorkItem(workItem.id, { state: 'merged', pr_state: 'merged', merged_at: nowIso(), merge_commit: sha ?? null })
     }
-    this.store.updateJobsPrState(prUrl, 'merged')
+    this.store.updateJobsPrState(prUrl, 'merged', job.user_id)
     if (already) return
     incCounter('fledge_merges_total', { result: 'merged' }, 1, 'Pull request merge results')
     this.store.audit(job.user_id, manual ? 'job.manually_merged' : 'job.auto_merged', `${job.id}: PR ${number} ${sha ?? ''}`)

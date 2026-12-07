@@ -7134,7 +7134,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       const merged = pull.merged === true
       const pullMergedAt = typeof pull.merged_at === 'string' && Number.isFinite(Date.parse(pull.merged_at)) ? pull.merged_at : null
       const closed = action === 'closed' || pull.state === 'closed'
-      store.updateJobsPrState(prUrl, merged ? 'merged' : closed ? 'closed' : 'open')
+      store.updateJobsPrState(prUrl, merged ? 'merged' : closed ? 'closed' : 'open', repo.user_id)
       if (existing === undefined && action !== 'opened') return
       if (existing === undefined) {
         const created = store.createWorkItem({ id: randomId('work'), repoId: repo.id, userId: repo.user_id, title, prUrl, state: merged ? 'merged' : closed ? 'closed' : 'pr_ready', prState: merged ? 'merged' : closed ? 'closed' : 'open', mergedAt: merged ? (pullMergedAt ?? nowIso()) : null, mergeCommit: typeof pull.merge_commit_sha === 'string' ? pull.merge_commit_sha : null })

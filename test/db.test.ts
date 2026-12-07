@@ -420,8 +420,41 @@ test('pull request jobs disappear from the delivery list after merge', () => {
     store.createJob({ id: 'job_delivery', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
     store.updateJob('job_delivery', { pr_url: 'https://github.com/o/d/pull/1' })
     assert.equal(store.listPrJobsForRepo(repo.id).length, 1)
-    store.updateJobsPrState('https://github.com/o/d/pull/1', 'merged')
+    store.updateJobsPrState('https://github.com/o/d/pull/1', 'merged', user.id)
     assert.equal(store.listPrJobsForRepo(repo.id).length, 0)
+  } finally {
+    store.close()
+  }
+})
+
+// #1691: `repoLink` used to store a callback's link as typed, so rows exist whose
+// `pr_url` carries a trailing slash, a query string or a fragment. The merge
+// readers compared the canonical form by exact string and silently matched
+// nothing, leaving the row `open` after GitHub said merged.
+test('a merge updates a job whose pr_url was stored with a trailing slash', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'legacy-slash', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_legacy_slash', userId: user.id, owner: 'o', name: 's', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_legacy_slash', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_legacy_slash', { pr_url: 'https://github.com/o/s/pull/5/' })
+    assert.equal(store.updateJobsPrState('https://github.com/o/s/pull/5', 'merged', user.id), 1, 'the legacy row is found')
+    assert.equal(store.getJob('job_legacy_slash')!.pr_state, 'merged')
+  } finally {
+    store.close()
+  }
+})
+
+test('a query-string pr_url still reaches the merge readers', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'legacy-query', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_legacy_query', userId: user.id, owner: 'o', name: 'q', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.createJob({ id: 'job_legacy_query', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_legacy_query', { pr_url: 'https://github.com/o/q/pull/5?diff=split' })
+    assert.equal(store.latestJobByPrUrl(user.id, 'https://github.com/o/q/pull/5')?.id, 'job_legacy_query')
+    assert.equal(store.newestIterateJobByPrUrl(user.id, 'https://github.com/o/q/pull/5')?.id, 'job_legacy_query')
+    assert.equal(store.latestJobByPrUrl(user.id, 'https://github.com/o/q/pull/50'), undefined, 'a longer number is not the same pull request')
   } finally {
     store.close()
   }
