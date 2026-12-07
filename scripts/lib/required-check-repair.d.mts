@@ -63,6 +63,8 @@ export interface RepairPlan {
   decisions: RepairDecision[]
   repairs: Array<{ context: string; runId: number; suiteId: number }>
   blocked: Array<{ context: string; state: RepairState }>
+  // A rerun is already queued at the head: not blocked, but not `ok` either.
+  waiting: Array<{ context: string; state: RepairState }>
 }
 
 export declare function planRequiredCheckRepair(input?: RepairInput): RepairPlan

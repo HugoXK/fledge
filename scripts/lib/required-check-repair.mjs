@@ -9,9 +9,12 @@
 // `405 Required status check "<ctx>" is expected.` even though an older suite at
 // the same head holds a green check run for it (#1705, 19:21:44Z → 19:48:03Z).
 //
-// The repair is the one that cleared it: rerun the run whose suite superseded
-// the green one. It publishes no check itself, so it cannot turn a red context
-// green, and it never merges, labels, comments or edits protection.
+// The repair is a rerun of the run whose suite superseded the green one. It
+// publishes no check itself, so it cannot turn a red context green, and it never
+// merges, labels, comments or edits protection. In the `#1705` incident the
+// context came back on its own: a fresh `pull_request` run (`47903558543`,
+// attempt 1) reported at `19:48:03Z`, and the superseding run was never rerun —
+// so the POST path is proven against a fixture, not against GitHub.
 //
 // Pure on purpose: the caller supplies what it read, so the suite can execute
 // every decision without a token, a repository or a clock.
@@ -105,12 +108,17 @@ export function planRequiredCheckRepair({ required = [], checkRuns = [], suites 
   const repairs = decisions
     .filter((entry) => entry.state === 'superseded' && Number(entry.runId ?? 0) > 0)
     .map((entry) => ({ context: entry.context, runId: entry.runId, suiteId: entry.suiteId }))
-  // `repair-in-flight` is not blocked: the rerun that restores the context is
-  // already queued at this head, so the next pass sees the fresh suite.
+  // `repair-in-flight` is not blocked — the rerun that restores the context is
+  // already queued at this head — but it is not `CLEAN` either: the context the
+  // merge box reads is still the superseding suite until that rerun reports, so
+  // the caller reports it separately and must not merge on it.
   const blocked = decisions
     .filter((entry) => entry.state !== 'ok' && entry.state !== 'repair-in-flight')
     .filter((entry) => !(entry.state === 'superseded' && Number(entry.runId ?? 0) > 0))
     .map((entry) => ({ context: entry.context, state: entry.state }))
+  const waiting = decisions
+    .filter((entry) => entry.state === 'repair-in-flight')
+    .map((entry) => ({ context: entry.context, state: entry.state }))
 
-  return { decisions, repairs, blocked }
+  return { decisions, repairs, blocked, waiting }
 }

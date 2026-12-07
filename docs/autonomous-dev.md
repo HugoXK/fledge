@@ -295,6 +295,9 @@ required-check-repair: RERUN pr=1705 head=<sha> required=ci-ok:ok,review-gate:ok
 - `11` BLOCKED — a required context is absent, pending or not `success` at the
   head. It still blocks, and this tool does not repair it.
 - `12` the tool could not read its inputs; the reason is on stderr.
+- `13` IN-FLIGHT — the rerun that restores the context is already queued at the
+  head, so nothing is planned; the suite the merge box reads has not reported
+  yet, so this is not CLEAN and no merge may be taken on it.
 
 Only a suite from the **same workflow** as the green run counts as a
 supersession: a `startup_failure` suite carries no check to attribute, so app
@@ -303,7 +306,16 @@ be read is not guessed at either.
 
 A rerun already queued or running for that workflow at the head is reported
 `repair-in-flight` and is not planned again: a second rerun answers 409 and would
-loop on every tick.
+loop on every tick. The entry reports that state as `IN-FLIGHT` and exits `13`,
+never `CLEAN`: the merge box still reads the suite that never started, so a caller
+that treats `0` as safe to merge must read `13` as "wait for the next poll".
+
+Two known gaps are accepted in this version. `--apply` posts the planned reruns
+before it looks at `blocked`, so a head with one repairable context and one
+genuinely red one still receives the rerun (the tool writes no check, so the red
+context still blocks). And the tool does not read a run's `run_attempt`, so it
+cannot distinguish a first `startup_failure` from one that was already rerun and
+failed the same way.
 
 This is not `merge-probe.mjs`, which answers why a green head cannot merge and
 writes nothing, and not the [missing CI backstop](#missing-ci-backstop), which

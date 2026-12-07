@@ -209,6 +209,7 @@ test('a repair already running at the head is not planned a second time', () => 
 
   assert.deepEqual(plan.repairs, [])
   assert.deepEqual(plan.blocked, [])
+  assert.deepEqual(plan.waiting, [{ context: 'pr-lint', state: 'repair-in-flight' }])
   assert.equal(plan.decisions.find((entry) => entry.context === 'pr-lint')?.state, 'repair-in-flight')
 })
 
@@ -366,6 +367,39 @@ test('--apply posts the rerun and names it applied', async () => {
     calls.filter((call) => call.method === 'POST').map((call) => call.path),
     ['/repos/owner/repo/actions/runs/47900201421/rerun'],
   )
+})
+
+// The state right after `--apply`: the rerun that restores the context is
+// already queued, nothing is left to plan, and the suite the merge box reads is
+// still the one that never started. Reporting `CLEAN` here would green-light a
+// merge on a context that has not reported.
+function inFlightHead(): CliFixture {
+  const base = supersededHead()
+  return {
+    checkRuns: base.checkRuns,
+    suites: base.suites,
+    runs: [
+      ...base.runs,
+      workflowRun({
+        id: 47910000000,
+        suiteId: 129522000000,
+        status: 'in_progress',
+        conclusion: null,
+        createdAt: '2026-12-07T19:52:00Z',
+      }),
+    ],
+  }
+}
+
+test('a rerun already queued at the head reports IN-FLIGHT, not CLEAN', async () => {
+  const calls: Call[] = []
+  const result = await runRepair(inFlightHead(), ['--pr', '1705', '--apply'], calls)
+  assert.equal(result.code, 13)
+  assert.match(result.stdout, /required-check-repair: IN-FLIGHT pr=1705 head=/)
+  assert.match(result.stdout, /in-flight=pr-lint/)
+  assert.doesNotMatch(result.stdout, /CLEAN/)
+  assert.match(result.stderr, /already queued at this head/)
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 0)
 })
 
 test('a healthy head reports CLEAN and writes nothing', async () => {

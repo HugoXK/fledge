@@ -18,6 +18,8 @@
 //   10  required-check-repair: RERUN …      repairs were planned (without `--apply`) or performed
 //   11  required-check-repair: BLOCKED …    a required context is absent, pending or not `success`; it still blocks
 //   12  the tool could not read its inputs (arguments, HTTP, protection) — the reason is on stderr
+//   13  required-check-repair: IN-FLIGHT …   a rerun is already queued at this head, so the suite the merge box
+//                                            reads has not reported yet — not CLEAN, do not merge on it
 //
 // Pagination is one page of 100 per read and the count is printed, so a head with
 // more check runs or suites than that is visible rather than silently truncated.
@@ -166,15 +168,30 @@ if (plan.blocked.length > 0) {
   process.exit(11)
 }
 
+const inFlight = plan.waiting.map((entry) => entry.context).join(',')
+const inFlightNote = inFlight === '' ? '' : ` in-flight=${inFlight}`
+
 if (plan.repairs.length > 0) {
   const list = plan.repairs.map((entry) => `${entry.context}:${String(entry.runId)}`).join(',')
   if (!APPLY) {
-    console.log(`required-check-repair: RERUN ${prefix} would-rerun=${list}`)
+    console.log(`required-check-repair: RERUN ${prefix} would-rerun=${list}${inFlightNote}`)
     console.error('required-check-repair: pass --apply to rerun these workflow runs')
     process.exit(10)
   }
-  console.log(`required-check-repair: RERUN ${prefix} applied=${list}`)
+  console.log(`required-check-repair: RERUN ${prefix} applied=${list}${inFlightNote}`)
   process.exit(10)
+}
+
+// A rerun is already queued for every context still out of order, so nothing is
+// planned — but the superseding suite has not reported, and that suite is what
+// the merge box reads. `CLEAN` here would declare safe to merge while the
+// required context is still the run that never started.
+if (plan.waiting.length > 0) {
+  console.log(`required-check-repair: IN-FLIGHT ${prefix}${inFlightNote}`)
+  console.error(
+    `required-check-repair: ${inFlight} is being restored by a rerun already queued at this head; poll again once the new suite reports`,
+  )
+  process.exit(13)
 }
 
 console.log(`required-check-repair: CLEAN ${prefix}`)
