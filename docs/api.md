@@ -855,7 +855,9 @@ with `rule` at most 120 characters, `path` at most 200, a positive integer
 or repeats an id, is dropped and counted in `evidence.findingsDropped`; the
 ledger keeps one row per id and is described in
 [security.md](security.md#security-finding-ledger-379). With
-`repos.stage_mode = 'enforced'`, an iterate callback must also include `scope`,
+the resolved stage mode at `enforced` — the repository document first, then a
+repository column that is not the compiled default, then the user default —
+an iterate callback must also include `scope`,
 `acceptance`, `testRed`, `testGreen` and Dev/Test attribution, and a review
 callback must include a Reviewer and `reviewScore`; otherwise the job fails with
 `STAGE_EVIDENCE_MISSING` and does not auto-merge. `shadow` records the same check

@@ -879,6 +879,9 @@ export interface PolicyRow {
   repo_id: string | null
   allow_paths: string | null
   deny_paths: string | null
+  // #1642: the two repository settings the documents also carry.
+  stage_mode: string | null
+  merge_method: string | null
   monthly_budget_cny: number | null
   job_budget_cny: number | null
   job_budget_action: string | null
@@ -888,6 +891,8 @@ export interface PolicyRow {
 export interface PolicyFields {
   allowPaths: string | null
   denyPaths: string | null
+  stageMode: string | null
+  mergeMethod: string | null
   monthlyBudgetCny: number | null
   jobBudgetCny: number | null
   jobBudgetAction: string | null
@@ -1895,6 +1900,8 @@ CREATE TABLE IF NOT EXISTS policies (
   repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE,
   allow_paths TEXT,
   deny_paths TEXT,
+  stage_mode TEXT,
+  merge_method TEXT,
   monthly_budget_cny REAL,
   job_budget_cny REAL,
   job_budget_action TEXT,
@@ -3216,6 +3223,9 @@ export class Store {
   private migratePolicyColumns(): void {
     const columns = new Set(this.all<{ name: string }>('PRAGMA table_info(policies)').map((row) => row.name))
     const additions: Array<[string, string]> = [
+      // #1642: NULL means inherit, an empty string counts as absent.
+      ['stage_mode', 'TEXT'],
+      ['merge_method', 'TEXT'],
       ['monthly_budget_cny', 'REAL'],
       ['job_budget_cny', 'REAL'],
       ['job_budget_action', 'TEXT'],
@@ -4138,6 +4148,8 @@ export class Store {
       : {
         allowPaths: row.allow_paths,
         denyPaths: row.deny_paths,
+        stageMode: row.stage_mode,
+        mergeMethod: row.merge_method,
         monthlyBudgetCny: row.monthly_budget_cny,
         jobBudgetCny: row.job_budget_cny,
         jobBudgetAction: row.job_budget_action,
@@ -4149,6 +4161,8 @@ export class Store {
     repoId?: string | null
     allowPaths: string | null
     denyPaths: string | null
+    stageMode?: string | null
+    mergeMethod?: string | null
     monthlyBudgetCny?: number | null
     jobBudgetCny?: number | null
     jobBudgetAction?: string | null
@@ -4161,11 +4175,13 @@ export class Store {
     try {
       this.run('DELETE FROM policies WHERE user_id = ? AND repo_id IS ?', input.userId, repoId)
       this.run(
-        'INSERT INTO policies (user_id, repo_id, allow_paths, deny_paths, monthly_budget_cny, job_budget_cny, job_budget_action, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO policies (user_id, repo_id, allow_paths, deny_paths, stage_mode, merge_method, monthly_budget_cny, job_budget_cny, job_budget_action, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         input.userId,
         repoId,
         input.allowPaths,
         input.denyPaths,
+        input.stageMode ?? null,
+        input.mergeMethod ?? null,
         input.monthlyBudgetCny ?? null,
         input.jobBudgetCny ?? null,
         input.jobBudgetAction ?? null,
