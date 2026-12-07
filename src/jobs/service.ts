@@ -1522,9 +1522,22 @@ export class Jobs {
       this.store.updateWorkItem(options.workItemId, { state: 'in_progress', job_id: job.id, assignee_user_id: user.id })
     }
     if (options.branch !== undefined || options.prUrl !== undefined) {
-      this.store.updateJob(job.id, { branch: options.branch ?? null, pr_url: options.prUrl ?? null })
+      // #1681: a job that resumes an existing PR inherits the age that PR
+      // already has. Read before the write, because the write itself starts
+      // this job's clock and would otherwise be the newest row the lookup
+      // finds. Without it, iterating a three-day-old PR restarts its clock and
+      // a genuinely stale PR never reaches `pr_stale`.
+      const prOpenedAt = options.prUrl === undefined
+        ? undefined
+        : (this.store.prOpenedAtFor(repo.id, options.prUrl) ?? nowIso())
+      this.store.updateJob(job.id, {
+        branch: options.branch ?? null,
+        pr_url: options.prUrl ?? null,
+        ...(prOpenedAt === undefined ? {} : { pr_opened_at: prOpenedAt }),
+      })
       job.branch = options.branch ?? null
       job.pr_url = options.prUrl ?? null
+      job.pr_opened_at = prOpenedAt ?? null
     }
     this.store.event('job_enqueued', { userId: user.id, repoId: repo.id, jobId: job.id, meta: `${kind}:${trigger}` })
     this.store.recordJobEvent({ jobId: job.id, repoId: repo.id, userId: user.id, kind: 'job.enqueued', step: kind, meta: `${kind}:${trigger}` })

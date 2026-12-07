@@ -413,7 +413,11 @@ named rather than approximated:
 invalid credentials and budgets near their limit are notified to the repository
 owner in-app, posted to the optional notification webhook as `ops.alert`, and
 deduplicated for `OPS_ALERT_COOLDOWN_MINUTES`. Resolving an alert clears its
-marker, so a later recurrence notifies again.
+marker, so a later recurrence notifies again. A stale PR is aged from when that
+PR first became visible on its job (`jobs.pr_opened_at`), not from the job's
+queue time, and a job that picks the same PR up again keeps that opening time;
+rows written before the column existed fall back to the job's completion time
+and then its queue time.
 
 ## Model router
 

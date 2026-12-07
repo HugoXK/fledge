@@ -512,6 +512,8 @@ export interface JobRow {
   branch: string | null
   base_branch: string | null
   pr_url: string | null
+  /** #1681: the first time this PR was visible on the job, never its queue time. */
+  pr_opened_at: string | null
   summary: string | null
   error: string | null
   error_code: string | null
@@ -1500,6 +1502,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   branch TEXT,
   base_branch TEXT,
   pr_url TEXT,
+  -- #1681: when the PR in pr_url first became visible, which is not when the
+  -- job was queued. The pr_stale alert ages a PR from here.
+  pr_opened_at TEXT,
   summary TEXT,
   error TEXT,
   error_code TEXT,
@@ -3316,6 +3321,14 @@ export class Store {
     if (!jobColumns.has('retry_of')) this.run('ALTER TABLE jobs ADD COLUMN retry_of TEXT')
     if (!jobColumns.has('last_callback_at')) this.run('ALTER TABLE jobs ADD COLUMN last_callback_at TEXT')
     if (!jobColumns.has('pr_state')) this.run('ALTER TABLE jobs ADD COLUMN pr_state TEXT')
+    // #1681: the clock `pr_stale` reads. The backfill fills only rows that
+    // already finished, from their `finished_at`: a running row whose `pr_url`
+    // came from a progress callback has no event time yet, and freezing its
+    // queue time here would make the wrong age permanent, since the column is
+    // never overwritten once set. Idempotent — rows that carry a value are
+    // never touched, so reopening the same file backfills nothing new.
+    if (!jobColumns.has('pr_opened_at')) this.run('ALTER TABLE jobs ADD COLUMN pr_opened_at TEXT')
+    this.run('UPDATE jobs SET pr_opened_at = finished_at WHERE pr_url IS NOT NULL AND pr_opened_at IS NULL AND finished_at IS NOT NULL')
     if (!jobColumns.has('lease_owner')) this.run('ALTER TABLE jobs ADD COLUMN lease_owner TEXT')
     if (!jobColumns.has('lease_until')) this.run('ALTER TABLE jobs ADD COLUMN lease_until TEXT')
     // #247: additive; every row that predates the column reads back as epoch 0,
@@ -5576,7 +5589,11 @@ export class Store {
       ? this.all<JobRow>("SELECT * FROM jobs WHERE pr_url IS NOT NULL AND (pr_state IS NULL OR pr_state = 'open')")
       : this.all<JobRow>("SELECT * FROM jobs WHERE user_id = ? AND pr_url IS NOT NULL AND (pr_state IS NULL OR pr_state = 'open')", input.userId)
     for (const job of prJobs) {
-      const at = Date.parse(job.created_at)
+      // #1681: the age of a PR is measured from when it became visible, not from
+      // when its job was queued. A legacy row with no recorded opening falls back
+      // to its completion time and then to its queue time, so it still alerts
+      // instead of disappearing from the feed.
+      const at = Date.parse(job.pr_opened_at ?? job.finished_at ?? job.created_at)
       if (!Number.isFinite(at) || nowMs - at < prAgeMs) continue
       const hours = Math.round((nowMs - at) / 3_600_000)
       alerts.push({ kind: 'pr_stale', level: 'warning', repoId: job.repo_id, repoLabel: repoLabels.get(job.repo_id), jobId: job.id, prUrl: job.pr_url ?? undefined, hours, message: `PR ${job.pr_url} has been open for ${hours}h` })
@@ -7554,7 +7571,7 @@ export class Store {
     })
   }
 
-  updateJob(id: string, patch: Partial<Pick<JobRow, 'status' | 'branch' | 'pr_url' | 'issue_url' | 'pr_state' | 'review_score' | 'attribution_json' | 'attribution_ground_json' | 'evidence_json' | 'checkpoint' | 'team_stats_json' | 'summary' | 'error' | 'error_code' | 'cost_usd' | 'started_at' | 'last_callback_at' | 'finished_at' | 'base_branch' | 'work_item_id' | 'priority' | 'plan_approved_at' | 'plan_approved_by' | 'plan_rejected_at' | 'plan_hash' | 'plan_reject_reason' | 'plan_allow_paths' | 'plan_deny_paths' | 'base_sha' | 'policy_hash' | 'otel_trace_id' | 'temporal_json' | 'path_guard_json' | 'verification_json' | 'decision_json' | 'continuity_json' | 'model_json' | 'provider_model' | 'provider_region' | 'provider_label' | 'provider_id' | 'output_kind' | 'work_type' | 'triage_json' | 'continuity_used' | 'carry_over_json' | 'retry_attempt' | 'retry_of' | 'lease_owner' | 'lease_until' | 'lease_epoch' | 'callback_secret_enc' | 'platform_token_enc' | 'skill_bundle_hash' | 'skill_bundle_json' | 'skill_state' | 'context_bundle_hash' | 'context_bundle_json' | 'context_bundle_state' | 'adherence_status' | 'adherence_json'>>): void {
+  updateJob(id: string, patch: Partial<Pick<JobRow, 'status' | 'branch' | 'pr_url' | 'pr_opened_at' | 'issue_url' | 'pr_state' | 'review_score' | 'attribution_json' | 'attribution_ground_json' | 'evidence_json' | 'checkpoint' | 'team_stats_json' | 'summary' | 'error' | 'error_code' | 'cost_usd' | 'started_at' | 'last_callback_at' | 'finished_at' | 'base_branch' | 'work_item_id' | 'priority' | 'plan_approved_at' | 'plan_approved_by' | 'plan_rejected_at' | 'plan_hash' | 'plan_reject_reason' | 'plan_allow_paths' | 'plan_deny_paths' | 'base_sha' | 'policy_hash' | 'otel_trace_id' | 'temporal_json' | 'path_guard_json' | 'verification_json' | 'decision_json' | 'continuity_json' | 'model_json' | 'provider_model' | 'provider_region' | 'provider_label' | 'provider_id' | 'output_kind' | 'work_type' | 'triage_json' | 'continuity_used' | 'carry_over_json' | 'retry_attempt' | 'retry_of' | 'lease_owner' | 'lease_until' | 'lease_epoch' | 'callback_secret_enc' | 'platform_token_enc' | 'skill_bundle_hash' | 'skill_bundle_json' | 'skill_state' | 'context_bundle_hash' | 'context_bundle_json' | 'context_bundle_state' | 'adherence_status' | 'adherence_json'>>): void {
     const entries = Object.entries(redactJobText(patch as Record<string, unknown>)).filter(([, value]) => value !== undefined)
     if (entries.length === 0) return
     const sets: string[] = []
@@ -7573,7 +7590,31 @@ export class Store {
       sets.push(`${key} = ?`)
       values.push(value)
     }
+    // #1681: the first write of `pr_url` is when the PR became visible, and that
+    // is the clock `pr_stale` reads. It is recorded only while the row has
+    // neither a PR nor an opening time, so a later progress callback, a
+    // completion write or a resumed run cannot move it. A caller that names the
+    // opening itself (the resume path inheriting the original PR's time) wins.
+    if (patch.pr_url !== undefined && patch.pr_url !== null && !('pr_opened_at' in patch)) {
+      const current = this.get<{ pr_url: string | null; pr_opened_at: string | null }>('SELECT pr_url, pr_opened_at FROM jobs WHERE id = ?', id)
+      if (current !== undefined && current.pr_url === null && current.pr_opened_at === null) {
+        sets.push('pr_opened_at = ?')
+        values.push(nowIso())
+      }
+    }
     this.run(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?`, ...values, id)
+  }
+
+  // #1681: a resumed PR keeps the age it already had. The newest row that
+  // recorded an opening for this repository and URL answers; `null` means this
+  // PR is new to the platform and the caller starts its clock now.
+  prOpenedAtFor(repoId: string, prUrl: string): string | null {
+    const row = this.get<{ pr_opened_at: string | null }>(
+      'SELECT pr_opened_at FROM jobs WHERE repo_id = ? AND pr_url = ? AND pr_opened_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1',
+      repoId,
+      prUrl,
+    )
+    return row?.pr_opened_at ?? null
   }
 
   // Returns the number of rows the statement changed, which is how a guarded
