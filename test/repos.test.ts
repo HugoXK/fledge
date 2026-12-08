@@ -348,6 +348,60 @@ test('#1753 a user installation list that always names another page stops at the
   }
 })
 
+// #1754, the security half: a `Link` that names another host must not produce a
+// second request at all, because that second request is the one carrying the
+// credential. The walk ends at the page it already has, for both clients.
+test('#1754 an off-origin Link ends the walk instead of moving the credential', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-app-origin-'))
+  const keyPath = join(dir, 'app.pem')
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  writeFileSync(keyPath, privateKey)
+  const paths: string[] = []
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    paths.push(url)
+    if (url === '/rate_limit') {
+      response.writeHead(200, { 'content-type': 'application/json', date: new Date().toUTCString() }).end('{}')
+      return
+    }
+    if (url === '/user/installations?per_page=100') {
+      json(response, 200, userInstallationPage(1, 100), { link: '<https://api.github.com.attacker.example/user/installations?page=2>; rel="next"' })
+      return
+    }
+    if (url === '/app/installations?per_page=100') {
+      json(response, 200, appInstallationPage(1, 100), { link: '<https://api.github.com.attacker.example/app/installations?page=2>; rel="next"' })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const client = new GithubClient('token', github.url)
+    const installations = await client.listUserInstallations()
+    assert.equal(installations.length, 100, 'the walk keeps the page it has and does not follow the attacker')
+
+    const config = testConfig()
+    const app = new GithubApp(testConfig({
+      github: { ...config.github, apiBase: github.url },
+      githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
+    }))
+    const appInstallations = await app.listInstallations()
+    assert.equal(appInstallations.length, 100, 'the App client keeps the page it has and does not follow the attacker')
+
+    assert.deepEqual(
+      paths.filter((path) => path.startsWith('/user/installations') || path.startsWith('/app/installations')),
+      ['/user/installations?per_page=100', '/app/installations?per_page=100'],
+      'exactly one request per list: the off-origin target is never sent',
+    )
+  } finally {
+    await github.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // #1756 asked for the same rule on the other walks: a 2xx page the client
 // cannot map is a failed read there too, not an empty page the walk continues
 // past and later reports as a complete, short set.

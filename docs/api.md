@@ -496,7 +496,12 @@ prefix, so `https://api.github.com.attacker.example/...`, a protocol-relative
 Both request clients — the user-token client and the App-JWT client — resolve
 every path against the API base and refuse to send a credential to any other
 origin; an API base that carries a path
-(`https://ghes.example/api/v3`) keeps it, so GitHub Enterprise still pages.
+(`https://ghes.example/api/v3`) keeps it, so GitHub Enterprise still pages. The
+request URL is rebuilt from the base and a path that has to be a relative API
+path — one leading slash, no second authority — rather than reused from the
+response: a target that carries its own authority (`//host/…`) or is an absolute
+URL is refused before the request is built, and a path that climbs above the API
+base's own path is refused too.
 
 Five walks refuse a page whose payload is not the array the client maps: the two
 reads that feed the merge gate (check runs and reviews, #1756), the two

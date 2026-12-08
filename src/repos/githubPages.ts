@@ -46,15 +46,29 @@ export function nextPagePath(linkHeader: string | null, apiBase: string): string
   return null
 }
 
-// #1754: the request URL is built against the API base, not by string
-// concatenation, so a path taken from a `Link` header cannot change the origin
-// the token is sent to, `..` cannot climb out of the base, and an API base that
-// carries a path (`https://ghes.example/api/v3`) keeps it. `null` means the path
-// resolved off the base origin and the client must refuse to send the token.
+// #1754: the request URL is rebuilt from the configured API base and a path
+// that has to be a relative API path — one leading slash, no second authority.
+// The value handed to `fetch` is this rebuilt string, never a URL parsed out of
+// the response: a `Link` target cannot set the origin, and `..` cannot climb out
+// of an API base that carries a path (`https://ghes.example/api/v3`). `null`
+// means the path is not one this API serves, and the client must refuse to send
+// the token.
 export function apiUrlFor(apiBase: string, path: string): string | null {
-  const base = new URL(apiBase.endsWith('/') ? apiBase : `${apiBase}/`)
-  const resolved = new URL(path.replace(/^\/+/, ''), base)
-  return resolved.origin === base.origin ? resolved.toString() : null
+  if (!path.startsWith('/') || path.startsWith('//')) return null
+  const base = apiBase.replace(/\/+$/, '')
+  const target = `${base}${path}`
+  let resolved: URL
+  let root: URL
+  try {
+    resolved = new URL(target)
+    root = new URL(`${base}/`)
+  } catch {
+    return null
+  }
+  if (resolved.origin !== root.origin) return null
+  const basePath = root.pathname.replace(/\/$/, '')
+  if (basePath !== '' && resolved.pathname !== basePath && !resolved.pathname.startsWith(`${basePath}/`)) return null
+  return target
 }
 
 // #1753: the walk is bounded. A `Link` that always names another page — an
@@ -62,7 +76,11 @@ export function apiUrlFor(apiBase: string, path: string): string | null {
 // serving the same response — used to make this loop unbounded, and every round
 // appended the same page again. Ten pages matches the merge-input cap; reaching
 // it is reported as `complete: false`, never as the end of the list, so a caller
-// cannot answer from a short read.
+// that needs the whole set refuses instead of answering from ten pages.
+//
+// A page this walk cannot map is the fetcher's own throw (#1756), not an empty
+// page: `items: null` here only means the caller passed nothing to append, and
+// every client refuses a page that is not the array before it returns one.
 export const COLLECT_PAGES_CAP = 10
 
 export async function collectPages<T>(

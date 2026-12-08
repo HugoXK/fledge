@@ -6,7 +6,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { COLLECT_PAGES_CAP, collectPages, nextPagePath } from '../src/repos/githubPages.js'
+import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, nextPagePath } from '../src/repos/githubPages.js'
 
 const base = 'https://api.github.com'
 
@@ -56,6 +56,31 @@ test('#1754 a base that carries a path keeps it and rejects targets outside it',
   const api = 'https://ghes.example/api/v3'
   assert.equal(nextPagePath('<https://ghes.example/api/v3/repos/o/r?page=2>; rel="next"', api), '/repos/o/r?page=2')
   assert.equal(nextPagePath('<https://ghes.example/other?page=2>; rel="next"', api), null)
+})
+
+// #1754: the second half of the origin rule. `nextPagePath` decides which path a
+// `Link` names; `apiUrlFor` rebuilds the request from the configured base and
+// refuses any path that is not a relative API path, so the value handed to
+// `fetch` is never a URL parsed out of a response.
+test('#1754 apiUrlFor rebuilds the request from the base and refuses a path that leaves it', () => {
+  const ok: Array<[string, string]> = [
+    ['/user/installations?per_page=100&page=2', 'https://api.github.com/user/installations?per_page=100&page=2'],
+    ['/repos/o/r/actions/runs/9/jobs', 'https://api.github.com/repos/o/r/actions/runs/9/jobs'],
+    ['/x?a=b+c:%40', 'https://api.github.com/x?a=b+c:%40'],
+  ]
+  for (const [path, expected] of ok) assert.equal(apiUrlFor(base, path), expected, path)
+
+  const refused: Array<[string, string]> = [
+    ['//evil.example/x', 'a protocol-relative target carries its own authority'],
+    ['http://evil.example/x', 'an absolute URL is not a path'],
+    ['https://api.github.com.attacker.example/user/installations?page=2', 'a host that starts with the base string is another URL, not a path'],
+    ['user/installations', 'a path without its leading slash is not one of ours'],
+  ]
+  for (const [path, why] of refused) assert.equal(apiUrlFor(base, path), null, why)
+
+  assert.equal(apiUrlFor('https://ghes.example/api/v3', '/repos/o/r?page=2'), 'https://ghes.example/api/v3/repos/o/r?page=2')
+  assert.equal(apiUrlFor('https://ghes.example/api/v3', '/../admin'), null, 'a path that climbs above the base path is refused')
+  assert.equal(apiUrlFor('https://ghes.example/api/v3', '/other/x'), 'https://ghes.example/api/v3/other/x', 'a path is appended to the base path, so it cannot escape it')
 })
 
 test('collectPages walks until the header stops it, in order', async () => {
