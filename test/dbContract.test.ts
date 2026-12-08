@@ -243,8 +243,33 @@ test('#1640: the port carries the pragma set, the schema version and the column 
   }
 })
 
-test('#1640: src/db.ts carries only portable SQL, not the dialect spellings', () => {
-  const source = readFileSync(new URL('../src/db.ts', import.meta.url), 'utf8')
-  assert.ok(!source.includes('PRAGMA'), 'pragma text belongs to the adapter, not to src/db.ts')
-  assert.ok(!source.includes('INSERT OR REPLACE'), 'insert-or-replace spelling belongs to the adapter, not to src/db.ts')
+test('#1640: the dialect spellings live in the adapter, with one named exception', () => {
+  const root = process.cwd()
+  // `src/db.ts` and `src/db/` are the schema's home. The adapter owns the pragma
+  // text and the insert-or-replace spelling; one table-introspection site is still
+  // spelled in `src/db/reviewRouting.ts`, and it is listed here so a second one
+  // cannot appear without editing this line. `src/lib` (the health pragmas, the
+  // incident query and the prev-release reader) is outside this card's scope and
+  // not scanned.
+  const exception = new Set(['src/db/reviewRouting.ts:41'])
+  const found: string[] = []
+  const scan = (file: string): void => {
+    readFileSync(file, 'utf8')
+      .split('\n')
+      .forEach((line, index) => {
+        if (line.includes('PRAGMA') || line.includes('INSERT OR REPLACE')) {
+          found.push(`${relative(root, file).replaceAll('\\', '/')}:${String(index + 1)}`)
+        }
+      })
+  }
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const absolute = join(dir, entry.name)
+      if (entry.isDirectory()) walk(absolute)
+      else if (entry.isFile() && entry.name.endsWith('.ts') && !absolute.endsWith('src/db/sqlite.ts')) scan(absolute)
+    }
+  }
+  scan(join(root, 'src/db.ts'))
+  walk(join(root, 'src/db'))
+  assert.deepEqual(found.sort(), [...exception].sort(), 'only the named introspection site keeps a dialect spelling outside the adapter')
 })
