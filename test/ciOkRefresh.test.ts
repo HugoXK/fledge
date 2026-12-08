@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { jobsOf, policyIdentity, parsePolicyIdentity, refreshDecision, verdictJudged, verdictStartedAt } from '../scripts/lib/ci-ok-refresh.mjs'
+import { closurePolicyIdentity, jobsOf, policyIdentity, parsePolicyIdentity, refreshDecision, verdictJudged, verdictStartedAt } from '../scripts/lib/ci-ok-refresh.mjs'
+import { moduleClosure } from '../scripts/lib/module-closure.mjs'
 import { freshnessRefusal } from '../scripts/lib/ci-freshness.mjs'
 import { REQUIRED_JOBS } from '../scripts/ci-ok.mjs'
 import { checkRunPayload } from '../scripts/lib/ci-ok-run.mjs'
@@ -365,4 +368,87 @@ test('#1344: a verdict with no judged start or no judged base cannot prove fresh
     freshnessRefusal({ checkName: 'ci-ok', startedAt: '2026-11-28T09:00:00Z', base: gate }),
     'freshness: ci-ok carries no judged base, so freshness cannot be proven; refusing',
   )
+})
+
+// #1767: the identity used to hash `scripts/ci-ok.mjs` alone — a file that imports
+// nothing and decides nothing. A change to `gate-compare.mjs` changed what a
+// verdict meant while the identity stayed byte-identical, so every open head kept
+// a verdict labelled current and the refresh sweep republished nothing. These pin
+// the closure the identity is now computed over, and the three modules that used
+// to move it without moving the identity.
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+
+function treeRead() {
+  const cache = new Map<string, string>()
+  const read = (path: string) => {
+    const hit = cache.get(path)
+    if (hit !== undefined) return hit
+    const text = readFileSync(join(ROOT, path), 'utf8')
+    cache.set(path, text)
+    return text
+  }
+  return { read, cache }
+}
+
+test('#1767: the gate closure reaches every module a verdict is produced by, and nothing else', () => {
+  const { read } = treeRead()
+  const closure = moduleClosure({ read })
+  for (const path of [
+    'scripts/ci-ok-run.mjs',
+    'scripts/ci-ok-refresh.mjs',
+    'scripts/lib/gate-compare.mjs',
+    'scripts/lib/ci-freshness.mjs',
+    'scripts/lib/ciChanges.mjs',
+    'scripts/ci-changes.mjs',
+  ]) {
+    assert.ok(closure.includes(path), `${path} produces or decides a verdict and must be in the closure`)
+  }
+  assert.equal(closure.includes('docs/api.md'), false, 'a file the gate cannot load is not part of its identity')
+  assert.equal(closure.includes('src/app.ts'), false)
+  assert.deepEqual(closure, [...closure].sort(), 'the walk is reported in one order')
+})
+
+test('#1767: a change to verdict-producing code changes the policy identity, and a doc change does not', () => {
+  const baseline = treeRead()
+  const before = closurePolicyIdentity({ read: baseline.read }).gateSha
+
+  for (const path of ['scripts/lib/gate-compare.mjs', 'scripts/lib/ciChanges.mjs', 'scripts/lib/ci-freshness.mjs', 'scripts/ci-changes.mjs']) {
+    const tree = treeRead()
+    const original = tree.read(path)
+    tree.cache.set(path, `${original}\n// a change to verdict-producing code\n`)
+    const after = closurePolicyIdentity({ read: tree.read }).gateSha
+    assert.notEqual(after, before, `editing ${path} must be a new policy`)
+  }
+
+  const unrelated = treeRead()
+  unrelated.cache.set('docs/api.md', 'rewritten')
+  assert.equal(closurePolicyIdentity({ read: unrelated.read }).gateSha, before, 'a file outside the closure is not a policy change')
+})
+
+test('#1767: a verdict published under the old closure is stale, and a red under the same closure is not republished', () => {
+  const { read } = treeRead()
+  const current = closurePolicyIdentity({ read })
+  const older = policyIdentity({ required: REQUIRED_JOBS, gateSha: 'f'.repeat(40) })
+
+  const stale = refreshDecision({
+    headSha: 'c5f7860b103f8fb2e43c0c323318db42e945f01f',
+    policy: current,
+    checks: [check({ output: { title: 'every required job passed', summary: summaryOf(older) } })],
+    ciCompleted: true,
+    publisherPending: false,
+  })
+  assert.equal(stale.publish, true)
+  assert.equal(stale.reason, 'stale-policy')
+  assert.match(stale.detail, new RegExp(current.gateSha))
+
+  const sameClosure = refreshDecision({
+    headSha: 'c5f7860b103f8fb2e43c0c323318db42e945f01f',
+    policy: current,
+    checks: [check({ output: { title: 'every required job passed', summary: summaryOf(current) } })],
+    ciCompleted: true,
+    publisherPending: false,
+  })
+  assert.equal(sameClosure.publish, false, 'a verdict computed under this closure is current')
+  assert.equal(sameClosure.reason, 'current-policy')
 })

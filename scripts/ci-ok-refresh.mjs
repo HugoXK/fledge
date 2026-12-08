@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
 import { REQUIRED_JOBS } from './ci-ok.mjs'
-import { policyIdentity, refreshDecision, verdictJudged } from './lib/ci-ok-refresh.mjs'
+import { closurePolicyIdentity, refreshDecision, verdictJudged } from './lib/ci-ok-refresh.mjs'
 import { freshnessPayload, freshnessRefusal, GATE_PATHS, parseGateChange } from './lib/ci-freshness.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
@@ -72,10 +72,22 @@ async function api(path, options = {}) {
   }
 }
 
-function gateBlob() {
-  const result = spawnSync('git', ['-C', CHECKOUT, 'rev-parse', 'HEAD:scripts/ci-ok.mjs'], { encoding: 'utf8' })
-  const sha = (result.stdout ?? '').trim()
-  return result.status === 0 && /^[0-9a-f]{40}$/.test(sha) ? sha : ''
+// #1767: the identity is the gate's module closure, not one file — see
+// `scripts/lib/module-closure.mjs` for why the one-file hash left open heads
+// labelled current after verdict-producing code changed.
+function gatePolicy() {
+  try {
+    return closurePolicyIdentity({
+      required: REQUIRED_JOBS,
+      read: (path) => {
+        const result = spawnSync('git', ['-C', CHECKOUT, 'show', `HEAD:${path}`], { encoding: 'utf8' })
+        if (result.status !== 0) throw new Error(`cannot read ${path} at HEAD`)
+        return result.stdout ?? ''
+      },
+    })
+  } catch {
+    return undefined
+  }
 }
 
 async function openPullRequests() {
@@ -188,9 +200,8 @@ export function judgedRefusal({ summary, gate, contains }) {
 async function main() {
   if (TOKEN === '') fail('GITHUB_TOKEN is empty, and no check run can be created without it')
   if (REPO === '') fail('GITHUB_REPOSITORY is empty')
-  const gateSha = gateBlob()
-  if (gateSha === '') fail('the default branch checkout has no scripts/ci-ok.mjs blob')
-  const policy = policyIdentity({ required: REQUIRED_JOBS, gateSha })
+  const policy = gatePolicy()
+  if (policy === undefined) fail('the default branch checkout cannot read the gate closure')
   console.log(`ci-ok-refresh: policy required=${policy.requiredHash} gate=${policy.gateSha}`)
   const gate = baseGateChange()
   if ('error' in gate) console.log(`ci-ok-refresh: base gate change unreadable (${gate.error}); every head will be judged stale`)

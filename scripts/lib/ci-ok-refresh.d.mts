@@ -48,3 +48,4 @@ export function refreshDecision(input: {
    *  the verdict is imminent and the in-run aggregate must not be judged. */
   publisherPending?: boolean
 }): RefreshDecision
+export function closurePolicyIdentity(input: { required?: string[]; read: (path: string) => string; entryPaths?: string[] }): PolicyIdentity

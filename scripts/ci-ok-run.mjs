@@ -61,7 +61,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { REQUIRED_JOBS } from './ci-ok.mjs'
-import { policyIdentity } from './lib/ci-ok-refresh.mjs'
+import { closurePolicyIdentity } from './lib/ci-ok-refresh.mjs'
 import { allGateChanges } from './lib/ciChanges.mjs'
 import {
   checkRunPayload,
@@ -193,10 +193,23 @@ export function judgedRange(run) {
 // #1116: the policy this verdict is computed under, as the blob of the evaluator
 // the default branch publishes. An unreadable blob is not "no policy": a verdict
 // that cannot name its policy cannot be compared later, so it is red below.
-function gateBlob() {
-  const result = spawnSync('git', ['-C', join(CHECKOUT, 'base'), 'rev-parse', 'HEAD:scripts/ci-ok.mjs'], { encoding: 'utf8' })
-  const sha = (result.stdout ?? '').trim()
-  return result.status === 0 && /^[0-9a-f]{40}$/.test(sha) ? sha : ''
+// #1767: one path was the identity before this; the gate's closure is what
+// produces a verdict, so every module reachable from either entry point is read
+// at the base ref and hashed together. A file that cannot be read makes the
+// identity empty, and an empty identity is published red, never "no policy".
+function gatePolicy() {
+  try {
+    return closurePolicyIdentity({
+      required: REQUIRED_JOBS,
+      read: (path) => {
+        const result = spawnSync('git', ['-C', join(CHECKOUT, 'base'), 'show', `HEAD:${path}`], { encoding: 'utf8' })
+        if (result.status !== 0) throw new Error(`cannot read ${path} at the base ref`)
+        return result.stdout ?? ''
+      },
+    })
+  } catch {
+    return undefined
+  }
 }
 
 function changesFor(run, from) {
@@ -322,8 +335,7 @@ async function main() {
     console.log(`ci-ok-run: run ${String(run.id)} skipped (${reason}): ${skipDetail(run, reason, merged)}`)
     return
   }
-  const gateSha = gateBlob()
-  const policy = gateSha === '' ? undefined : policyIdentity({ required: REQUIRED_JOBS, gateSha })
+  const policy = gatePolicy()
   let result
   // Hoisted above the `try` because the payload below reads it, and a value
   // declared inside the block is not in scope there (the second `ReferenceError`

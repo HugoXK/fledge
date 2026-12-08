@@ -53,6 +53,8 @@ const JOB_LINE = /^([a-z0-9][a-z0-9-]*): (?:success|failure|cancelled|skipped|mi
 
 const SHA = /^[0-9a-f]{40}$/
 
+import { closureSha } from './module-closure.mjs'
+
 function hashOf(text) {
   return createHash('sha256').update(text).digest('hex').slice(0, 12)
 }
@@ -68,6 +70,17 @@ export function policyIdentity({ required = REQUIRED_JOBS, gateSha } = {}) {
   if (typeof gateSha !== 'string' || !SHA.test(gateSha)) throw new Error('the gate blob must be a 40-character lowercase hex sha')
   const requiredHash = hashOf(required.join('\n'))
   return { requiredHash, gateSha, text: `policy: required=${requiredHash} gate=${gateSha}` }
+}
+
+/**
+ * #1767: the identity over the gate's whole module closure rather than one file.
+ * `read(path)` names a module's text under the ref the policy comes from; a
+ * module it cannot read makes the identity unknown (the caller publishes red),
+ * because a smaller closure would claim a policy that did not produce the
+ * verdict.
+ */
+export function closurePolicyIdentity({ required = REQUIRED_JOBS, read, entryPaths } = {}) {
+  return policyIdentity({ required, gateSha: closureSha({ entryPaths, read }) })
 }
 
 /** The identity a published verdict names, or null when it names none. */
