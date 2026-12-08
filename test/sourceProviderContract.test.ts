@@ -116,6 +116,7 @@ async function recordingGithub() {
 // exactly the way GitHub does.
 async function pagedGithub(pages: Array<{ body: unknown; status?: number }>) {
   const requests: string[] = []
+  let origin = ''
   const server = await startFakeServer((request, response) => {
     const url = request.url ?? ''
     requests.push(url)
@@ -129,13 +130,15 @@ async function pagedGithub(pages: Array<{ body: unknown; status?: number }>) {
     // GitHub advertises the next page only through this header, and only while
     // one exists; its absence is the end of the walk.
     if (page < pages.length) {
-      // Absolute, to the same path, exactly as GitHub sends it: the client must
-      // read the header's target rather than guess by incrementing a counter.
+      // Absolute and on the API base's own origin, exactly as GitHub sends it:
+      // #1754 rejects a `Link` whose origin differs, so the fixture uses the real
+      // server origin rather than a host-shaped string.
       const next = `${url}${url.includes('?') ? '&' : '?'}page=${page + 1}`
-      headers.link = `<http://127.0.0.1${next}>; rel="next"`
+      headers.link = `<${origin}${next}>; rel="next"`
     }
     response.writeHead(hit.status ?? 200, headers).end(JSON.stringify(hit.body))
   })
+  origin = server.url
   return { requests, url: server.url, close: server.close }
 }
 
@@ -172,7 +175,9 @@ test('#1728 the check-run walk reads page 2, so a failing run past page 1 is see
 })
 
 test('#1728 a one-page answer costs one request, and a walk that never ends is a refusal', async () => {
-  const single = await pagedGithub([{ body: [{ name: 'ci-ok', status: 'completed', conclusion: 'success' }] }])
+  // The check-run endpoint answers an object, not a bare array: a page it cannot
+  // map is a failed read now (#1756), so this fixture uses the real shape.
+  const single = await pagedGithub([{ body: { total_count: 1, check_runs: [{ name: 'ci-ok', status: 'completed', conclusion: 'success' }] } }])
   try {
     await sourceForToken('t', single.url).listCheckRuns('o', 'r', 'abc123')
     assert.equal(single.requests.length, 1, 'no speculative second call when there is no next page')
@@ -182,7 +187,7 @@ test('#1728 a one-page answer costs one request, and a walk that never ends is a
 
   // A server that always advertises a next page: the walk must stop at the
   // declared cap and say so, because a truncated read is not evidence of health.
-  const endless = await pagedGithub(Array.from({ length: 40 }, () => ({ body: Array.from({ length: 100 }, () => ({ name: 'job', status: 'completed', conclusion: 'success' })) })))
+  const endless = await pagedGithub(Array.from({ length: 40 }, () => ({ body: { total_count: 4000, check_runs: Array.from({ length: 100 }, () => ({ name: 'job', status: 'completed', conclusion: 'success' })) } })))
   try {
     const client = sourceForToken('t', endless.url)
     await assert.rejects(

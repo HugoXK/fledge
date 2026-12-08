@@ -132,7 +132,9 @@ export interface SourceProvider {
   ): Promise<{ status: string; aheadBy: number; totalCommits: number; commits: Array<{ sha: string; title: string; url: string }> }>
   commitExists(owner: string, name: string, sha: string): Promise<boolean>
   listWorkflowRunsForRef(owner: string, name: string, ref: string): Promise<WorkflowRunInfo[]>
-  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<WorkflowJobInfo[]>
+  // #1755: `complete` is false when the page cap was spent on a full page, so a
+  // caller cannot read a truncated job list as "the run has no failed job".
+  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<{ jobs: WorkflowJobInfo[]; complete: boolean }>
   getJobLog(owner: string, name: string, jobId: number, maxBytes?: number): Promise<string>
   getReleaseByTag(owner: string, name: string, tag: string): Promise<GithubReleaseInfo | null>
 

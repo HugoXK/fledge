@@ -4,7 +4,7 @@ import { endSpan, startSpan } from '../lib/otel.js'
 import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js'
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
-import { collectPages, nextPagePath } from './githubPages.js'
+import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
 import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 
@@ -236,10 +236,9 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return truncated ? `${text}\n[log truncated at ${maxBytes} bytes]` : text
 }
 
-// #1728: the merge gate cannot tell a short read from a healthy one, so the walk
-// that feeds it is bounded. Ten pages of 100 is the declared bound; reaching it
-// is reported, never returned as a short list.
-const MERGE_INPUT_PAGE_CAP = 10
+// #1728/#1753: the merge gate cannot tell a short read from a healthy one, so
+// the walk that feeds it shares the ten-page bound of the paged walk.
+const MERGE_INPUT_PAGE_CAP = COLLECT_PAGES_CAP
 
 export class GithubClient implements SourceProvider {
   constructor(
@@ -259,7 +258,9 @@ export class GithubClient implements SourceProvider {
       let response: Response
       await acquireGithubBudget(this.token)
       try {
-        response = await fetch(`${this.apiBase.replace(/\/$/, '')}${path}`, {
+        const target = apiUrlFor(this.apiBase, path)
+        if (target === null) throw new GithubError(500, `refusing to send the GitHub token outside ${this.apiBase}`)
+        response = await fetch(target, {
           method,
           headers: {
             authorization: `Bearer ${this.token}`,
@@ -306,18 +307,27 @@ export class GithubClient implements SourceProvider {
     throw new GithubError(500, 'GitHub request failed')
   }
 
-
   async getViewer(): Promise<ViewerInfo> {
     const user = await this.request<{ login: string; id: number }>('GET', '/user')
     return { login: user.login, id: user.id }
   }
 
   async listUserInstallations(): Promise<Array<{ id: number }>> {
-    const list = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
-      const page = await this.requestWithHeaders<Array<{ id: number }>>('GET', path)
-      return { items: Array.isArray(page.data) ? page.data : null, link: page.link }
+    const { items, complete, refusedNext } = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
+      const page = await this.requestWithHeaders<unknown>('GET', path)
+      // #1756 shape on the installation walk: a 2xx page that is not the array
+      // the client maps is a failed read, not an empty page the walk steps past.
+      if (!Array.isArray(page.data)) throw new GithubError(500, 'the user installation list page could not be mapped; ownership cannot be answered from a short read')
+      return { items: page.data as Array<{ id: number }>, link: page.link }
     })
-    return list.map((entry) => ({ id: entry.id }))
+    // #1753/#1759: a spent cap and a refused next page both truncate this list,
+    // and the ownership check in `src/app.ts` must not answer from either.
+    if (!complete) {
+      throw new GithubError(500, refusedNext
+        ? `the user installation list names a next page outside ${this.apiBase}; refusing to answer ownership from a short list`
+        : `the user installation list is incomplete after ${COLLECT_PAGES_CAP} pages (${items.length}); refusing to answer ownership from a short list`)
+    }
+    return items.map((entry) => ({ id: entry.id }))
   }
 
   async getRepo(owner: string, name: string): Promise<RepoInfo> {
@@ -564,11 +574,16 @@ export class GithubClient implements SourceProvider {
     while (path !== null) {
       const page = await read(path)
       pages += 1
-      if (Array.isArray(page.data)) items.push(...page.data)
-      path = nextPagePath(page.link, this.apiBase)
-      if (path !== null && pages >= MERGE_INPUT_PAGE_CAP) {
-        throw new GithubError(500, `${label} list is incomplete after ${MERGE_INPUT_PAGE_CAP} pages (${items.length}); the merge gate cannot trust a truncated read`)
+      // #1756: a page the caller cannot map is a failed read, not an empty one;
+      // `verifyPullRequest` turns the throw into a refusal.
+      if (!Array.isArray(page.data)) {
+        throw new GithubError(500, `${label} list page ${pages} could not be mapped; the merge gate cannot trust a short read`)
       }
+      items.push(...page.data)
+      const step = walkStep(page.link, this.apiBase, pages, MERGE_INPUT_PAGE_CAP)
+      if (step.kind === 'truncated' && step.reason === 'refused') throw new GithubError(500, `${label} list names a next page outside ${this.apiBase}; the merge gate cannot trust a truncated read`)
+      if (step.kind === 'truncated') throw new GithubError(500, `${label} list is incomplete after ${MERGE_INPUT_PAGE_CAP} pages (${items.length}); the merge gate cannot trust a truncated read`)
+      path = step.kind === 'next' ? step.path : null
     }
     return items
   }
@@ -600,15 +615,21 @@ export class GithubClient implements SourceProvider {
   // The workflow-run payload names a run, not the job that failed. The job list
   // is the bounded bridge to a job id; `filter=latest` keeps a previous attempt
   // of a rerun out of the set.
-  async listWorkflowJobs(owner: string, name: string, runId: number, maxPages = 2): Promise<WorkflowJobInfo[]> {
+  // #1755: "the cap is spent" and "the run has no more jobs" must not be the
+  // same answer; a full last page means another page may exist.
+  async listWorkflowJobs(owner: string, name: string, runId: number, maxPages = 2): Promise<{ jobs: WorkflowJobInfo[]; complete: boolean }> {
     if (!Number.isInteger(runId) || runId <= 0) throw new GithubError(400, 'invalid workflow run id')
     const jobs: WorkflowJobInfo[] = []
+    let complete = true
     for (let page = 1; page <= maxPages; page += 1) {
       const result = await this.request<{ jobs?: Array<{ id?: number; name?: string; status?: string; conclusion?: string | null; html_url?: string }> }>(
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs/${runId}/jobs?filter=latest&per_page=100&page=${page}`,
       )
-      const batch = Array.isArray(result.jobs) ? result.jobs : []
+      // #1756 shape on the job list: a page that is not the array the client
+      // maps is a failed read, not an empty page that ends the walk as complete.
+      if (!Array.isArray(result.jobs)) throw new GithubError(500, `workflow run ${runId} job list page ${page} could not be mapped`)
+      const batch = result.jobs
       for (const job of batch) {
         if (typeof job.id !== 'number' || !Number.isInteger(job.id) || job.id <= 0) continue
         jobs.push({
@@ -620,8 +641,9 @@ export class GithubClient implements SourceProvider {
         })
       }
       if (batch.length < 100) break
+      if (page === maxPages) complete = false
     }
-    return jobs
+    return { jobs, complete }
   }
 
   // GitHub answers the log endpoint with a redirect to a short-lived storage URL.
@@ -771,12 +793,10 @@ export class GithubClient implements SourceProvider {
           base: typeof pull.base?.ref === 'string' ? pull.base.ref : '',
         })
       }
-      path = nextPagePath(page.link, this.apiBase)
-      if (path === null) break
-      // `Link` is present only while another page exists, so a spent cap here is an
-      // incomplete read of the open list, not its end: the caller must not write
-      // "nothing in flight" over rows it never saw.
-      if (pages >= maxPages) return { pulls, complete: false }
+      const step = walkStep(page.link, this.apiBase, pages, maxPages)
+      // #1759: a refused target leaves the list as unfinished as a spent cap does.
+      if (step.kind !== 'next') return { pulls, complete: step.kind === 'end' }
+      path = step.path
     }
     return { pulls, complete: true }
   }
@@ -826,12 +846,10 @@ export class GithubClient implements SourceProvider {
           mergeCommitSha: typeof pull.merge_commit_sha === 'string' && pull.merge_commit_sha !== '' ? pull.merge_commit_sha : null,
         })
       }
-      path = nextPagePath(page.link, this.apiBase)
-      if (path === null) break
-      // `Link` is present only while another page exists, so a spent cap here is an
-      // incomplete read of the history, not its end: the caller must not read the
-      // rows past the cap as "no match".
-      if (pages >= maxPages) return { pulls, complete: false }
+      const step = walkStep(page.link, this.apiBase, pages, maxPages)
+      // #1759: a refused target leaves the history as unfinished as a spent cap.
+      if (step.kind !== 'next') return { pulls, complete: step.kind === 'end' }
+      path = step.path
     }
     return { pulls, complete: true }
   }

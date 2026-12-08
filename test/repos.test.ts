@@ -314,6 +314,273 @@ test('#1731 a failed second page throws instead of returning a short list', asyn
   }
 })
 
+// #1753: a server that keeps naming another page used to make this walk
+// unbounded, appending the same 100 installations every round. The cap is the
+// exit, and a spent cap is an error: the ownership check downstream must never be
+// answered from a truncated list that hides a real installation.
+test('#1753 a user installation list that always names another page stops at the cap and throws', { timeout: 20_000 }, async () => {
+  let base = ''
+  const seen: string[] = []
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    seen.push(url)
+    // A server that never stops naming a next page: every answer points at page
+    // 2, and page 2 points at page 2 again. Past twenty answers it ends on its
+    // own, so a read with no cap fails the request-count assertion below instead
+    // of hanging the suite.
+    if (seen.length > 20) {
+      json(response, 200, userInstallationPage(1, 1))
+      return
+    }
+    json(response, 200, userInstallationPage(1, 100), { link: `<${base}/user/installations?per_page=100&page=2>; rel="next"` })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listUserInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /incomplete after 10 pages/.test(error.message),
+      'a walk that spends its cap must refuse, not answer as a short list',
+    )
+    assert.equal(seen.length, 10, 'ten pages, then stop')
+  } finally {
+    await github.close()
+  }
+})
+
+// #1754, the security half: a `Link` that names another host must not produce a
+// second request at all, because that second request is the one carrying the
+// credential. #1759, the completeness half: that refusal is not the end of the
+// list, so neither client may answer a short list as if it were the whole one.
+test('#1754/#1759 an off-origin Link is refused and makes the list incomplete', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-app-origin-'))
+  const keyPath = join(dir, 'app.pem')
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  writeFileSync(keyPath, privateKey)
+  const paths: string[] = []
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    paths.push(url)
+    if (url === '/rate_limit') {
+      response.writeHead(200, { 'content-type': 'application/json', date: new Date().toUTCString() }).end('{}')
+      return
+    }
+    if (url === '/user/installations?per_page=100') {
+      json(response, 200, userInstallationPage(1, 100), { link: '<https://api.github.com.attacker.example/user/installations?page=2>; rel="next"' })
+      return
+    }
+    if (url === '/app/installations?per_page=100') {
+      json(response, 200, appInstallationPage(1, 100), { link: '<https://api.github.com.attacker.example/app/installations?page=2>; rel="next"' })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listUserInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /next page outside .*; refusing to answer ownership from a short list/.test(error.message),
+      'a refused next page must not answer as a 100-entry complete list',
+    )
+
+    const config = testConfig()
+    const app = new GithubApp(testConfig({
+      github: { ...config.github, apiBase: github.url },
+      githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
+    }))
+    await assert.rejects(
+      () => app.listInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /之外.*拒绝把截断结果当成完整列表/.test(error.message),
+      'the App client must refuse a refused next page too',
+    )
+
+    assert.deepEqual(
+      paths.filter((path) => path.startsWith('/user/installations') || path.startsWith('/app/installations')),
+      ['/user/installations?per_page=100', '/app/installations?per_page=100'],
+      'exactly one request per list: the off-origin target is never sent',
+    )
+  } finally {
+    await github.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// #1759 on the other three walks: the open list, the merged history and the
+// merge-gate reads all share the `Link` parser, and each one treated a refused
+// next page as the end of the walk. The merged history then read as "nothing
+// landed", the open list as "nothing in flight", and the check-run read as a
+// complete set — every one of them a short read dressed up as a full answer.
+test('#1759 a refused next page does not complete the open, merged or merge-gate walks', async () => {
+  const requested: string[] = []
+  const attacker = 'https://api.github.com.attacker.example'
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    requested.push(url)
+    if (url.startsWith('/repos/o/dup/pulls?state=open')) {
+      json(response, 200, [{ number: 7, title: 'Fix it', body: '', head: { ref: 'fix' }, base: { ref: 'main' } }], {
+        link: `<${attacker}/repos/o/dup/pulls?page=2>; rel="next"`,
+      })
+      return
+    }
+    if (url.startsWith('/repos/o/dup/pulls?state=closed')) {
+      json(response, 200, closedPullPage(1, 1), { link: `<${attacker}/repos/o/dup/pulls?page=2>; rel="next"` })
+      return
+    }
+    if (url.startsWith('/repos/o/r/commits/sha/check-runs')) {
+      json(response, 200, { check_runs: [{ name: 'ci-ok', status: 'completed', conclusion: 'success' }] }, {
+        link: `<${attacker}/repos/o/r/commits/sha/check-runs?page=2>; rel="next"`,
+      })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const client = new GithubClient('token', github.url)
+    const open = await client.listOpenPullRequests('o', 'dup')
+    assert.equal(open.complete, false, 'a refused next page on the open list must not read as "nothing in flight"')
+    const merged = await client.listMergedPullRequests('o', 'dup')
+    assert.equal(merged.complete, false, 'a refused next page on the merged history must not read as "nothing landed"')
+    await assert.rejects(
+      () => client.listCheckRuns('o', 'r', 'sha'),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /next page outside .*; the merge gate cannot trust a truncated read/.test(error.message),
+      'the check-run read must refuse rather than trust a truncated set',
+    )
+    assert.equal(requested.length, 3, `only the three in-origin pages may be requested, saw ${requested.join(' ')}`)
+  } finally {
+    await github.close()
+  }
+})
+
+// #1756 asked for the same rule on the other walks: a 2xx page the client
+// cannot map is a failed read there too, not an empty page the walk continues
+// past and later reports as a complete, short set.
+test('#1756 an installation or job page that is not an array is a failed read', async () => {
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url.startsWith('/user/installations')) {
+      json(response, 200, { message: 'not a list' }, { link: `<${base}/user/installations?per_page=100&page=2>; rel="next"` })
+      return
+    }
+    if (url.includes('/actions/runs/9/jobs')) {
+      json(response, 200, { message: 'not a job list' })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listUserInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /could not be mapped/.test(error.message),
+      'an installation page that is not the array is not an empty page',
+    )
+    await assert.rejects(
+      () => client.listWorkflowJobs('o', 'r', 9, 3),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /job list page 1 could not be mapped/.test(error.message),
+      'a jobs page that is not the array cannot end the walk as complete',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
+// #1753 on the App side: `listInstallations` walks with the App JWT, and its
+// spent cap and unmappable page must refuse exactly like the user-token twin
+// (#1756). Both halves share the same fake-key setup.
+test('#1753/#1756 the App installation walk refuses a spent cap and an unmappable page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-app-cap-'))
+  const keyPath = join(dir, 'app.pem')
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  writeFileSync(keyPath, privateKey)
+  let base = ''
+  const endless = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url === '/rate_limit') {
+      response.writeHead(200, { 'content-type': 'application/json', date: new Date().toUTCString() }).end('{}')
+      return
+    }
+    json(response, 200, appInstallationPage(1, 100), { link: `<${base}/app/installations?per_page=100&page=2>; rel="next"` })
+  })
+  base = endless.url
+  const configFor = (apiBase: string) => {
+    const config = testConfig()
+    return testConfig({
+      github: { ...config.github, apiBase },
+      githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
+    })
+  }
+  try {
+    const app = new GithubApp(configFor(endless.url))
+    await assert.rejects(
+      () => app.listInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /未读完/.test(error.message),
+      'a spent cap on the App list is not a complete list',
+    )
+
+    const unmappable = await startFakeServer((request, response) => {
+      const url = request.url ?? ''
+      if (url === '/rate_limit') {
+        response.writeHead(200, { 'content-type': 'application/json', date: new Date().toUTCString() }).end('{}')
+        return
+      }
+      json(response, 200, { message: 'not a list' })
+    })
+    try {
+      const other = new GithubApp(configFor(unmappable.url))
+      await assert.rejects(
+        () => other.listInstallations(),
+        (error: unknown) => error instanceof GithubError && error.status === 500 && /could not be mapped/.test(error.message),
+        'an App installation page that is not the array is not an empty page',
+      )
+    } finally {
+      await unmappable.close()
+    }
+  } finally {
+    await endless.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// #1756: the merge gate reads check runs and reviews through the same walk. A
+// page whose array is missing is a payload the client cannot read; skipping it
+// left a short set that answered as if the PR were clean.
+test('#1756 a reviews page without its array is a failed read, not an empty page', async () => {
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url === '/repos/o/r/pulls/7/reviews?per_page=100') {
+      json(response, 200, [{ state: 'APPROVED', user: { login: 'early' }, submitted_at: '2026-12-01T00:00:00Z' }], { link: `<${base}/repos/o/r/pulls/7/reviews?per_page=100&page=2>; rel="next"` })
+      return
+    }
+    if (url === '/repos/o/r/pulls/7/reviews?per_page=100&page=2') {
+      json(response, 200, { total_count: 2 })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listReviews('o', 'r', 7),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /review list page 2 could not be mapped/.test(error.message),
+      'a second page the client cannot map must throw, not vanish',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
 test('#1731 the app installation list follows the same Link walk', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fledge-app-installations-'))
   const keyPath = join(dir, 'app.pem')
