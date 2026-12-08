@@ -715,6 +715,15 @@ same-tip deduplication for the next pass.
 `job.merge_skipped` and `merge.reconciled` keep their per-pass cadence: they are
 the evidence the reconciler is still running.
 
+A parked retry loses its job the same way (#1714). A queued `retry_pending:` row is
+a promise to a user, so the startup sweep writes the live path's own action,
+`job.retry_dropped`, with a `null` actor and a detail of `<job id>: job_unavailable
+sweep=startup` before it deletes the row; a live job keeps its retry and writes
+nothing. The `merge_reconcile:` marker is counted in its own `reconciles` field
+rather than as a `followups` drop, and the startup `orphan cleanup` log line prints
+the same object with that key, so a restart that only dropped a marker is still
+reported.
+
 A parked follow-up loses its repository the same way (#1702). The release pass and
 the startup `cleanupOrphans()` sweep now write the same `trigger.follow_up_dropped`
 audit row: same action, `code=repo_unavailable`, a `null` actor, a detail naming the

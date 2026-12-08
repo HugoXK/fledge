@@ -1119,6 +1119,65 @@ test('#1702 the startup sweep drops and names an unreadable follow-up key', () =
   }
 })
 
+// #1714: the sweep deleted a `retry_pending:` row for a job that was gone with
+// no record at all, so a retry promised to a user vanished on restart with only an
+// aggregate counter to show for it. The live path already names its drops
+// (`dropRetry` writes `job.retry_dropped`), so the sweep writes that same action
+// with the startup code in the detail.
+test('#1714 the startup sweep audits a dropped retry', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'retry_sweep', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_retry_sweep', userId: user.id, owner: 'octo', name: 'retry-sweep',
+      defaultBranch: 'main', tokenEnc: 'v1:test', goal: 'fix', autoIterate: false, intervalMinutes: 1440,
+    })
+    const job = store.createJob({
+      id: 'job_retry_live', repoId: repo.id, userId: user.id, trigger: 'manual',
+      goal: 'g', callbackHash: 'cb-retry', platformTokenHash: '',
+    })
+    store.setSetting('retry_pending:job_retry_gone', '{"dueAt":"2000-01-01T00:00:00.000Z"}')
+    store.setSetting(`retry_pending:${job.id}`, '{"dueAt":"2000-01-01T00:00:00.000Z"}')
+
+    const dropped = () => store.listAudit(50).filter((row) => row.action === 'job.retry_dropped')
+    assert.equal(dropped().length, 0, 'no audit row before the sweep')
+
+    const result = store.cleanupOrphans()
+
+    assert.equal(result.retries, 1)
+    assert.equal(store.getSetting('retry_pending:job_retry_gone'), undefined)
+    assert.equal(store.getSetting(`retry_pending:${job.id}`), '{"dueAt":"2000-01-01T00:00:00.000Z"}', 'a live job keeps its retry')
+    const audit = dropped()
+    assert.equal(audit.length, 1, 'one dropped retry is one audit row')
+    assert.equal(audit[0]!.user_id, null, 'no actor is present at startup')
+    assert.equal(audit[0]!.detail, 'job_retry_gone: job_unavailable sweep=startup')
+
+    // A second sweep over the same state finds nothing: the row is gone, so the
+    // record is written once rather than once per restart.
+    store.cleanupOrphans()
+    assert.equal(dropped().length, 1)
+  } finally {
+    store.close()
+  }
+})
+
+test('#1714 the startup sweep counts a dropped merge-reconcile marker as its own family', () => {
+  const store = new Store(':memory:')
+  try {
+    store.setSetting('merge_reconcile:job_missing', '{}')
+    store.setSetting('pending_followup:repo_missing:1', '{}')
+
+    const result = store.cleanupOrphans()
+
+    assert.equal(result.reconciles, 1, 'the marker is not a follow-up drop')
+    assert.equal(result.followups, 1, 'the follow-up counter still counts only pending_followup:')
+    assert.equal(store.getSetting('merge_reconcile:job_missing'), undefined)
+    assert.equal(store.getSetting('pending_followup:repo_missing:1'), undefined)
+  } finally {
+    store.close()
+  }
+})
+
 test('#1568: orphan cleanup reclaims an ownership_refusal record whose job is gone', () => {
   const store = new Store(':memory:')
   try {
