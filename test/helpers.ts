@@ -239,8 +239,19 @@ export async function startBridge(options: {
   child.stdout?.on('data', (chunk: Buffer) => {
     stdout += chunk.toString('utf8')
   })
-  const deadline = Date.now() + 10_000
+  // A spawned bridge imports its whole runtime before it listens, so on a loaded
+  // host the first `/healthz` answer can arrive after ten seconds: two full-suite
+  // runs failed a green bridge at 10.1 s, each in a different suite, while the
+  // same file passed alone. This is a fixture budget, not a product timeout, so it
+  // is generous — and it stops the moment the child proves it will never answer,
+  // which is what the old flat wait got wrong in the other direction: a bridge
+  // that crashed at 200 ms still burned the whole deadline and reported
+  // "did not answer" instead of its own exit.
+  const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`the bridge exited before it answered /healthz (${String(child.exitCode ?? child.signalCode)}): ${stderr.slice(-400)}`)
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/healthz`)
       if (response.ok) return { child, port, stdout: () => stdout }
