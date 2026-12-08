@@ -4856,3 +4856,117 @@ test('#1654 AC 7: an unparseable row is dropped with an audit row naming the key
     store.close()
   }
 })
+
+test('#1734 a comment-only review neither clears a change request nor an approval', async () => {
+  // #1734: the fold used to keep the last row per login whatever its state, so a
+  // `COMMENTED` review released a standing change request and cancelled a
+  // standing approval. A comment is not a verdict; a dismissal is.
+  const merges: string[] = []
+  let reviews: Array<Record<string, unknown>> = []
+  let requiredApprovals = 0
+  const github = await startFakeServer((request, response) => {
+    const method = request.method ?? 'GET'
+    const url = request.url ?? ''
+    if (method === 'GET' && url === '/repos/o/r/pulls/1') {
+      json(response, 200, { number: 1, html_url: 'https://github.com/o/r/pull/1', title: 'fix', state: 'open', head: { ref: 'fledge/fix', sha: 'abc' }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean', draft: false, merged: false })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/commits/abc/check-runs?per_page=100') {
+      json(response, 200, { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }] })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/commits/abc/status') {
+      json(response, 200, { state: 'success', statuses: [] })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/pulls/1/reviews?per_page=100') {
+      json(response, 200, reviews)
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/pulls/1/files?per_page=100&page=1') {
+      json(response, 200, [])
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/contents/test?ref=abc') {
+      json(response, 200, [])
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/branches/main/protection') {
+      json(response, 200, { required_status_checks: { contexts: ['ci'] }, required_pull_request_reviews: { required_approving_review_count: requiredApprovals } })
+      return
+    }
+    if (method === 'PUT' && url === '/repos/o/r/pulls/1/merge') {
+      merges.push('merge')
+      json(response, 200, { merged: true, sha: 'def' })
+      return
+    }
+    if (method === 'POST' && url === '/repos/o/r/issues/1/comments') {
+      json(response, 200, {})
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  const base = testConfig()
+  const config = testConfig({ github: { ...base.github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  const runJob = async (id: string): Promise<void> => {
+    const secret = `${id}-secret`
+    store.createJob({ id, repoId: 'repo_1734_reviews', userId: store.listUsers()[0]!.id, trigger: 'manual', goal: 'g', callbackHash: sha256Hex(secret), platformTokenHash: '', kind: 'iterate', baseBranch: 'main' })
+    store.updateJob(id, { status: 'running', branch: 'fledge/fix', started_at: new Date().toISOString() })
+    await jobs.handleCallback(id, secret, { status: 'succeeded', prUrl: 'https://github.com/o/r/pull/1', summary: 'done' })
+  }
+  try {
+    const user = makeUser(store, { login: 'review-fold-user', status: 'approved' })
+    store.createRepo({ id: 'repo_1734_reviews', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', autoMerge: true, upstreamHtmlUrl: 'https://github.com/o/r', forkHtmlUrl: 'https://github.com/o/r', goal: '', autoIterate: false, intervalMinutes: 1440 })
+
+    reviews = [
+      { state: 'CHANGES_REQUESTED', user: { login: 'reviewer' }, submitted_at: '2026-11-03T00:00:00Z' },
+      { state: 'COMMENTED', user: { login: 'reviewer' }, submitted_at: '2026-11-03T00:10:00Z' },
+    ]
+    requiredApprovals = 0
+    await runJob('job_1734_changes_then_commented')
+    assert.equal(merges.length, 0, 'a COMMENTED review must not release a standing change request')
+    assert.ok(store.listAudit().some((entry) => entry.action === 'job.merge_skipped' && (entry.detail ?? '').includes('changes requested')), 'the refusal names the standing change request')
+
+    reviews = [
+      { state: 'APPROVED', user: { login: 'owner' }, submitted_at: '2026-11-03T00:00:00Z' },
+      { state: 'COMMENTED', user: { login: 'owner' }, submitted_at: '2026-11-03T00:10:00Z' },
+    ]
+    requiredApprovals = 1
+    await runJob('job_1734_approved_then_commented')
+    assert.equal(merges.length, 1, 'a COMMENTED review must not cancel a standing approval')
+    const snapshot = JSON.parse(store.getJob('job_1734_approved_then_commented')!.verification_json ?? '{}') as { reviews?: { approvals?: number } }
+    assert.equal(snapshot.reviews?.approvals, 1, 'the snapshot counts the standing approval, one per reviewer')
+
+    reviews = [
+      { state: 'APPROVED', user: { login: 'owner' }, submitted_at: '2026-11-03T00:00:00Z' },
+      { state: 'COMMENTED', user: { login: 'other' }, submitted_at: '2026-11-03T00:10:00Z' },
+    ]
+    requiredApprovals = 1
+    await runJob('job_1734_other_commenter')
+    assert.equal(merges.length, 2, 'a comment from another login neither creates nor removes an approval')
+
+    // AC3: a dismissal replaces the reviewer's standing state in both directions,
+    // so the fix must not work by ignoring every state that is not a verdict.
+    reviews = [
+      { state: 'APPROVED', user: { login: 'owner' }, submitted_at: '2026-11-03T00:00:00Z' },
+      { state: 'DISMISSED', user: { login: 'owner' }, submitted_at: '2026-11-03T00:10:00Z' },
+    ]
+    requiredApprovals = 1
+    await runJob('job_1734_approved_then_dismissed')
+    assert.equal(merges.length, 2, 'a dismissed approval no longer counts as an approval')
+
+    reviews = [
+      { state: 'CHANGES_REQUESTED', user: { login: 'reviewer' }, submitted_at: '2026-11-03T00:00:00Z' },
+      { state: 'DISMISSED', user: { login: 'reviewer' }, submitted_at: '2026-11-03T00:10:00Z' },
+    ]
+    requiredApprovals = 0
+    await runJob('job_1734_changes_then_dismissed')
+    assert.equal(merges.length, 3, 'a dismissed change request no longer blocks')
+  } finally {
+    store.close()
+    await github.close()
+  }
+})
+
