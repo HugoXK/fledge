@@ -1017,6 +1017,21 @@ a head still warming up — which is how the sweep closes the trigger's own evas
 a head that renames `name: CI` produces no publisher run at all. Intended
 recomputation, not evasion, is why the sweep reads the workflow by *path* rather
 than by name.
+A head whose verdict is red under the current policy is normally never judged
+again — the sweep would republish its own red for ever — but that rule has one
+gap and one door (`#1769`): the judged `CI` run can be rerun and go green, or it
+can be unrerunnable (`gh run rerun … --failed` answers `cannot be rerun`), and
+then the head's only escape is a new commit, which voids every review PASS and
+every Owner approval row bound to that sha. `ci-ok-publish.yml` therefore also
+takes `workflow_dispatch` with a required `head` input. The dispatch is gated on
+the actor's collaborator permission (`admin`, `maintain` or `write`) before it
+reads anything, and it refuses a head that is not an open pull request tip, a
+head from a fork, and a head with no completed, non-cancelled `CI` run of its own.
+It then asks the same `refreshDecision` the sweep asks, with the request flag: a
+red under the current policy answers `recompute-requested` where it previously
+answered `already-refreshed`, a green stays `current-policy` and writes nothing,
+and the publication is the same `scripts/ci-ok-run.mjs` — a new check run, no
+history rewritten, and no second definition of green.
 
 The same sweep also asks a second question about the green it finds (#1338): when
 did it start, and when did the base last change a gate input? A `ci-ok` that
