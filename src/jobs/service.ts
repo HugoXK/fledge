@@ -67,7 +67,7 @@ import { followUpFingerprint, isCommitSha, mergeParkedFollowUp, mentionJobKey, p
 import { sweepExpiredTrials, type TrialSweepResult } from '../users/trial.js'
 import { decryptSecret, encryptSecret, randomId, randomToken, safeEqual, sha256Hex } from '../lib/secrets.js'
 import { addMinutes, nowIso } from '../lib/time.js'
-import { GithubError, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken } from '../repos/github.js'
+import { GithubError, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken, type ReviewInfo } from '../repos/github.js'
 import { sourceForToken, type SourceProvider } from '../repos/source.js'
 import { GithubApp } from '../repos/app.js'
 import { parsePrUrl } from './prUrl.js'
@@ -360,6 +360,29 @@ const TEST_FILES_LIMIT = 300
 const IMPACT_MAP_PATH = '.fledge/test-impact.json'
 const IMPACT_MAP_ENTRIES = 200
 const IMPACT_CACHE_LIMIT = 32
+
+// #1734: a review list is not "the last row per login". A `COMMENTED` review is
+// not a verdict — `docs/decisions/0031-re-review-trigger.md:57-60`, `docs/api.md`
+// and `mergeOwnership` all say so — so it must neither release a standing
+// `CHANGES_REQUESTED` nor cancel an `APPROVED`. `DISMISSED` is decision-bearing:
+// it replaces the reviewer's standing state and therefore clears both. The
+// snapshot and the merge gate both read this one fold, because two folds is how
+// they came to disagree about a review list they receive from the same call.
+const DECISION_BEARING_REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'])
+
+export function standingReviewOutcome(reviews: readonly ReviewInfo[]): { changesRequested: boolean; approvals: number } {
+  const standing = new Map<string, string>()
+  for (const review of [...reviews].sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))) {
+    if (review.user === '') continue
+    if (!DECISION_BEARING_REVIEW_STATES.has(review.state)) continue
+    standing.set(review.user, review.state)
+  }
+  const states = [...standing.values()]
+  return {
+    changesRequested: states.includes('CHANGES_REQUESTED'),
+    approvals: states.filter((state) => state === 'APPROVED').length,
+  }
+}
 
 export class Jobs {
   private timer: NodeJS.Timeout | null = null
@@ -2559,12 +2582,7 @@ export class Jobs {
       const checks = await client.listCheckRuns(owner, name, pr.headSha)
       const combined = await client.getCombinedStatus(owner, name, pr.headSha)
       const reviews = await client.listReviews(owner, name, number)
-      const latest = new Map<string, string>()
-      for (const review of reviews.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))) {
-        if (review.user !== '') latest.set(review.user, review.state)
-      }
-      const changesRequested = [...latest.values()].includes('CHANGES_REQUESTED')
-      const approvals = [...latest.values()].filter((state) => state === 'APPROVED').length
+      const { changesRequested, approvals } = standingReviewOutcome(reviews)
       const failing = checks.filter((run) => run.status === 'completed' && !['success', 'neutral', 'skipped'].includes(run.conclusion ?? '')).map((run) => run.name)
       const pending = checks.filter((run) => run.status !== 'completed').map((run) => run.name)
       const claimedTest = parseEvidenceJson(job.evidence_json)?.testGreen !== undefined
@@ -3090,11 +3108,8 @@ export class Jobs {
         return { ok: false, message: `commit status 是 ${combined.state}。` }
       }
       const reviews = await client.listReviews(owner, name, number)
-      const latest = new Map<string, string>()
-      for (const review of reviews.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))) {
-        if (review.user !== '') latest.set(review.user, review.state)
-      }
-      if ([...latest.values()].includes('CHANGES_REQUESTED')) {
+      const reviewOutcome = standingReviewOutcome(reviews)
+      if (reviewOutcome.changesRequested) {
         this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: changes requested`)
         return { ok: false, message: 'PR 还有 changes requested。' }
       }
@@ -3147,7 +3162,7 @@ export class Jobs {
           }
         }
         if (protection.requiredApprovals > 0) {
-          const approvals = [...latest.values()].filter((state) => state === 'APPROVED').length
+          const approvals = reviewOutcome.approvals
           if (approvals < protection.requiredApprovals) {
             this.store.audit(job.user_id, 'job.merge_skipped', `${job.id}: required approvals missing`)
             return { ok: false, message: '缺少 required approvals。' }
