@@ -2,7 +2,7 @@ import { createHmac, createSign, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Config } from '../config.js'
 import { GithubError } from './github.js'
-import { collectPages } from './githubPages.js'
+import { COLLECT_PAGES_CAP, collectPages } from './githubPages.js'
 import { log } from '../lib/log.js'
 
 export interface AppInstallation {
@@ -257,11 +257,17 @@ export class GithubApp {
   }
 
   async listInstallations(): Promise<AppInstallation[]> {
-    const list = await collectPages<InstallationPayload>('/app/installations?per_page=100', this.config.github.apiBase, async (path) => {
+    const { items, complete } = await collectPages<InstallationPayload>('/app/installations?per_page=100', this.config.github.apiBase, async (path) => {
       const page = await this.appRequestWithHeaders<InstallationPayload[]>('GET', path)
       return { items: page === null ? null : page.data, link: page?.link ?? null }
     })
-    return list.map((item) => ({
+    // #1753: a walk that spent its cap is not a complete installation list; the
+    // selector and the ownership check must not be shown a short answer as if it
+    // were the whole set.
+    if (!complete) {
+      throw new GithubError(500, `GitHub App 安装列表超过 ${COLLECT_PAGES_CAP} 页仍未读完（已读 ${items.length} 条）；拒绝把截断结果当成完整列表`)
+    }
+    return items.map((item) => ({
       id: item.id,
       account: { login: item.account.login, type: item.account.type },
       repositorySelection: item.repository_selection,

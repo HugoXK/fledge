@@ -21,7 +21,9 @@ const FAILED_CONCLUSIONS = new Set([
 export interface ReleaseTrackingClient {
   getReleaseByTag(owner: string, name: string, tag: string): Promise<GithubReleaseInfo | null>
   listWorkflowRunsForRef(owner: string, name: string, ref: string): Promise<WorkflowRunInfo[]>
-  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<WorkflowJobInfo[]>
+  // #1755: `complete` is false when the cap was spent on a full page; the run
+  // cannot be called green from a list the read did not finish.
+  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<{ jobs: WorkflowJobInfo[]; complete: boolean }>
   createRelease(owner: string, name: string, input: GithubReleaseInput): Promise<GithubReleaseInfo>
 }
 
@@ -132,7 +134,12 @@ export async function reconcileRelease(
   // cancelled job is a failed release even if the run-level conclusion is green.
   // Three pages is 300 jobs; the run has to be all-green, so a longer job list
   // is read to its third page rather than stopped at the second.
-  const jobs = await client.listWorkflowJobs(input.owner, input.name, run.id, 3)
+  // #1755: a spent cap on a full page means the list may continue, and "every
+  // job is green" cannot be answered from it. Refuse rather than call it green.
+  const { jobs, complete } = await client.listWorkflowJobs(input.owner, input.name, run.id, 3)
+  if (!complete) {
+    throw new GithubError(500, `workflow run ${run.id} lists more jobs than the 3 pages the tracker reads; the run cannot be called green`)
+  }
   if (jobs.length === 0) {
     return { status: 'running', message: `workflow run ${run.id} reports no jobs yet`, run }
   }

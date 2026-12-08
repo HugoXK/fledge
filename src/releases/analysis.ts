@@ -78,7 +78,9 @@ export interface AnalysisJobFacts {
 }
 
 export interface AnalysisLogClient {
-  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<AnalysisJobFacts[]>
+  // #1755: `complete` is false when the cap was spent on a full page; a truncated
+  // list cannot answer "this run has no failed job".
+  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<{ jobs: AnalysisJobFacts[]; complete: boolean }>
   getJobLog(owner: string, name: string, jobId: number): Promise<string>
 }
 
@@ -159,7 +161,13 @@ async function readAnalysis(input: AnalyzeReleaseInput, token: string): Promise<
   const client = input.client(token)
   let jobs: AnalysisJobFacts[]
   try {
-    jobs = await client.listWorkflowJobs(input.owner, input.name, input.run.id, ANALYSIS_JOB_PAGES)
+    const read = await client.listWorkflowJobs(input.owner, input.name, input.run.id, ANALYSIS_JOB_PAGES)
+    // #1755: the cap was spent on a full page, so the list may continue; calling
+    // that "no failed job" would describe a run whose failures were never read.
+    if (!read.complete) {
+      return { ok: false, code: 'log_unreadable', message: `workflow run ${String(input.run.id)} lists more jobs than the ${ANALYSIS_JOB_PAGES} pages read; refusing to analyse a truncated job list` }
+    }
+    jobs = read.jobs
   } catch (error) {
     return { ok: false, code: 'log_unreadable', message: `the workflow jobs could not be read: ${redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}` }
   }

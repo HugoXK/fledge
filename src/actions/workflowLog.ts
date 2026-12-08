@@ -38,7 +38,9 @@ export function selectFailedJob<T extends { conclusion: string | null }>(jobs: r
 export const FAILURE_LOG_JOB_PAGES = 3
 
 export interface FailureLogClient {
-  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<Array<{ id: number; conclusion: string | null }>>
+  // #1755: `complete` is false when the page cap was spent on a full page; the
+  // intake must not record `no_failed_job` for a list it never finished reading.
+  listWorkflowJobs(owner: string, name: string, runId: number, maxPages?: number): Promise<{ jobs: Array<{ id: number; conclusion: string | null }>; complete: boolean }>
   getJobLog(owner: string, name: string, jobId: number): Promise<string>
 }
 
@@ -61,7 +63,11 @@ export async function fetchFailureLog(
   runId: number,
 ): Promise<FailureLogResult> {
   try {
-    const failed = selectFailedJob(await client.listWorkflowJobs(owner, name, runId, FAILURE_LOG_JOB_PAGES))
+    const { jobs, complete } = await client.listWorkflowJobs(owner, name, runId, FAILURE_LOG_JOB_PAGES)
+    const failed = selectFailedJob(jobs)
+    // #1755: 300 jobs fill three pages, so "no failed job" after a spent cap is a
+    // claim about a list that was never finished. Record the truncation instead.
+    if (failed === null && !complete) return { excerpt: null, error: 'job_list_incomplete' }
     if (failed === null) return { excerpt: null, error: 'no_failed_job' }
     const excerpt = boundedLogExcerpt(await client.getJobLog(owner, name, failed.id))
     if (excerpt === '') return { excerpt: null, error: 'empty_log' }

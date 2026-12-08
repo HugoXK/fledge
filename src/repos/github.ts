@@ -4,7 +4,7 @@ import { endSpan, startSpan } from '../lib/otel.js'
 import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js'
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
-import { collectPages, nextPagePath } from './githubPages.js'
+import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, nextPagePath } from './githubPages.js'
 import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 
@@ -259,7 +259,9 @@ export class GithubClient implements SourceProvider {
       let response: Response
       await acquireGithubBudget(this.token)
       try {
-        response = await fetch(`${this.apiBase.replace(/\/$/, '')}${path}`, {
+        const target = apiUrlFor(this.apiBase, path)
+        if (target === null) throw new GithubError(500, `refusing to send the GitHub token outside ${this.apiBase}`)
+        response = await fetch(target, {
           method,
           headers: {
             authorization: `Bearer ${this.token}`,
@@ -313,11 +315,17 @@ export class GithubClient implements SourceProvider {
   }
 
   async listUserInstallations(): Promise<Array<{ id: number }>> {
-    const list = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
+    const { items, complete } = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
       const page = await this.requestWithHeaders<Array<{ id: number }>>('GET', path)
       return { items: Array.isArray(page.data) ? page.data : null, link: page.link }
     })
-    return list.map((entry) => ({ id: entry.id }))
+    // #1753: the ownership check in `src/app.ts` decides "this installation is
+    // not yours" from this list, so a walk that spent its cap must not answer as
+    // a short list — that read would refuse an installation the user does own.
+    if (!complete) {
+      throw new GithubError(500, `the user installation list is incomplete after ${COLLECT_PAGES_CAP} pages (${items.length}); refusing to answer ownership from a short list`)
+    }
+    return items.map((entry) => ({ id: entry.id }))
   }
 
   async getRepo(owner: string, name: string): Promise<RepoInfo> {
@@ -564,7 +572,13 @@ export class GithubClient implements SourceProvider {
     while (path !== null) {
       const page = await read(path)
       pages += 1
-      if (Array.isArray(page.data)) items.push(...page.data)
+      // #1756: a page the caller cannot map used to be skipped, ending the walk
+      // with a short list. A payload the client cannot read is a failed read, not
+      // an empty page: `verifyPullRequest` turns the throw into a refusal.
+      if (!Array.isArray(page.data)) {
+        throw new GithubError(500, `${label} list page ${pages} could not be mapped; the merge gate cannot trust a short read`)
+      }
+      items.push(...page.data)
       path = nextPagePath(page.link, this.apiBase)
       if (path !== null && pages >= MERGE_INPUT_PAGE_CAP) {
         throw new GithubError(500, `${label} list is incomplete after ${MERGE_INPUT_PAGE_CAP} pages (${items.length}); the merge gate cannot trust a truncated read`)
@@ -600,9 +614,14 @@ export class GithubClient implements SourceProvider {
   // The workflow-run payload names a run, not the job that failed. The job list
   // is the bounded bridge to a job id; `filter=latest` keeps a previous attempt
   // of a rerun out of the set.
-  async listWorkflowJobs(owner: string, name: string, runId: number, maxPages = 2): Promise<WorkflowJobInfo[]> {
+  // #1755: the list is bounded, so "the cap is spent" and "the run has no more
+  // jobs" must not be the same answer. A full last page means another page may
+  // exist; `complete: false` says so, and a caller that would otherwise report
+  // "no failed job" refuses instead.
+  async listWorkflowJobs(owner: string, name: string, runId: number, maxPages = 2): Promise<{ jobs: WorkflowJobInfo[]; complete: boolean }> {
     if (!Number.isInteger(runId) || runId <= 0) throw new GithubError(400, 'invalid workflow run id')
     const jobs: WorkflowJobInfo[] = []
+    let complete = true
     for (let page = 1; page <= maxPages; page += 1) {
       const result = await this.request<{ jobs?: Array<{ id?: number; name?: string; status?: string; conclusion?: string | null; html_url?: string }> }>(
         'GET',
@@ -620,8 +639,9 @@ export class GithubClient implements SourceProvider {
         })
       }
       if (batch.length < 100) break
+      if (page === maxPages) complete = false
     }
-    return jobs
+    return { jobs, complete }
   }
 
   // GitHub answers the log endpoint with a redirect to a short-lived storage URL.

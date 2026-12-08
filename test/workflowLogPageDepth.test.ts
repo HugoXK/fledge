@@ -17,11 +17,16 @@ type Job = { id: number; conclusion: string | null }
 
 /** Three pages of 100 jobs: every job is green except `FAILING_JOB`. */
 function threePages(failingConclusion: string | null): Job[][] {
+  return pagesOf(300, failingConclusion)
+}
+
+/** `total` jobs in pages of 100, every job green except `FAILING_JOB`. */
+function pagesOf(total: number, failingConclusion: string | null): Job[][] {
   const pages: Job[][] = []
   let id = 1
-  for (let page = 1; page <= 3; page += 1) {
+  for (let page = 1; page <= Math.ceil(total / PAGE); page += 1) {
     const batch: Job[] = []
-    for (let index = 0; index < PAGE; index += 1) {
+    for (let index = 0; index < PAGE && id <= total; index += 1) {
       batch.push({ id, conclusion: id === FAILING_JOB ? failingConclusion : 'success' })
       id += 1
     }
@@ -46,16 +51,18 @@ function newProbe(): Probe {
 /** A client whose paging behaves like the real one: it honours `maxPages`. */
 function pagedClient(pages: Job[][], probe: Probe) {
   return {
-    async listWorkflowJobs(_owner: string, _name: string, _runId: number, maxPages = 2): Promise<Job[]> {
+    async listWorkflowJobs(_owner: string, _name: string, _runId: number, maxPages = 2): Promise<{ jobs: Job[]; complete: boolean }> {
       probe.depth.push(maxPages)
       const seen: Job[] = []
+      let complete = true
       for (let page = 1; page <= maxPages; page += 1) {
         probe.pageRequests.push(page)
         const batch = pages[page - 1] ?? []
         seen.push(...batch)
         if (batch.length < PAGE) break
+        if (page === maxPages) complete = false
       }
-      return seen
+      return { jobs: seen, complete }
     },
     async getJobLog(_owner: string, _name: string, jobId: number): Promise<string> {
       probe.logIds.push(jobId)
@@ -74,12 +81,22 @@ test('a failure on page 3 of a 300-job run is found, not recorded as no_failed_j
   assert.ok(probe.pageRequests.includes(3), 'page 3 was read')
 })
 
-test('an all-green 300-job run records no_failed_job only after all three pages', async () => {
+test('an all-green 250-job run records no_failed_job only after all three pages', async () => {
   const probe = newProbe()
-  const result = await fetchFailureLog(pagedClient(threePages('success'), probe), 'o', 'w', RUN)
+  // #1755: the short last page is what makes the read complete; a full third
+  // page could hide a failure and is covered by the next case.
+  const result = await fetchFailureLog(pagedClient(pagesOf(250, 'success'), probe), 'o', 'w', RUN)
 
   assert.deepEqual(result, { excerpt: null, error: 'no_failed_job' })
   assert.deepEqual(probe.pageRequests, [1, 2, 3], 'every page was read before saying the run had no failure')
+})
+
+test('#1755 an all-green run whose third page is full records the truncation, not no_failed_job', async () => {
+  const probe = newProbe()
+  const result = await fetchFailureLog(pagedClient(threePages('success'), probe), 'o', 'w', RUN)
+
+  assert.deepEqual(result, { excerpt: null, error: 'job_list_incomplete' }, '300 green jobs fill the cap; "no failed job" would describe a list that was never finished')
+  assert.deepEqual(probe.pageRequests, [1, 2, 3], 'the cap is spent on the third full page')
 })
 
 test('the GitHub client itself reads the third jobs page for the intake', async () => {

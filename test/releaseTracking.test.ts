@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
-import { GithubClient } from '../src/repos/github.js'
+import { GithubClient, GithubError } from '../src/repos/github.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import { draftBody, reconcileRelease, selectWorkflowRun, trackingUpdate } from '../src/releases/tracking.js'
@@ -119,6 +119,25 @@ function input(overrides: { draftReleaseId?: number | null; prerelease?: boolean
     draftReleaseId: overrides.draftReleaseId ?? null,
   }
 }
+
+// #1755: `reconcileRelease` reads three pages of jobs (300) and calls the run
+// green only when every job is green. A full third page means the list may
+// continue, so that "all green" would describe a set the read never finished;
+// the tracker refuses instead, and prepares no draft.
+test('#1755 a job list that fills the third page is refused instead of called green', async () => {
+  const green = Array.from({ length: 100 }, (_, index) => job(`job-${String(index)}`, 'success'))
+  const outrun = await harness({ runs: [run()], jobs: green })
+  try {
+    await assert.rejects(
+      () => reconcileRelease(outrun.client, input()),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /more jobs than the 3 pages/.test(error.message),
+      'a full third page means another page may exist; the run cannot be called green',
+    )
+    assert.equal(outrun.calls.filter((call) => call.method === 'POST').length, 0, 'no draft is prepared from a truncated list')
+  } finally {
+    await outrun.close()
+  }
+})
 
 test('the newest run for the tag commit is selected over an unrelated run', () => {
   const info = (id: number, headSha: string) => ({

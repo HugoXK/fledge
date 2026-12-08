@@ -47,6 +47,9 @@ function tokenSource(minted: Minted) {
 
 function jobsClient(input: {
   jobs?: Array<{ id: number; name: string; status: string; conclusion: string | null; htmlUrl: string }>
+  // #1755: the client reports whether the page cap was spent; the default here is
+  // a complete read, which is what the existing cases mean.
+  complete?: boolean
   log?: string
   onLog?: () => never
 }) {
@@ -56,7 +59,7 @@ function jobsClient(input: {
     client: () => ({
       async listWorkflowJobs(owner: string, name: string, runId: number) {
         calls.push(`jobs:${owner}/${name}/${String(runId)}`)
-        return input.jobs ?? []
+        return { jobs: input.jobs ?? [], complete: input.complete ?? true }
       },
       async getJobLog(owner: string, name: string, jobId: number) {
         calls.push(`log:${owner}/${name}/${String(jobId)}`)
@@ -133,6 +136,32 @@ test('a token is revoked even when the log read throws, and the refusal carries 
   assert.equal(result.tokenRevoked, true)
   assert.equal(minted.revoked, 1)
   assert.match(result.message, /502/)
+})
+
+// #1755: the job list is bounded at three pages, so a run whose first 300 jobs
+// are all green used to answer "no failed job to analyse" — a statement about a
+// list the read never finished. A truncated list is refused, and the refusal
+// costs no log request.
+test('#1755 a truncated job list is refused instead of analysed as a green run', async () => {
+  const { analyzeReleaseRun } = await analysisModule()
+
+  const minted: Minted = { token: '', revoked: 0 }
+  const fake = jobsClient({
+    jobs: [{ id: 1, name: 'build', status: 'completed', conclusion: 'success', htmlUrl: 'https://github.com/acme/widget/actions/runs/4242/job/1' }],
+    complete: false,
+  })
+  const result = await analyzeReleaseRun({
+    owner: OWNER,
+    name: NAME,
+    run: failedRun(),
+    mint: tokenSource(minted),
+    client: fake.client,
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'log_unreadable')
+  assert.match(result.message, /more jobs than the 3 pages read/)
+  assert.equal(result.tokenRevoked, true, 'the token is revoked even when the list is truncated')
+  assert.deepEqual(fake.calls, [`jobs:${OWNER}/${NAME}/${String(RUN_ID)}`], 'no log is fetched from a list the read did not finish')
 })
 
 test('a running or green run is refused before any token is minted', async () => {

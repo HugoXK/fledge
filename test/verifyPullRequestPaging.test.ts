@@ -17,15 +17,18 @@ function pageOfReviews(state: string, count: number, prefix: string): Array<{ st
   return Array.from({ length: count }, (_, index) => ({ state, user: { login: `${prefix}-${index}` }, submitted_at: '2026-12-01T00:00:00Z' }))
 }
 
-async function pagedGate() {
+async function pagedGate(options: { unreadableCheckRunPage?: boolean } = {}) {
   const requests: string[] = []
+  let origin = ''
   const server = await startFakeServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     requests.push(`${url.pathname}${url.search}`)
     const page = Number(url.searchParams.get('page') ?? '1')
     const next = (): void => {
       const target = `${url.pathname}${url.search}${url.search === '' ? '?' : '&'}page=${page + 1}`
-      response.setHeader('link', `<http://127.0.0.1${target}>; rel="next"`)
+      // #1754: the walk only follows a `Link` on the API base's own origin, so the
+      // fixture points at this server rather than a host-shaped string.
+      response.setHeader('link', `<${origin}${target}>; rel="next"`)
     }
     if (url.pathname === '/repos/o/r/pulls/1') {
       json(response, 200, {
@@ -50,6 +53,12 @@ async function pagedGate() {
           total_count: 101,
           check_runs: Array.from({ length: 100 }, (_, index) => ({ name: `job-${index}`, status: 'completed', conclusion: 'success' })),
         })
+        return
+      }
+      if (options.unreadableCheckRunPage === true) {
+        // #1756: the request succeeds, but the field the client maps the page
+        // from is missing — a payload it cannot read, not an empty page.
+        json(response, 200, { total_count: 101 })
         return
       }
       json(response, 200, { total_count: 101, check_runs: [{ name: 'ci-ok', status: 'completed', conclusion: 'failure' }] })
@@ -78,19 +87,19 @@ async function pagedGate() {
     }
     json(response, 404, { message: 'Not Found' })
   })
+  origin = server.url
   return { requests, url: server.url, close: server.close }
 }
 
-test('#1728 a failing check on page 2 still refuses the merge, and so does a refusal on page 2', async () => {
-  const server = await pagedGate()
+async function runGate(server: { url: string }, ids: { user: string; repo: string; job: string }) {
   const base = testConfig()
   const config = testConfig({ github: { ...base.github, apiBase: server.url } })
   const store = new Store(':memory:')
   const jobs = new Jobs(store, config, { name: 'mock', async run() { return { status: 'running' } } }, new MemoryMailer())
   try {
-    const user = makeUser(store, { login: 'paging-user', status: 'approved' })
+    const user = makeUser(store, { login: ids.user, status: 'approved' })
     const repo = store.createRepo({
-      id: 'repo_paging',
+      id: ids.repo,
       userId: user.id,
       owner: 'o',
       name: 'r',
@@ -104,7 +113,7 @@ test('#1728 a failing check on page 2 still refuses the merge, and so does a ref
       upstreamHtmlUrl: 'https://github.com',
     })
     const job = store.createJob({
-      id: 'job_paging',
+      id: ids.job,
       repoId: repo.id,
       userId: user.id,
       trigger: 'manual',
@@ -119,13 +128,38 @@ test('#1728 a failing check on page 2 still refuses the merge, and so does a ref
 
     const result = await jobs.verifyPullRequest(store.getJob(job.id)!, 'https://github.com/o/r/pull/1')
     const verification = JSON.parse(store.getJob(job.id)!.verification_json ?? '{}') as { reasons?: string[]; checks?: { total?: number; failing?: string[] }; reviews?: { changesRequested?: boolean } }
+    return { result, verification }
+  } finally {
+    store.close()
+  }
+}
+
+test('#1728 a failing check on page 2 still refuses the merge, and so does a refusal on page 2', async () => {
+  const server = await pagedGate()
+  try {
+    const { result, verification } = await runGate(server, { user: 'paging-user', repo: 'repo_paging', job: 'job_paging' })
     assert.equal(result.ok, false, `a page-2 failing run must refuse the merge, got ${JSON.stringify(verification.reasons)}`)
     assert.match(result.message ?? '', /ci-ok/, 'the refusal names the check it read on page 2')
     assert.match(result.message ?? '', /changes requested/i, 'and the refusal it read on page 2')
     assert.equal(verification.checks?.total, 101, 'the snapshot counts the whole set')
     assert.deepEqual(verification.reviews, { changesRequested: true, approvals: 100 })
   } finally {
-    store.close()
+    await server.close()
+  }
+})
+
+// #1756: a page that arrives without the array the client maps from used to be
+// skipped, so a truncated check-run read answered as a short, all-green set and
+// the gate said `ok`. The walk refuses now; this proves the merge gate carries
+// that refusal out to the caller instead of swallowing it.
+test('#1756 a check-run page without its array refuses the merge instead of reading as green', async () => {
+  const server = await pagedGate({ unreadableCheckRunPage: true })
+  try {
+    const { result } = await runGate(server, { user: 'truncated-user', repo: 'repo_truncated', job: 'job_truncated' })
+    assert.equal(result.ok, false, 'a page the client cannot map cannot verify a merge')
+    assert.match(result.message ?? '', /could not be mapped/, 'the refusal names the unmappable read')
+    assert.match(result.message ?? '', /page 2/, 'and the page it stopped on')
+  } finally {
     await server.close()
   }
 })

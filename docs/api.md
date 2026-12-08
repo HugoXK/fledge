@@ -479,6 +479,35 @@ body at 8 MiB and following a signed redirect without the GitHub token. Only a
 redacted 4,000-character excerpt is stored; a fetch failure is stored as a reason
 on the row and the intake stays. This path reruns nothing and opens no issue.
 
+## GitHub reads: origins, caps and truncated pages
+
+Every paged GitHub read is walked on the `Link` header through one parser
+(`src/repos/githubPages.ts`, `collectPages`) and is bounded. Ten pages is the
+default cap and a walk that spends it reports `complete: false` rather than a
+short list (#1753). The two installation lists — the user's own and the App's —
+turn that into an error instead of an answer, because the ownership check behind
+them decides whether a user may connect an installation: a truncated list would
+deny an installation the user does own.
+
+A `Link` target is followed only when it stays on the configured API origin
+(#1754). The test is the parsed origin — scheme, host and port — not a string
+prefix, so `https://api.github.com.attacker.example/...`, a protocol-relative
+`//host/...` target and a non-`http(s)` scheme are all refused and end the walk.
+The request client resolves every path against the API base and refuses to send
+the GitHub token to any other origin; an API base that carries a path
+(`https://ghes.example/api/v3`) keeps it, so GitHub Enterprise still pages.
+
+Two reads feed the merge gate: check runs and reviews. A page whose payload is not
+the array the client maps is a failed read, not an empty page (#1756), so the gate
+cannot verify a pull request from a short set; the verification refuses and names
+the page it stopped on.
+
+The workflow job list is read in pages of 100: failure-log intake reads two,
+release analysis and release tracking read three. A full last page means the list
+may continue, so the read reports `complete: false` (#1755) and each caller
+refuses rather than recording `no_failed_job`, analysing a run as green, or
+calling a release run green.
+
 ## Duplicate-work preflight
 
 Before an iterate job is enqueued, Fledge reads the upstream repository's open

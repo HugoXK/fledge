@@ -314,6 +314,70 @@ test('#1731 a failed second page throws instead of returning a short list', asyn
   }
 })
 
+// #1753: a server that keeps naming another page used to make this walk
+// unbounded, appending the same 100 installations every round. The cap is the
+// exit, and a spent cap is an error: the ownership check downstream must never be
+// answered from a truncated list that hides a real installation.
+test('#1753 a user installation list that always names another page stops at the cap and throws', { timeout: 20_000 }, async () => {
+  let base = ''
+  const seen: string[] = []
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    seen.push(url)
+    // A server that never stops naming a next page: every answer points at page
+    // 2, and page 2 points at page 2 again. Past twenty answers it ends on its
+    // own, so a read with no cap fails the request-count assertion below instead
+    // of hanging the suite.
+    if (seen.length > 20) {
+      json(response, 200, userInstallationPage(1, 1))
+      return
+    }
+    json(response, 200, userInstallationPage(1, 100), { link: `<${base}/user/installations?per_page=100&page=2>; rel="next"` })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listUserInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /incomplete after 10 pages/.test(error.message),
+      'a walk that spends its cap must refuse, not answer as a short list',
+    )
+    assert.equal(seen.length, 10, 'ten pages, then stop')
+  } finally {
+    await github.close()
+  }
+})
+
+// #1756: the merge gate reads check runs and reviews through the same walk. A
+// page whose array is missing is a payload the client cannot read; skipping it
+// left a short set that answered as if the PR were clean.
+test('#1756 a reviews page without its array is a failed read, not an empty page', async () => {
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url === '/repos/o/r/pulls/7/reviews?per_page=100') {
+      json(response, 200, [{ state: 'APPROVED', user: { login: 'early' }, submitted_at: '2026-12-01T00:00:00Z' }], { link: `<${base}/repos/o/r/pulls/7/reviews?per_page=100&page=2>; rel="next"` })
+      return
+    }
+    if (url === '/repos/o/r/pulls/7/reviews?per_page=100&page=2') {
+      json(response, 200, { total_count: 2 })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listReviews('o', 'r', 7),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /review list page 2 could not be mapped/.test(error.message),
+      'a second page the client cannot map must throw, not vanish',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
 test('#1731 the app installation list follows the same Link walk', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fledge-app-installations-'))
   const keyPath = join(dir, 'app.pem')

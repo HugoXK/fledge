@@ -1,0 +1,1 @@
+The pre-merge check no longer skips a check-run or review page it cannot read. A paginated response whose payload is not the expected array used to be dropped, so the merge gate could answer from a short set and call a pull request clean; such a page now fails the read, and the verification refuses the merge with the page number it stopped on.
