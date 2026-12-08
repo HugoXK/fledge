@@ -162,7 +162,8 @@ import { AGENT_NOTE_LIMIT, audienceVisible, canDecideProposal, MEMORY_DOCUMENT_V
 import { documentRefusal, fileBlobSha, isAncestorStatus, isDocumentPath, type DocumentProof } from './lib/memoryDocument.js'
 import { DENSITY_COOKIE, isDensity, resolveDensity } from './views/density.js'
 import { THEME_COOKIE, isTheme, resolveTheme, withTheme } from './views/theme.js'
-import { GithubClient, GithubError, parseRepoInput, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken } from './repos/github.js'
+import { GithubError, parseRepoInput, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken } from './repos/github.js'
+import { sourceForToken, type SourceProvider } from './repos/source.js'
 import { revertMatchOf } from './lib/deliveryOutcome.js'
 import { checkWebhookSignature, GithubApp, webhookSecretSlot } from './repos/app.js'
 import { repoGithubToken } from './repos/token.js'
@@ -932,7 +933,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       const owner = repo.upstream_owner || repo.owner
       const name = repo.upstream_name || repo.name
       const branch = repo.target_branch || repo.upstream_default_branch || repo.default_branch
-      const found = await new GithubClient(token, config.github.apiBase).getBranch(owner, name, branch)
+      const found = await sourceForToken(token, config.github.apiBase).getBranch(owner, name, branch)
       return found === null ? null : found.sha.toLowerCase()
     } catch (error) {
       log.warn('gate base sha resolution failed', { repo: repo.id, error: String(error) })
@@ -1031,7 +1032,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     } else {
       try {
         const token = await repoGithubToken(repo, config, githubApp, store)
-        const client = new GithubClient(token, config.github.apiBase)
+        const client = sourceForToken(token, config.github.apiBase)
         const pr = await client.getPullRequest(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
         const diff = await client.pullRequestDiffTotals(parsed.ref.owner, parsed.ref.name, parsed.ref.number, pr.changedFiles)
         story = readChangeStory({ body: pr.body, totals: diff.totals, diffState: diff.complete ? 'ok' : 'capped', attribution })
@@ -2147,7 +2148,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!owned && viewer.user.github_token_enc !== null) {
       try {
         const token = decryptSecret(viewer.user.github_token_enc, config.tokenEncryptionKey)
-        const installations = await new GithubClient(token, config.github.apiBase).listUserInstallations()
+        const installations = await sourceForToken(token, config.github.apiBase).listUserInstallations()
         owned = installations.some((entry) => entry.id === installationId)
       } catch (error) {
         log.warn('github app user installation check failed', { user: viewer.user.login, error: String(error) })
@@ -2401,7 +2402,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id))
     const token = await repoGithubToken(repo, config, githubApp, store)
     if (token === '') throw httpError(400, '这个仓库没有可用的 GitHub token。', 'REPO_TOKEN_MISSING')
-    const client = new GithubClient(token, config.github.apiBase)
+    const client = sourceForToken(token, config.github.apiBase)
     const branch = repo.default_branch
     const entries = await client.listDirectory(repo.owner, repo.name, '.github/workflows', branch)
     const workflows: Array<{ path: string; content: string }> = []
@@ -2668,7 +2669,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       if (token === '') {
         error = '没有可用的 GitHub 安装令牌。 / No GitHub installation token is available.'
       } else {
-        readiness = await readReleaseReadiness(new GithubClient(token, config.github.apiBase), { owner, name, defaultBranch })
+        readiness = await readReleaseReadiness(sourceForToken(token, config.github.apiBase), { owner, name, defaultBranch })
         if (readiness === null) error = `默认分支 ${defaultBranch} 读不到。 / The default branch ${defaultBranch} could not be read.`
       }
     } catch (cause) {
@@ -2744,7 +2745,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   const releaseNotesFor = async (
     user: UserRow,
     repo: RepoRow,
-    client: GithubClient,
+    client: SourceProvider,
     owner: string,
     name: string,
     previousTag: string | null,
@@ -2842,7 +2843,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const defaultBranch = repo.upstream_default_branch || repo.default_branch
     const token = await repoGithubToken(repo, config, githubApp, store)
     if (token === '') return fail('没有可用的 GitHub 安装令牌。 / No GitHub installation token is available')
-    const client = new GithubClient(token, config.github.apiBase)
+    const client = sourceForToken(token, config.github.apiBase)
     // The write is one call away, so this read is now, not when the page was built.
     const branch = await client.getBranch(owner, name, defaultBranch)
     if (branch === null) return fail(`默认分支 ${defaultBranch} 读不到，没有打标签。 / the default branch ${defaultBranch} could not be read; nothing was tagged`)
@@ -2887,7 +2888,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const owner = repo.upstream_owner || repo.owner
     const name = repo.upstream_name || repo.name
     const token = await repoGithubToken(repo, config, githubApp, store)
-    const client = new GithubClient(token, config.github.apiBase)
+    const client = sourceForToken(token, config.github.apiBase)
     const plan = await releasePreflight(client, { owner, name, defaultBranch: repo.upstream_default_branch || repo.default_branch, requestedVersion: version, targetSha })
     if (!plan.ok) {
       // The suggestion is the whole value of the not-higher refusal: the page is
@@ -2951,7 +2952,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const owner = repo.upstream_owner || repo.owner
     const name = repo.upstream_name || repo.name
     const token = await repoGithubToken(repo, config, githubApp, store)
-    const client = new GithubClient(token, config.github.apiBase)
+    const client = sourceForToken(token, config.github.apiBase)
     // The range starts at the tag recorded when the tag was written; a stored
     // value that no longer parses is treated as a first release rather than as an
     // unreadable page, because the draft itself is still the deliverable.
@@ -3029,7 +3030,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
           conclusion: release.conclusion,
         },
         mint: () => mintAnalysisToken({ installation_id: repo.installation_id, name }, githubApp),
-        client: (token) => new GithubClient(token, config.github.apiBase),
+        client: (token) => sourceForToken(token, config.github.apiBase),
       })
     } catch (error) {
       if (error instanceof AnalysisTokenUnavailable) return reply.redirect(`${back}&error=${encodeURIComponent(error.message)}`)
@@ -3087,7 +3088,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       if (token === '') return reply.redirect(`/repos/${repo.id}/memory?refused=document_unavailable`)
       let proof: DocumentProof
       try {
-        const client = new GithubClient(token, config.github.apiBase)
+        const client = sourceForToken(token, config.github.apiBase)
         const pull = await client.getPullRequest(repo.owner, repo.name, prNumber)
         const mergeCommitSha = pull.merged ? pull.mergeCommitSha ?? '' : ''
         const ancestor = mergeCommitSha === ''
@@ -3397,7 +3398,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const name = repo.upstream_name || repo.name
     const baseBranch = repo.target_branch || repo.upstream_default_branch || repo.default_branch
     const applied = await applyGatePlan({
-      client: new GithubClient(token, config.github.apiBase),
+      client: sourceForToken(token, config.github.apiBase),
       owner,
       name,
       baseBranch,
@@ -4876,7 +4877,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       const nextRole = downgraded ? 'developer' : repo.repo_role
       const enableReviewer = nextRole === 'maintainer' && prepared.canReview && repo.reviewer_enabled === 1
       const protectionBranch = repo.target_branch !== '' ? repo.target_branch : (prepared.upstream.defaultBranch || repo.default_branch)
-      const protection = await new GithubClient(token, config.github.apiBase)
+      const protection = await sourceForToken(token, config.github.apiBase)
         .getBranchProtection(prepared.upstream.owner, prepared.upstream.name, protectionBranch)
         .catch((error) => {
           log.warn('branch protection check failed', { repo: repo.id, error: String(error) })
@@ -5061,7 +5062,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (targetBranch !== repo.target_branch) {
       try {
         const token = await repoGithubToken(repo, config, githubApp, store)
-        const branch = await new GithubClient(token, config.github.apiBase).getBranch(repo.upstream_owner || repo.owner, repo.upstream_name || repo.name, targetBranch)
+        const branch = await sourceForToken(token, config.github.apiBase).getBranch(repo.upstream_owner || repo.owner, repo.upstream_name || repo.name, targetBranch)
         if (branch === null) {
           return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('目标分支不存在或不可访问。')}#repo-settings`)
         }
@@ -6704,7 +6705,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       } else {
         try {
           const token = await repoGithubToken(repo, config, githubApp, store)
-          const result = await fetchFailureLog(new GithubClient(token, config.github.apiBase), logOwner, logName, runId)
+          const result = await fetchFailureLog(sourceForToken(token, config.github.apiBase), logOwner, logName, runId)
           excerpt = result.excerpt
           error = result.error
         } catch (fetchError) {
@@ -6827,7 +6828,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (marker !== undefined && Date.now() - marker.at < ISSUE_COMMAND_CLAIM_MS) return
     store.setSetting(key, `claimed:${nowIso()}`)
     const token = await repoGithubToken(repo, config, githubApp, store)
-    const client = new GithubClient(token, config.github.apiBase)
+    const client = sourceForToken(token, config.github.apiBase)
     const owner = repo.upstream_owner || repo.owner
     const name = repo.upstream_name || repo.name
     const reply = async (message: string): Promise<void> => {
@@ -7062,7 +7063,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
 
   const scanDeliveryReverts = async (repo: RepoRow): Promise<void> => {
     const token = await repoGithubToken(repo, config, githubApp, store)
-    const client = new GithubClient(token, config.github.apiBase)
+    const client = sourceForToken(token, config.github.apiBase)
     const commits = await client.listRecentCommits(repo.owner, repo.name, repo.default_branch, 50)
     for (const commit of commits) {
       const reverted = revertMatchOf(commit.message)
