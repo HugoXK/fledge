@@ -47,7 +47,19 @@ test('#1760 AC3: an issue_comment payload names the pull request on the issue', 
 test('#1760 AC3: a comment on a plain issue is not a pull request', () => {
   // `issue.number` is the only number in the payload, and reading it without the
   // `pull_request` marker would judge issue 42 as pull request 42.
-  assert.equal(pullRequestNumber({ issue: { number: 42 }, comment: { body: 'row' } }, undefined), 0)
+  //
+  // CI runs this suite with `GITHUB_REF=refs/pull/<n>/merge` for the pull request
+  // the run belongs to, so an unguarded `GITHUB_REF` fallback answers that `n`
+  // for a plain issue too (`#1774`: issue 42 resolved to 1774). Set it here so
+  // the suite fails on the code that falls through, not only when it is unset.
+  const saved = process.env.GITHUB_REF
+  process.env.GITHUB_REF = 'refs/pull/1774/merge'
+  try {
+    assert.equal(pullRequestNumber({ issue: { number: 42 }, comment: { body: 'row' } }, undefined), 0)
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_REF
+    else process.env.GITHUB_REF = saved
+  }
 })
 
 test('#1760 AC3: --pr still wins and a pull_request event still resolves', () => {

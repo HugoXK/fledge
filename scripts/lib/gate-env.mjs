@@ -27,8 +27,13 @@ export function arg(argv, name, fallback) {
 // answered 0 and `scripts/approval-line.mjs` refused with `api-error` before it
 // read anything. `issue.number` is read only when the issue is marked as a pull
 // request, because a plain issue's number is not a pull request number.
+//
+// A plain issue must stop at 0 and never fall through to `GITHUB_REF`: the run's
+// own ref is `refs/pull/<n>/merge` in CI, so the fallback answered the pull
+// request the suite was running for (`#1774`: issue 42 resolved to 1774). The
+// `GITHUB_REF` fallback is for the `pull_request` event shape, not for comments.
 export function pullRequestNumber(ev, override) {
-  const commented = ev.issue?.pull_request == null ? undefined : ev.issue?.number
+  const commented = ev.issue == null ? undefined : ev.issue.pull_request == null ? 0 : ev.issue.number
   return Number(
     override ?? ev.pull_request?.number ?? commented ?? /pr-(\d+)-/.exec(ev.merge_group?.head_ref ?? '')?.[1] ?? /refs\/pull\/(\d+)\//.exec(process.env.GITHUB_REF ?? '')?.[1] ?? '0',
   )
