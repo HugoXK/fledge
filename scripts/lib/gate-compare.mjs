@@ -392,7 +392,10 @@ function stepUses(step) {
  * every other byte of the step identical. Only the commit may move — the action
  * path including any subpath (`actions/cache/save` is not `actions/cache/restore`)
  * is compared, because a subpath change swaps one entry point for another and
- * that is a different action, not a newer one. The allowlist is read from the
+ * that is a different action, not a newer one. The tag comment is text, not a
+ * value: it moves with the version label, so its text is excluded from the
+ * comparison and the accepted line says so rather than claiming every byte is
+ * unchanged. The allowlist is read from the
  * tree the gate runs in (the base checkout), so a pull request cannot widen it
  * for itself. Returns null when the shape is not this allowance, in which case
  * the ordinary refusal is written; an unreadable allowlist refuses rather than
@@ -416,15 +419,21 @@ function pinBump(baseStep, headStep, position, jobId, allow) {
   const headAt = head.reference.indexOf('@')
   const basePath = base.reference.slice(0, baseAt)
   if (basePath !== head.reference.slice(0, headAt)) return null
-  // Only the pin is rewritten, and only inside the `uses:` line, so quoting, the
-  // key's spelling, indentation and the tag comment stay part of the comparison.
+  // A bump changes exactly two things on the `uses:` line: the pin and the tag
+  // comment text that names the version that pin carries. Rewrite both and leave
+  // everything else — the key's spelling, quoting, indentation, and every other
+  // byte of the step — inside the comparison.
   const canonical = (uses) =>
-    uses.lines.map((line, at) => (at === uses.index ? line.replace(uses.reference, `${basePath}@<pin>`) : line)).join('\n')
+    uses.lines
+      .map((line, at) =>
+        at === uses.index ? line.replace(uses.reference, `${basePath}@<pin>`).replace(uses.comment, '#<tag>') : line,
+      )
+      .join('\n')
   if (canonical(base) !== canonical(head)) return null
   const from = base.reference.slice(baseAt + 1)
   const to = head.reference.slice(headAt + 1)
   if (from === to) return null
-  return `accepts \`uses:\` on step ${String(position)} of required job \`${jobId}\`: ${baseRepo} ${from} -> ${to} (allowlisted action, full-sha pin, every other byte of the step unchanged)`
+  return `accepts \`uses:\` on step ${String(position)} of required job \`${jobId}\`: ${baseRepo} ${from} -> ${to} (allowlisted action, the same action path, both sides a full-sha pin, the tag comment moves with it, every other byte of the step unchanged)`
 }
 
 /** The reviewed allowlist as a lower-cased set, or null when it cannot be read. */

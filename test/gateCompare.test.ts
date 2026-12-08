@@ -799,6 +799,24 @@ test('#1764: a subpath change inside an allowlisted repository is not a pin bump
   assert.match(swapped.problems.join('\n'), /`uses:` on step 5/, 'the refusal names the key that differs')
 })
 
+test('#1764: a bump that also moves the tag comment is the dependabot shape', () => {
+  // A real bump changes the pin and the version comment together. The comment is
+  // text, so it is excluded from the comparison; the pin move is what is judged.
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_220} # v2.2.0`
+  const bumpedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_230} # v2.3.0`
+  const base = ci
+  const head = ci.replace(pinnedLine, bumpedLine)
+  assert.notEqual(head, base, 'the fixture moved both the pin and the comment')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, true, 'a bump that renames the version comment is accepted')
+  assert.equal(result.accepted.length, 1, 'the accepted line is reported once')
+  assert.match(result.accepted[0]!, /the tag comment moves with it/, 'the accepted line does not claim every byte of the line is unchanged')
+
+  const commentOnly = compareGate({ base, head: ci.replace(pinnedLine, pinnedLine.replace('# v2.2.0', '# v9.9.9')) })
+  assert.equal(commentOnly.ok, false, 'a comment change without a pin move is not a bump')
+  assert.equal(commentOnly.accepted.length, 0, 'a comment-only change carries no accepted line')
+})
+
 test('#1764: accepted comparison lines are logged as ci-ok lines, never as a verdict', () => {
   assert.deepEqual(acceptedLines(undefined), [], 'no comparison means no accepted line')
   assert.deepEqual(acceptedLines({}), [], 'a comparison without the field is not an error')
