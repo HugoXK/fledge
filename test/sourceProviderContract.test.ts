@@ -108,6 +108,94 @@ async function recordingGithub() {
   return { recorded, url: server.url, close: server.close }
 }
 
+// #1728: both reads the pre-merge check trusts asked for one page and stopped.
+// GitHub pages these two endpoints at 100 and advertises the next page only in
+// the `Link` header, so on a long-lived pull request the newest verdict — the one
+// that decides `changesRequested` — was never read, and a failing run past page 1
+// became `ok: true`. These cases drive the real client against a fake that pages
+// exactly the way GitHub does.
+async function pagedGithub(pages: Array<{ body: unknown; status?: number }>) {
+  const requests: string[] = []
+  const server = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    requests.push(url)
+    const page = Number(new URL(url, 'http://x').searchParams.get('page') ?? '1')
+    const hit = pages[page - 1]
+    if (hit === undefined) {
+      response.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ message: 'Not Found' }))
+      return
+    }
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    // GitHub advertises the next page only through this header, and only while
+    // one exists; its absence is the end of the walk.
+    if (page < pages.length) {
+      // Absolute, to the same path, exactly as GitHub sends it: the client must
+      // read the header's target rather than guess by incrementing a counter.
+      const next = `${url}${url.includes('?') ? '&' : '?'}page=${page + 1}`
+      headers.link = `<http://127.0.0.1${next}>; rel="next"`
+    }
+    response.writeHead(hit.status ?? 200, headers).end(JSON.stringify(hit.body))
+  })
+  return { requests, url: server.url, close: server.close }
+}
+
+test('#1728 the reviews walk reads page 2, so the newest verdict is seen', async () => {
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({ state: 'APPROVED', user: { login: `early-${index}` }, submitted_at: '2026-12-01T00:00:00Z' }))
+  const github = await pagedGithub([
+    { body: firstPage },
+    { body: [{ state: 'CHANGES_REQUESTED', user: { login: 'late' }, submitted_at: '2026-12-07T00:00:00Z' }] },
+  ])
+  try {
+    const reviews = await sourceForToken('t', github.url).listReviews('o', 'r', 7)
+    assert.equal(reviews.length, 101, 'the whole set, not the first page')
+    const changes = reviews.filter((review) => review.state === 'CHANGES_REQUESTED')
+    assert.equal(changes.length, 1, 'a refusal on page 2 must reach the merge gate')
+    assert.equal(changes[0]?.user, 'late')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1728 the check-run walk reads page 2, so a failing run past page 1 is seen', async () => {
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({ name: `job-${index}`, status: 'completed', conclusion: 'success' }))
+  const github = await pagedGithub([
+    { body: { total_count: 101, check_runs: firstPage } },
+    { body: { total_count: 101, check_runs: [{ name: 'ci-ok', status: 'completed', conclusion: 'failure' }] } },
+  ])
+  try {
+    const checks = await sourceForToken('t', github.url).listCheckRuns('o', 'r', 'abc123')
+    assert.equal(checks.length, 101, 'the total_count said 101: a 100-item answer is a short read')
+    assert.deepEqual(checks.filter((run) => run.conclusion === 'failure').map((run) => run.name), ['ci-ok'])
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1728 a one-page answer costs one request, and a walk that never ends is a refusal', async () => {
+  const single = await pagedGithub([{ body: [{ name: 'ci-ok', status: 'completed', conclusion: 'success' }] }])
+  try {
+    await sourceForToken('t', single.url).listCheckRuns('o', 'r', 'abc123')
+    assert.equal(single.requests.length, 1, 'no speculative second call when there is no next page')
+  } finally {
+    await single.close()
+  }
+
+  // A server that always advertises a next page: the walk must stop at the
+  // declared cap and say so, because a truncated read is not evidence of health.
+  const endless = await pagedGithub(Array.from({ length: 40 }, () => ({ body: Array.from({ length: 100 }, () => ({ name: 'job', status: 'completed', conclusion: 'success' })) })))
+  try {
+    const client = sourceForToken('t', endless.url)
+    await assert.rejects(
+      () => client.listCheckRuns('o', 'r', 'abc123'),
+      (error: Error) => /truncat|page cap|incomplete/i.test(error.message),
+      'a walk that never ends must refuse rather than return a short list',
+    )
+    assert.equal(endless.requests.length, 10, 'the declared page cap bounds the walk')
+  } finally {
+    await endless.close()
+  }
+})
+
 test('#1241 AC: the port carries the read paths, the page walk and the transport headers', async () => {
   const github = await recordingGithub()
   try {

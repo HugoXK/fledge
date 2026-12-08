@@ -259,6 +259,11 @@ export function nextPagePath(linkHeader: string | null, apiBase: string): string
   return null
 }
 
+// #1728: the merge gate cannot tell a short read from a healthy one, so the walk
+// that feeds it is bounded. Ten pages of 100 is the declared bound; reaching it
+// is reported, never returned as a short list.
+const MERGE_INPUT_PAGE_CAP = 10
+
 export async function collectPages<T>(
   firstPath: string,
   apiBase: string,
@@ -582,16 +587,44 @@ export class GithubClient implements SourceProvider {
     }
   }
 
+  // #1728: the two reads the pre-merge check trusts are walked with the same
+  // parser `collectPages` uses, bounded, and they refuse rather than answer from
+  // a short list — `verifyPullRequest`'s existing catch turns the throw into a
+  // refusal, so a truncated read can never read as healthy.
+  private async collectMergeInput<T>(
+    firstPath: string,
+    label: string,
+    read: (path: string) => Promise<{ data: T[] | null; link: string | null }>,
+  ): Promise<T[]> {
+    const items: T[] = []
+    let path: string | null = firstPath
+    let pages = 0
+    while (path !== null) {
+      const page = await read(path)
+      pages += 1
+      if (Array.isArray(page.data)) items.push(...page.data)
+      path = nextPagePath(page.link, this.apiBase)
+      if (path !== null && pages >= MERGE_INPUT_PAGE_CAP) {
+        throw new GithubError(500, `${label} list is incomplete after ${MERGE_INPUT_PAGE_CAP} pages (${items.length}); the merge gate cannot trust a truncated read`)
+      }
+    }
+    return items
+  }
+
   async listCheckRuns(owner: string, name: string, ref: string): Promise<CheckRunInfo[]> {
-    const result = await this.request<{ check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> }>(
-      'GET',
+    return this.collectMergeInput<CheckRunInfo>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`,
+      'check run',
+      async (path) => {
+        const page = await this.requestWithHeaders<{ check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> }>('GET', path)
+        return {
+          data: Array.isArray(page.data.check_runs)
+            ? page.data.check_runs.map((run) => ({ name: run.name ?? 'check', status: run.status ?? 'unknown', conclusion: run.conclusion ?? null }))
+            : null,
+          link: page.link,
+        }
+      },
     )
-    return (result.check_runs ?? []).map((run) => ({
-      name: run.name ?? 'check',
-      status: run.status ?? 'unknown',
-      conclusion: run.conclusion ?? null,
-    }))
   }
 
   async getCombinedStatus(owner: string, name: string, ref: string): Promise<{ state: string; count: number }> {
@@ -731,17 +764,19 @@ export class GithubClient implements SourceProvider {
   }
 
   async listReviews(owner: string, name: string, number: number): Promise<ReviewInfo[]> {
-    const result = await this.request<Array<{ state?: string; user?: { login?: string }; submitted_at?: string }>>(
-      'GET',
+    return this.collectMergeInput<ReviewInfo>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/reviews?per_page=100`,
+      'review',
+      async (path) => {
+        const page = await this.requestWithHeaders<Array<{ state?: string; user?: { login?: string }; submitted_at?: string }>>('GET', path)
+        return {
+          data: Array.isArray(page.data)
+            ? page.data.map((review) => ({ state: review.state ?? 'COMMENTED', user: review.user?.login ?? '', submittedAt: review.submitted_at ?? '' }))
+            : null,
+          link: page.link,
+        }
+      },
     )
-    return Array.isArray(result)
-      ? result.map((review) => ({
-          state: review.state ?? 'COMMENTED',
-          user: review.user?.login ?? '',
-          submittedAt: review.submitted_at ?? '',
-        }))
-      : []
   }
 
   async listOpenPullRequests(owner: string, name: string, maxPages = 3): Promise<Array<{ number: number; url: string; title: string; body: string; head: string; base: string }>> {
