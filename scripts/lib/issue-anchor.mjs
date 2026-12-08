@@ -16,10 +16,17 @@
 // The four rules, and nothing else:
 //
 //   1. Only text outside fenced code blocks is scanned. A card that quotes a
-//      gate line, a stack trace or an API response must not be judged on it.
-//   2. `path:line` and `path:start-end` are collected, path first. A path the
-//      same line declares new (`add`, `adds`, `create`, `new`, `introduce`) is
-//      skipped, because a card that adds a file cites it before it exists.
+//      gate line, a stack trace or an API response must not be judged on it. A
+//      fence with no closing line is a typo, not an assertion that the rest of
+//      the body is code, so the lines after it are still prose and still judged
+//      (`#1771`: one missing ``` used to switch the whole scan off silently).
+//   2. `path:line` and `path:start-end` are collected, path first. A citation
+//      whose path the text right beside it declares created (`adds
+//      \`path:line\``, `creates `path:line``) is skipped, because a card that
+//      adds a file cites it before it exists. The verb has to sit on the
+//      citation, not anywhere on the line: the word `new` in ordinary prose
+//      ("the new tip cites …") exempted every citation on that line before
+//      `#1771`, which is how a stale path reached `ok`.
 //   3. The path resolves exactly at the sha, else as exactly one path ending
 //      with `/<path>`. Zero matches is a stale anchor; more than one is a note
 //      and never a verdict, because guessing is how a gate cries wolf.
@@ -29,20 +36,29 @@
 const FENCE = /^\s*(```|~~~)/
 const PIN = /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/i
 const ANCHOR = /([A-Za-z0-9_./-]*[A-Za-z0-9_/-]\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?/g
-const DECLARES_NEW = /\b(add|adds|create|new|introduce)\b/i
+// The creation verb plus an optional opening backtick, ending exactly at the
+// citation: `adds \`path:line\`` and `creates path:line` declare a file, while
+// `the new tip cites path:line` only mentions one.
+const DECLARES_NEW = /(?:^|\s)(?:add|adds|create|creates|introduce|introduces)\s+`?$/i
 
 // Lines outside fenced blocks. The fence lines themselves are dropped with the
-// block they open or close.
+// block they open or close. An unclosed fence keeps its lines: a body with one
+// ``` too few is a typo, and dropping the rest of the card silently is the
+// fail-open this function used to have (`#1771`).
 export function unfencedLines(body) {
   const lines = []
   let fenced = false
+  let pending = null
   for (const line of String(body ?? '').split(/\r?\n/)) {
     if (FENCE.test(line)) {
       fenced = !fenced
+      pending = fenced ? [] : null
       continue
     }
-    if (!fenced) lines.push(line)
+    if (fenced) pending.push(line)
+    else lines.push(line)
   }
+  if (pending !== null) lines.push(...pending)
   return lines
 }
 
@@ -62,13 +78,14 @@ export function pinOf(body) {
 export function anchorsOf(body) {
   const anchors = []
   for (const line of unfencedLines(body)) {
-    if (DECLARES_NEW.test(line)) continue
     for (const match of line.matchAll(ANCHOR)) {
       const path = match[1] ?? ''
       const start = Number(match[2] ?? '')
       const end = match[3] === undefined ? null : Number(match[3])
       if (path === '' || !Number.isInteger(start) || start < 1) continue
       if (end !== null && (!Number.isInteger(end) || end < 1)) continue
+      const before = line.slice(0, match.index ?? 0)
+      if (DECLARES_NEW.test(before)) continue
       anchors.push({ path, start, end, ref: end === null ? `${path}:${String(start)}` : `${path}:${String(start)}-${String(end)}` })
     }
   }

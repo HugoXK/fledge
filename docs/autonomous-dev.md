@@ -415,8 +415,14 @@ segments minus the trailing empty one. It replaces `ok` and nothing else, so a
 stale PASS, a CHANGES, a `hold` and a missing PASS all keep their own line and
 gain one stderr note per unresolved citation (at most five). Two things it
 deliberately does not do: a bare name that matches several paths is a note and
-never a verdict, and a citation inside a fenced block or on a line that declares
-the file new is not scanned. It cannot tell that a real line now holds a
+never a verdict, and a citation inside a closed fenced block is not scanned.
+The creation skip is per citation, not per line: a path the text right beside it
+declares created (`adds \`path:line\``, `creates path:line`) is skipped because
+a card cites a file before it exists, while the word `new` in ordinary prose
+("the new tip cites …") exempts nothing — before `#1771` it exempted every
+citation on its line, so a stale path reached `ok`. A fence with one ``` too few
+is a typo, not a claim that the rest of the body is code: the lines after an
+unclosed fence are still scanned, where they used to be dropped silently. It cannot tell that a real line now holds a
 different function — the premise stays a human catch, as `docs/autonomous-dev.md`
 already says of the review itself.
 
