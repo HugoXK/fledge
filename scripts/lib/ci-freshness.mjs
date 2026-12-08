@@ -86,6 +86,24 @@ export function parseGateChange(log) {
 }
 
 /**
+ * The recovery paths the refusal summary names, in order. The summary and the
+ * policy paragraph in `docs/autonomous-dev.md` carry exactly this set, and
+ * `test/ciOkFreshnessRecovery.test.ts` binds them so neither can drift again
+ * (#1719).
+ */
+export const RECOVERY_PATHS = ['a push to a new head', 'a close/reopen', 'an empty commit']
+
+/**
+ * The sentence that closes a refusal summary (#1719). All three paths work the
+ * same way: each starts a new `CI` run at the head, and `ci-ok-publish.yml` turns
+ * that run into a verdict naming the base current at that run, so the sweep's red
+ * is replaced by a fresh green. An empty commit is a push and clears it like any
+ * other new head — nothing compares trees or commit counts.
+ */
+export const RECOVERY_SUMMARY =
+  'Published by the push-to-main sweep (#1338); a push to a new head, a close/reopen or an empty commit clears it: each starts a fresh CI run judged against the base current at that moment.'
+
+/**
  * The check-run body the sweep publishes at the unchanged head. It is a `ci-ok`
  * verdict (policy line included) so the required context turns red on the old
  * green; no new required id is introduced.
@@ -105,7 +123,7 @@ export function freshnessPayload({ headSha, policy, refusal }) {
         '',
         'reason: stale-freshness',
         `head: ${headSha}`,
-        'Published by the push-to-main sweep (#1338); a new push or a close/reopen clears it, not an empty commit.',
+        RECOVERY_SUMMARY,
       ].join('\n'),
     },
   }

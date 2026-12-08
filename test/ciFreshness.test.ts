@@ -60,7 +60,7 @@ test('the git log line of the gate change resolves to its commit, instant and fi
 })
 
 test('the published payload carries the exact refusal line under the current policy', async () => {
-  const { freshnessPayload } = await import('../scripts/lib/ci-freshness.mjs')
+  const { freshnessPayload, RECOVERY_SUMMARY } = await import('../scripts/lib/ci-freshness.mjs')
   const refusal = freshnessRefusal(STALE)
   assert.ok(refusal !== null, 'the recorded case is stale')
   const payload = freshnessPayload({ headSha: '4ea3de4435050335476729246c45e2dc3acc4a9e', policy: { text: 'policy: required=abc gate=' + 'a'.repeat(40) }, refusal })
@@ -69,6 +69,7 @@ test('the published payload carries the exact refusal line under the current pol
   assert.match(payload.output.summary, /policy: required=abc gate=a{40}/)
   assert.ok(payload.output.summary.includes(refusal), 'the summary carries the exact line')
   assert.match(payload.output.summary, /reason: stale-freshness/)
+  assert.equal(payload.output.summary.split('\n').at(-1), RECOVERY_SUMMARY, '#1719: the recovery clause is the shared sentence')
 })
 
 test('#1344: a verdict that names no judged base is refused instead of assumed fresh', () => {

@@ -1,0 +1,1 @@
+A stale `ci-ok` now says what actually clears it: a push to a new head, a close/reopen, or an empty commit. All three start the same fresh `CI` run, so none can be refused by a rule that never compared trees, and the refusal summary and `docs/autonomous-dev.md` now state that same set instead of the earlier claim that an empty commit could not clear a red.

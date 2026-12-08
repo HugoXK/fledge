@@ -12,6 +12,12 @@ export interface GateChangeError {
 
 export const GATE_PATHS: string[]
 
+/** The recovery paths the refusal summary and docs/autonomous-dev.md name (#1719). */
+export const RECOVERY_PATHS: string[]
+
+/** The sentence that closes a refusal summary; it names every RECOVERY_PATHS entry. */
+export const RECOVERY_SUMMARY: string
+
 export function freshnessRefusal(input: {
   checkName?: string
   startedAt?: string | null
