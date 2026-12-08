@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { REQUIRED_JOBS } from '../scripts/ci-ok.mjs'
-import { verdict } from '../scripts/lib/ci-ok-run.mjs'
+import { acceptedLines, verdict } from '../scripts/lib/ci-ok-run.mjs'
 import {
   AGGREGATE_JOB,
   GATE_COMPARE_ALLOWED_KEYS,
@@ -724,4 +724,63 @@ test('#1321: the aggregate\u2019s evaluator step still refuses a `shell:` change
   const text = result.problems.join('\n')
   assert.match(text, new RegExp(`\`${AGGREGATE_JOB}\``), 'the refusal names the aggregate job')
   assert.match(text, /`steps:`/, 'the refusal names the step list it would rewrite')
+})
+
+
+// #1764: the comparator accepted exactly one `uses:` change, so a dependabot
+// action-pin bump on a required step is green while every neighbouring shape
+// stays refused. The pin shape, the action repository allowlist and the full-sha
+// rule are the ones `scripts/lib/action-pins.mjs` already enforces on the head
+// tree — this allowance reuses that data rather than restating it, so a review
+// of the allowlist still governs what can be bumped.
+const ACTIONLINT_220 = '3d39aea434753780c3b3d4a1a31c854b4dbf49d7'
+const ACTIONLINT_230 = 'b2c081142d48083ced1b35912160cab58b91b816'
+
+test('#1764: an allowlisted action pin bump on a required step is accepted and named', () => {
+  assert.match(ci, new RegExp(ACTIONLINT_220), 'the checked-in workflow pins actionlint at v2.2.0')
+  const head = ci.replace(ACTIONLINT_220, ACTIONLINT_230)
+  const result = compareGate({ base: ci, head })
+  assert.equal(result.ok, true, 'same action, both pins 40-hex, allowlisted, the rest of the step identical')
+  assert.equal(result.accepted.length, 1, 'the allowance is reported once, not per comparison pass')
+  const line = result.accepted[0]!
+  assert.match(line, /workflow-lint/, 'the accepted line names the required job')
+  assert.match(line, /step 5/, 'the accepted line names the step position the refusal would have named')
+  assert.match(line, new RegExp(ACTIONLINT_220), 'the accepted line names the old pin')
+  assert.match(line, new RegExp(ACTIONLINT_230), 'the accepted line names the new pin')
+  assert.equal(compareGate({ base: ci, head }).problems.length, 0, 'an accepted change is not also a problem')
+})
+
+test('#1764: the pin-bump allowance refuses every neighbouring shape', () => {
+  const renamed = ci.replace(`raven-actions/actionlint@${ACTIONLINT_220}`, `acme/actionlint@${ACTIONLINT_230}`)
+  const renamedResult = compareGate({ base: ci, head: renamed })
+  assert.equal(renamedResult.ok, false, 'an action repository outside the allowlist is not a pin bump')
+  assert.match(renamedResult.problems.join('\n'), /`uses:`/, 'the refusal still names the key that differs')
+  assert.equal(renamedResult.accepted.length, 0, 'a refusal carries no accepted line')
+
+  const unpinned = ci.replace(ACTIONLINT_220, 'v2.3.0')
+  const unpinnedResult = compareGate({ base: ci, head: unpinned })
+  assert.equal(unpinnedResult.ok, false, 'a tag instead of a full sha is not a pin bump')
+
+  const bareSha = ci.replace(`${ACTIONLINT_220} # v2.2.0`, ACTIONLINT_230)
+  const bareShaResult = compareGate({ base: ci, head: bareSha })
+  assert.equal(bareShaResult.ok, false, 'the trailing tag comment is part of the accepted shape')
+
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_220} # v2.2.0`
+  assert.match(ci, new RegExp(pinnedLine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the fixture pins the actionlint step at eight spaces')
+  const extraKey = ci.replace(pinnedLine, `${pinnedLine.replace(ACTIONLINT_220, ACTIONLINT_230)}\n        if: false`)
+  const extraKeyResult = compareGate({ base: ci, head: extraKey })
+  assert.equal(extraKeyResult.ok, false, 'every other byte of the step still has to match')
+  assert.equal(extraKeyResult.accepted.length, 0, 'a step that gains a key is not a pin bump')
+  assert.match(
+    extraKeyResult.problems.join('\n'),
+    /`uses:` on step 5/,
+    'the first differing key is the pin itself, so the refusal names `uses:`; the allowance is what would have to ignore it',
+  )
+})
+
+test('#1764: accepted comparison lines are logged as ci-ok lines, never as a verdict', () => {
+  assert.deepEqual(acceptedLines(undefined), [], 'no comparison means no accepted line')
+  assert.deepEqual(acceptedLines({}), [], 'a comparison without the field is not an error')
+  const line = 'accepts `uses:` on step 5 of required job `workflow-lint`: a 1 -> 2'
+  assert.deepEqual(acceptedLines({ accepted: [line] }), [`ci-ok: ${line}`], 'the log line is prefixed, so a reader can tell it apart from a problem')
 })

@@ -64,6 +64,7 @@ import { REQUIRED_JOBS } from './ci-ok.mjs'
 import { policyIdentity } from './lib/ci-ok-refresh.mjs'
 import { allGateChanges } from './lib/ciChanges.mjs'
 import {
+  acceptedLines,
   checkRunPayload,
   lostItsBase,
   mergedPullRequestOf,
@@ -252,6 +253,7 @@ async function gateComparison(run) {
   return compareGate({ base, head, required: REQUIRED_JOBS })
 }
 
+
 async function publish(payload) {
   if (DRY_RUN) {
     console.log(JSON.stringify(payload, null, 2))
@@ -325,6 +327,7 @@ async function main() {
   const gateSha = gateBlob()
   const policy = gateSha === '' ? undefined : policyIdentity({ required: REQUIRED_JOBS, gateSha })
   let result
+  let accepted = []
   // Hoisted above the `try` because the payload below reads it, and a value
   // declared inside the block is not in scope there (the second `ReferenceError`
   // of the same class as the missing import in `ci-ok-refresh.mjs`). The call
@@ -343,6 +346,7 @@ async function main() {
     // the base tree. Silence never passes: `ok` is the conjunction.
     if (run.event === 'pull_request') {
       const comparison = await gateComparison(run)
+      accepted = acceptedLines(comparison)
       result = {
         needs: result.needs,
         lines: [...result.lines, ...comparison.lines],
@@ -368,9 +372,11 @@ async function main() {
   await publish(decision.payload)
   console.log(`ci-ok-run: ${decision.payload.conclusion} at ${decision.payload.head_sha} (${decision.payload.output.title})`)
   for (const line of result.lines) console.log(line)
+  for (const line of accepted) console.log(line)
   for (const problem of result.problems) console.error(problem)
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await main()
 }
+

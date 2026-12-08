@@ -23,6 +23,9 @@ export declare function checkWorkflow(text: string, file: string, allowlist?: st
 export declare function scanWorkflows(dir: string, allowlist?: string[]): ActionPinReport
 
 /** Where the reviewed list lives, relative to the repository root. */
+/** The one reference shape both this gate and the comparator accept (#1764). */
+export declare const PINNED: RegExp
+
 export declare const ALLOWLIST_FILE: string
 
 /** Resolves the list next to this module, so a base-branch copy reads its own. */
@@ -90,3 +93,4 @@ export declare const STRANGER_EVENT_ASSOCIATION: Record<string, string>
 export declare function checkActorGates(text: string, file: string): ActorGateFinding[]
 
 export declare function scanActorGates(dir: string): ActorGateReport
+

@@ -76,6 +76,13 @@ export declare function needsFromJobs(jobs: FinishedJob[], required?: string[]):
  *  publisher creates no check run. */
 export declare function pendingRequired(needs: Record<string, JobResult> | null | undefined | unknown, required?: string[]): string[]
 export declare function verdict(input: AggregateInput): AggregateVerdict
+
+/**
+ * The log lines a workflow comparison's accepted changes contribute (#1764).
+ * A comparison without the field yields an empty list, so an older caller keeps
+ * working; the lines never reach the check run's title or summary.
+ */
+export declare function acceptedLines(comparison?: { accepted?: string[] } | null): string[]
 export declare function baseShas(run: FinishedRun | null): string[]
 export declare function lostItsBase(run: FinishedRun | null): boolean
 export declare function mergedPullRequestOf(candidate: unknown): MergedPullRequest | null
@@ -99,3 +106,4 @@ export declare function checkRunPayload(input: {
    *  instead of inferring from a title. */
   policy?: { requiredHash: string; gateSha: string; text: string }
 }): CheckRunPayload
+
