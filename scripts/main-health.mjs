@@ -15,7 +15,7 @@
 // duplicate on the next red run.
 
 import { execFileSync } from 'node:child_process'
-import { alertIssueCreateArgs, apply, decision, failingJobsFrom, issueListArgs, reporterAlertIssue } from './lib/main-health.mjs'
+import { alertIssueCreateArgs, apply, decision, failingJobsFrom, headRefArgs, issueListArgs, MAIN_REF, reporterAlertIssue } from './lib/main-health.mjs'
 
 function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8' }).trim()
@@ -36,6 +36,12 @@ function runUrlOf(repository, serverUrl, runId) {
 
 async function main() {
   const repository = process.env.GITHUB_REPOSITORY ?? ''
+  const ref = process.env.GITHUB_REF ?? ''
+  // #1752: the branch, not the run, decides whether this report still applies;
+  // it is read before anything is written so a stale run's decision is "none".
+  // Off the default branch there is no read at all, the same rule the alert path
+  // follows: a report about another ref is not a reason to spend a `gh` call.
+  const headSha = ref === MAIN_REF ? gh(headRefArgs(repository)) : ''
   const needs = readNeeds()
   // #1273 renamed the in-run aggregate; the `needs` key moves with the job id.
   const aggregate = needs['ci-ok-head']
@@ -47,8 +53,9 @@ async function main() {
   const result = decision({
     conclusion: String(aggregate?.result ?? ''),
     eventName: process.env.GITHUB_EVENT_NAME ?? '',
-    ref: process.env.GITHUB_REF ?? '',
+    ref: ref,
     sha: process.env.GITHUB_SHA ?? '',
+    headSha: headSha,
     failingJobs,
     runUrl: runUrlOf(repository, process.env.GITHUB_SERVER_URL ?? '', process.env.GITHUB_RUN_ID ?? ''),
     openTrackers,
