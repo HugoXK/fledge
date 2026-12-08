@@ -1031,12 +1031,15 @@ carries no judged start or no judged base is refused by name. The comparison is 
 fail-closed (no judged run start, an unreadable base or an unresolvable commit
 refuses with its own line), and the sweep needs the default branch's history for it
 (`fetch-depth: 0`).
-A stale head is cleared by a push or a close/reopen; an empty commit does not
-clear it. The sweep is idempotent (its own red already names the current
-policy), skips drafts and heads whose CI has not finished, and writes nothing but
-check runs: it pushes no branch, merges nothing and changes no file. A pull
-request that carries a superseded verdict is fixed by a new commit, which starts a
-fresh `CI` run and a fresh verdict — not by silencing the red.
+A stale head is cleared by a push to a new head, by a close/reopen, or by an empty
+commit: each starts a new `CI` run at the head, and the verdict it publishes is
+judged against the base current at that run, so the sweep's red is replaced by a
+fresh green. No code path compares trees or commit counts, so an empty commit
+clears exactly like any other push. The sweep is idempotent (its own red already
+names the current policy), skips drafts and heads whose CI has not finished, and
+writes nothing but check runs: it pushes no branch, merges nothing and changes no
+file. A pull request that carries a superseded verdict is fixed by a new commit,
+which starts a fresh `CI` run and a fresh verdict — not by silencing the red.
 
 The policy line arrived after the publisher had already written verdicts, so the
 sweep also reads the legacy shape: a completed `ci-ok` with no policy line but with
