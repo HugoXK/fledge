@@ -10,9 +10,12 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { closeFrozenIssue, listScopedIssues, tick } from '../scripts/freeze-guard.mjs'
 
 const WRITER = 'HugoXK'
@@ -241,7 +244,7 @@ test('closing a card adds the freeze label instead of replacing the label set', 
   )
 })
 
-test('a failed label write aborts the close, leaving a labelled open card instead of an unlabelled closed one', async () => {
+test('a failed label write aborts the close: the card keeps its comment and stays open, unlabelled', async () => {
   const calls: string[] = []
   const call = async (method: string, path: string) => {
     calls.push(`${method} ${path}`)
@@ -300,4 +303,117 @@ test('a list that fills the last page it may read refuses instead of acting on a
       }),
     /refusing to act on a truncated read/,
   )
+})
+
+// The CLI is the half no test above executed, which is how `ci-ok-refresh.mjs`
+// shipped a `main()` that called a function it never imported (#1491's review).
+// These spawn the real entry point; the API is a loopback server, so nothing
+// here touches the network.
+
+const scriptPath = fileURLToPath(new URL('../scripts/freeze-guard.mjs', import.meta.url))
+
+function runCli(args: string[], env: Record<string, string> = {}, path = scriptPath) {
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(process.execPath, [path, ...args], {
+      env: { ...process.env, GITHUB_TOKEN: 'test-token', ...env },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString()
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString()
+    })
+    child.on('close', (code) => resolve({ code, stdout, stderr }))
+  })
+}
+
+async function fakeApi(scopeStart = '2026-12-04T02:00:00Z') {
+  const requests: Array<{ method: string; url: string }> = []
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method ?? '', url: req.url ?? '' })
+    const path = req.url ?? ''
+    const answer =
+      path.startsWith('/user')
+        ? { login: 'Fledge Platform Dev-1' }
+        : path.startsWith('/search/issues')
+          ? {
+              items: [
+                { number: 7, created_at: scopeStart, title: 'in scope' },
+                { number: 8, created_at: '2026-12-01T00:00:00Z', title: 'before the freeze' },
+              ],
+            }
+          : {}
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(answer))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const address = server.address()
+  const port = typeof address === 'object' && address !== null ? address.port : 0
+  return {
+    requests,
+    base: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
+}
+
+test('the CLI prints its usage and exits 2 when it has no --scope', async () => {
+  const run = await runCli([])
+  assert.equal(run.code, 2)
+  assert.match(run.stderr, /usage: node scripts\/freeze-guard\.mjs --scope/)
+})
+
+// The entry guard used to compare `import.meta.url` with a hand-built
+// `file://${path}`, which stops matching when the path has a space or is a
+// symlink — the process then exited 0 having done nothing, which a cron entry
+// would read as success forever.
+test('the CLI reaches main() when its path has a space in it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'freeze-guard-cli-'))
+  const spaced = join(dir, 'sp ace')
+  mkdirSync(spaced)
+  const copy = join(spaced, 'freeze-guard.mjs')
+  copyFileSync(scriptPath, copy)
+  const run = await runCli([], {}, copy)
+  assert.equal(run.code, 2, 'a path with a space still reaches main()')
+  assert.match(run.stderr, /usage:/)
+})
+
+test('the CLI reaches main() when it is started through a symlink', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'freeze-guard-link-'))
+  const link = join(dir, 'freeze-guard-link.mjs')
+  symlinkSync(scriptPath, link)
+  const run = await runCli([], {}, link)
+  assert.equal(run.code, 2, 'a symlinked path still reaches main()')
+  assert.match(run.stderr, /usage:/)
+})
+
+test('the CLI exits 1 and reports the unreadable scope when the file is missing', async () => {
+  const api = await fakeApi()
+  try {
+    const missing = join(mkdtempSync(join(tmpdir(), 'freeze-guard-missing-')), 'freeze.json')
+    const run = await runCli(['--scope', missing], { GITHUB_API_URL: api.base })
+    assert.equal(run.code, 1)
+    assert.match(run.stdout, /scope unreadable:/)
+  } finally {
+    await api.close()
+  }
+})
+
+test('the CLI with --dry-run closes nothing and writes nothing', async () => {
+  const api = await fakeApi()
+  try {
+    const path = scopeFile(scope(['fledge']))
+    const run = await runCli(['--scope', path, '--dry-run'], { GITHUB_API_URL: api.base })
+    assert.equal(run.code, 0)
+    assert.match(run.stdout, /dry-run: would close fledge#7/)
+    assert.doesNotMatch(run.stdout, /dry-run: would close fledge#8/, 'a card from before the freeze is not closed')
+    assert.deepEqual(
+      api.requests.filter((request) => request.method === 'POST' || request.method === 'PATCH'),
+      [],
+      'a dry run issues no write',
+    )
+  } finally {
+    await api.close()
+  }
 })

@@ -13,7 +13,8 @@
 // is in that same list. A caller may run `tick()` a thousand times in one
 // process and never see a cached scope.
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 export const FREEZE_LABEL = 'freeze:new-issue'
 
@@ -41,7 +42,9 @@ function parseScope(text, path) {
   if (!Array.isArray(repos) || repos.some((repo) => typeof repo !== 'string')) {
     throw new Error(`${path} has no usable repo list; nothing was closed`)
   }
-  return { start, end: typeof end === 'string' ? end : null, repos }
+  // A file that names one repo twice would query it twice, and the second close
+  // would comment a second time on an already-closed card.
+  return { start, end: typeof end === 'string' ? end : null, repos: [...new Set(repos)] }
 }
 
 // #1486: the scope line is printed before any close and repeated in the close
@@ -107,9 +110,15 @@ export async function tick({ scopePath, listIssues, closeIssue, writer, log = ()
 // One close, three writes, and the last two must not be merged into one call:
 // `PATCH /issues/{n}` treats `labels` as the whole set, so sending the freeze
 // label there would strip `bug`/`area:`/`priority:` from a card this guard only
-// meant to annotate (#1486's card still had to be reopened by hand). The label
-// goes on first, so a failed close leaves a labelled open card — the visible,
-// recoverable direction.
+// meant to annotate (#1486's card still had to be reopened by hand).
+//
+// The order is comment, then label, then close, and it is only partly
+// recoverable: a failure after the comment leaves the card open, so the next tick
+// comments on it a second time before it closes. The alternative — label first,
+// then comment, then close — fails the other way, leaving a labelled card whose
+// record does not say why. The guard does not read a card's comments to skip one
+// it already annotated, so that duplicate comment is the cost of never closing a
+// card without a record of why.
 export async function closeFrozenIssue({ call, owner, repo, number, comment, label = FREEZE_LABEL }) {
   const target = `/repos/${owner}/${repo}/issues/${number}`
   const posted = await call('POST', `${target}/comments`, { body: comment })
@@ -208,7 +217,22 @@ async function main(argv) {
   return result.error === null ? 0 : 1
 }
 
-if (process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`) {
+// Node resolves a module's real path, so `import.meta.url` is the target of a
+// symlink and a percent-encoded URL: comparing it with a hand-built
+// `file://${argv[1]}` stops matching when the path has a space or is reached
+// through a symlink, and the guard would exit 0 having done nothing. Both sides
+// are compared as real paths, which is the one form the URL escaping and the
+// symlink cannot change.
+function isEntryPoint(argvPath) {
+  if (argvPath === undefined) return false
+  try {
+    return realpathSync(argvPath) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isEntryPoint(process.argv[1])) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (error) => {
