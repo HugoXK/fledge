@@ -1,0 +1,1 @@
+When a provider reports cached tokens in both `prompt_tokens_details.cached_tokens` and `prompt_cache_hit_tokens`, the larger count is now charged at the cached price instead of all input tokens being billed at the full input price.
