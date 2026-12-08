@@ -63,6 +63,11 @@ export interface ClockState {
   state: ClockStateName
 }
 
+// #1738: a runaway guard for the repository walk, not a ceiling the read may
+// silently stop at — reaching it refuses the list. 100 pages of 100 is 10,000
+// repositories in one installation.
+const INSTALLATION_REPO_PAGE_CEILING = 100
+
 export class GithubApp {
   private key: string | null = null
   private skewAt = 0
@@ -312,20 +317,39 @@ export class GithubApp {
     }
   }
 
+  // #1738: the picker (`GET /repos/new`) and the add route (`POST /repos/app`)
+  // read this list, and a fixed ten-page ceiling handed them 1000 of an
+  // installation's 1200 repositories with no sign the list was short — the user
+  // was told the App could not reach a repository it holds. The walk now stops on
+  // the short page GitHub sends, and the `total_count` every page carries is the
+  // check: a read that ends short of it is refused rather than returned as if it
+  // were the whole installation. `INSTALLATION_REPO_PAGE_CEILING` is a runaway
+  // guard, not a cap: reaching it throws instead of answering with 10,000 rows.
   async installationRepos(id: number): Promise<InstallationRepo[]> {
     const token = await this.installationToken(id)
     const repos: InstallationRepo[] = []
-    for (let page = 1; page <= 10; page += 1) {
-      const result = await this.request<{ total_count: number; repositories: RepoPayload[] }>('GET', `/installation/repositories?per_page=100&page=${page}`, token)
-      if (result === null) break
-      repos.push(...result.repositories.map((repo) => ({
+    let totalCount: number | null = null
+    for (let page = 1; page <= INSTALLATION_REPO_PAGE_CEILING; page += 1) {
+      const result = await this.request<{ total_count?: number; repositories?: RepoPayload[] }>('GET', `/installation/repositories?per_page=100&page=${page}`, token)
+      // `request` answers null only for an allowed 404, which this read does not
+      // allow; the branch is here so a future caller cannot get a short list from it.
+      if (result === null) throw new GithubError(500, `installation ${id} repository list is unavailable`)
+      if (typeof result.total_count === 'number' && Number.isFinite(result.total_count) && result.total_count > 0) totalCount = result.total_count
+      const batch = Array.isArray(result.repositories) ? result.repositories : []
+      repos.push(...batch.map((repo) => ({
         fullName: repo.full_name,
         owner: repo.owner.login,
         name: repo.name,
         private: repo.private,
         defaultBranch: repo.default_branch,
       })))
-      if (result.repositories.length < 100) break
+      if (batch.length < 100) break
+      if (page === INSTALLATION_REPO_PAGE_CEILING) {
+        throw new GithubError(500, `installation ${id} repository list is incomplete after ${INSTALLATION_REPO_PAGE_CEILING} pages (${repos.length} read)`)
+      }
+    }
+    if (totalCount !== null && repos.length < totalCount) {
+      throw new GithubError(500, `installation ${id} repository list is incomplete: read ${repos.length} of ${totalCount}`)
     }
     return repos
   }

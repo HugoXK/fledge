@@ -94,6 +94,10 @@ export interface MergedPullRequest extends OpenPullRequest {
 export type DuplicateOutcome =
   | { kind: 'open-pr'; url: string }
   | { kind: 'already-fixed'; url: string; mergeCommitSha: string | null; mergedAt: string }
+  // #1736: the merged read stopped at its page cap without a match. The history
+  // older than the cap was never read, so "nothing landed" is not a fact this
+  // preflight can write — it admits the work and records that the check was partial.
+  | { kind: 'partial-history'; read: number }
 
 // The merged list costs one more read, so it is requested lazily: a duplicate that
 // is still open answers without it, and only work with nothing in flight pays for
@@ -108,13 +112,14 @@ export async function duplicateOutcome(
   issueNumber: number,
   repository: string,
   open: OpenPullRequest[],
-  merged: () => Promise<MergedPullRequest[]>,
+  merged: () => Promise<{ pulls: MergedPullRequest[]; complete: boolean }>,
   issueIsClosed: () => Promise<boolean>,
 ): Promise<DuplicateOutcome | null> {
   const inFlight = findDuplicatePullRequest(issueNumber, repository, open)
   if (inFlight !== null) return { kind: 'open-pr', url: inFlight.url }
-  const landed = findDuplicatePullRequest(issueNumber, repository, await merged())
-  if (landed === null) return null
+  const history = await merged()
+  const landed = findDuplicatePullRequest(issueNumber, repository, history.pulls)
+  if (landed === null) return history.complete ? null : { kind: 'partial-history', read: history.pulls.length }
   if (!(await issueIsClosed())) return null
   return { kind: 'already-fixed', url: landed.url, mergeCommitSha: landed.mergeCommitSha, mergedAt: landed.mergedAt }
 }

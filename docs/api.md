@@ -496,12 +496,13 @@ request is opened.
 A duplicate is one of two facts, and the preflight keeps them apart (#174). An
 open pull request means the work is in flight. If nothing is in flight, the same
 match is repeated over the merged pull requests
-(`GET /repos/:owner/:name/pulls?state=closed`, three pages, merged only), and a
+(`GET /repos/:owner/:name/pulls?state=closed`, merged only, following the `Link`
+header up to ten pages of 100), and a
 match there means the fix already landed: the caller gets
 `code: "ALREADY_FIXED"` instead, and the record names the evidence — the audit
 detail reads `already fixed by <pull request url> (<merge commit>)` and the event
 meta carries `outcome=already-fixed;pr=<url>;commit=<sha>`. The merged read costs up to
-three pages of 100, so it runs only when no open pull request matched, and the
+ten pages of 100, so it runs only when no open pull request matched, and the
 issue read happens only when a merged candidate matched. A pull
 request that was closed without merging is never evidence: it is dropped while
 the list is read.
@@ -512,6 +513,13 @@ itself decides: after a merged candidate matches, the preflight reads
 `GET /repos/:owner/:name/issues/:N` once and answers `ALREADY_FIXED` only when the
 issue is closed; an open issue lets the job through and records nothing, because
 a mention is not a fact.
+
+The merged read says whether it reached the end of the history (#1736). When the
+walk stops at its page cap without a match, the preflight does not write "nothing
+landed": the job is admitted — the check fails open by design — and the partial
+read is recorded instead, with the audit detail counting the closed pull requests
+it read and the event meta carrying `outcome=partial;read=<n>`. A complete walk
+that finds no match records nothing.
 
 The refusal never creates a job, so it has no job page; the banner on the
 repository page is where a maintainer reads it, and it names the pull request as a

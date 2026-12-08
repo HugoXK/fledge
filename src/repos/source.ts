@@ -70,7 +70,7 @@ export interface SourceProvider {
     name: string,
     maxPages?: number,
   ): Promise<Array<{ number: number; url: string; title: string; body: string; head: string; base: string }>>
-  listMergedPullRequests(owner: string, name: string, maxPages?: number): Promise<MergedPullRequest[]>
+  listMergedPullRequests(owner: string, name: string, maxPages?: number): Promise<{ pulls: MergedPullRequest[]; complete: boolean }>
   listMergedPullRequestsSince(
     owner: string,
     name: string,
