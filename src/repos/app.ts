@@ -1,7 +1,7 @@
 import { createHmac, createSign, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Config } from '../config.js'
-import { GithubError } from './github.js'
+import { collectPages, GithubError } from './github.js'
 import { log } from '../lib/log.js'
 
 export interface AppInstallation {
@@ -202,6 +202,11 @@ export class GithubApp {
   }
 
   private async request<T>(method: string, path: string, token: string, body?: unknown, allow404 = false): Promise<T | null> {
+    const page = await this.requestWithHeaders<T>(method, path, token, body, allow404)
+    return page === null ? null : page.data
+  }
+
+  private async requestWithHeaders<T>(method: string, path: string, token: string, body?: unknown, allow404 = false): Promise<{ data: T; link: string | null } | null> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const response = await fetch(`${this.config.github.apiBase}${path}`, {
         method,
@@ -217,7 +222,7 @@ export class GithubApp {
       })
       const text = await response.text()
       if (response.status === 404 && allow404) return null
-      if (response.ok) return (text === '' ? {} : JSON.parse(text)) as T
+      if (response.ok) return { data: (text === '' ? {} : JSON.parse(text)) as T, link: response.headers.get('link') }
       let message = text.slice(0, 300)
       try {
         const parsed = JSON.parse(text) as { message?: string }
@@ -235,6 +240,10 @@ export class GithubApp {
     return this.request<T>(method, path, await this.appJwt(), body, allow404)
   }
 
+  private async appRequestWithHeaders<T>(method: string, path: string, body?: unknown, allow404 = false): Promise<{ data: T; link: string | null } | null> {
+    return this.requestWithHeaders<T>(method, path, await this.appJwt(), body, allow404)
+  }
+
   async getApp(): Promise<{ id: number; slug: string; name: string }> {
     const app = await this.appRequest<{ id: number; slug: string; name: string }>('GET', '/app')
     if (app === null) throw new Error('GitHub App 不可用')
@@ -242,8 +251,11 @@ export class GithubApp {
   }
 
   async listInstallations(): Promise<AppInstallation[]> {
-    const list = await this.appRequest<InstallationPayload[]>('GET', '/app/installations?per_page=100')
-    return (list ?? []).map((item) => ({
+    const list = await collectPages<InstallationPayload>('/app/installations?per_page=100', this.config.github.apiBase, async (path) => {
+      const page = await this.appRequestWithHeaders<InstallationPayload[]>('GET', path)
+      return { items: page === null ? null : page.data, link: page?.link ?? null }
+    })
+    return list.map((item) => ({
       id: item.id,
       account: { login: item.account.login, type: item.account.type },
       repositorySelection: item.repository_selection,

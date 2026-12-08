@@ -1,0 +1,1 @@
+The user and app installation lists now follow GitHub's `Link: rel="next"` header instead of reading a single page, so a user with more than 100 installations is no longer refused as if their own installation did not belong to them and an unbound installation beyond the first page can still be bound.
