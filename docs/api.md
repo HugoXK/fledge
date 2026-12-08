@@ -493,20 +493,23 @@ A `Link` target is followed only when it stays on the configured API origin
 (#1754). The test is the parsed origin — scheme, host and port — not a string
 prefix, so `https://api.github.com.attacker.example/...`, a protocol-relative
 `//host/...` target and a non-`http(s)` scheme are all refused and end the walk.
-The request client resolves every path against the API base and refuses to send
-the GitHub token to any other origin; an API base that carries a path
+Both request clients — the user-token client and the App-JWT client — resolve
+every path against the API base and refuse to send a credential to any other
+origin; an API base that carries a path
 (`https://ghes.example/api/v3`) keeps it, so GitHub Enterprise still pages.
 
-Two reads feed the merge gate: check runs and reviews. A page whose payload is not
-the array the client maps is a failed read, not an empty page (#1756), so the gate
-cannot verify a pull request from a short set; the verification refuses and names
-the page it stopped on.
+Five walks refuse a page whose payload is not the array the client maps: the two
+reads that feed the merge gate (check runs and reviews, #1756), the two
+installation lists, and the workflow job list. Such a page is a failed read, not
+an empty page the walk may step past: the pre-merge check refuses and names
+the page it stopped on, the installation flows throw rather than answer ownership
+from a short set, and the job list cannot end a walk as complete.
 
-The workflow job list is read in pages of 100: failure-log intake reads two,
-release analysis and release tracking read three. A full last page means the list
-may continue, so the read reports `complete: false` (#1755) and each caller
-refuses rather than recording `no_failed_job`, analysing a run as green, or
-calling a release run green.
+The workflow job list is read in pages of 100; the failure-log intake, release
+analysis and release tracking each read three. A full last page means the list may
+continue, so the read reports `complete: false` (#1755) and each caller refuses
+rather than recording `no_failed_job`, analysing a run as green, or calling a
+release run green.
 
 ## Duplicate-work preflight
 

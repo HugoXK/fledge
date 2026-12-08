@@ -236,10 +236,9 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return truncated ? `${text}\n[log truncated at ${maxBytes} bytes]` : text
 }
 
-// #1728: the merge gate cannot tell a short read from a healthy one, so the walk
-// that feeds it is bounded. Ten pages of 100 is the declared bound; reaching it
-// is reported, never returned as a short list.
-const MERGE_INPUT_PAGE_CAP = 10
+// #1728/#1753: the merge gate cannot tell a short read from a healthy one, so
+// the walk that feeds it shares the ten-page bound of the paged walk.
+const MERGE_INPUT_PAGE_CAP = COLLECT_PAGES_CAP
 
 export class GithubClient implements SourceProvider {
   constructor(
@@ -308,7 +307,6 @@ export class GithubClient implements SourceProvider {
     throw new GithubError(500, 'GitHub request failed')
   }
 
-
   async getViewer(): Promise<ViewerInfo> {
     const user = await this.request<{ login: string; id: number }>('GET', '/user')
     return { login: user.login, id: user.id }
@@ -316,12 +314,14 @@ export class GithubClient implements SourceProvider {
 
   async listUserInstallations(): Promise<Array<{ id: number }>> {
     const { items, complete } = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
-      const page = await this.requestWithHeaders<Array<{ id: number }>>('GET', path)
-      return { items: Array.isArray(page.data) ? page.data : null, link: page.link }
+      const page = await this.requestWithHeaders<unknown>('GET', path)
+      // #1756 shape on the installation walk: a 2xx page that is not the array
+      // the client maps is a failed read, not an empty page the walk steps past.
+      if (!Array.isArray(page.data)) throw new GithubError(500, 'the user installation list page could not be mapped; ownership cannot be answered from a short read')
+      return { items: page.data as Array<{ id: number }>, link: page.link }
     })
-    // #1753: the ownership check in `src/app.ts` decides "this installation is
-    // not yours" from this list, so a walk that spent its cap must not answer as
-    // a short list — that read would refuse an installation the user does own.
+    // #1753: the ownership check in `src/app.ts` decides "not yours" from this
+    // list, so a spent cap must not answer as a short list.
     if (!complete) {
       throw new GithubError(500, `the user installation list is incomplete after ${COLLECT_PAGES_CAP} pages (${items.length}); refusing to answer ownership from a short list`)
     }
@@ -572,9 +572,8 @@ export class GithubClient implements SourceProvider {
     while (path !== null) {
       const page = await read(path)
       pages += 1
-      // #1756: a page the caller cannot map used to be skipped, ending the walk
-      // with a short list. A payload the client cannot read is a failed read, not
-      // an empty page: `verifyPullRequest` turns the throw into a refusal.
+      // #1756: a page the caller cannot map is a failed read, not an empty one;
+      // `verifyPullRequest` turns the throw into a refusal.
       if (!Array.isArray(page.data)) {
         throw new GithubError(500, `${label} list page ${pages} could not be mapped; the merge gate cannot trust a short read`)
       }
@@ -614,10 +613,8 @@ export class GithubClient implements SourceProvider {
   // The workflow-run payload names a run, not the job that failed. The job list
   // is the bounded bridge to a job id; `filter=latest` keeps a previous attempt
   // of a rerun out of the set.
-  // #1755: the list is bounded, so "the cap is spent" and "the run has no more
-  // jobs" must not be the same answer. A full last page means another page may
-  // exist; `complete: false` says so, and a caller that would otherwise report
-  // "no failed job" refuses instead.
+  // #1755: "the cap is spent" and "the run has no more jobs" must not be the
+  // same answer; a full last page means another page may exist.
   async listWorkflowJobs(owner: string, name: string, runId: number, maxPages = 2): Promise<{ jobs: WorkflowJobInfo[]; complete: boolean }> {
     if (!Number.isInteger(runId) || runId <= 0) throw new GithubError(400, 'invalid workflow run id')
     const jobs: WorkflowJobInfo[] = []
@@ -627,7 +624,10 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs/${runId}/jobs?filter=latest&per_page=100&page=${page}`,
       )
-      const batch = Array.isArray(result.jobs) ? result.jobs : []
+      // #1756 shape on the job list: a page that is not the array the client
+      // maps is a failed read, not an empty page that ends the walk as complete.
+      if (!Array.isArray(result.jobs)) throw new GithubError(500, `workflow run ${runId} job list page ${page} could not be mapped`)
+      const batch = result.jobs
       for (const job of batch) {
         if (typeof job.id !== 'number' || !Number.isInteger(job.id) || job.id <= 0) continue
         jobs.push({

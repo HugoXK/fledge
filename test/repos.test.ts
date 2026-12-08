@@ -348,6 +348,102 @@ test('#1753 a user installation list that always names another page stops at the
   }
 })
 
+// #1756 asked for the same rule on the other walks: a 2xx page the client
+// cannot map is a failed read there too, not an empty page the walk continues
+// past and later reports as a complete, short set.
+test('#1756 an installation or job page that is not an array is a failed read', async () => {
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url.startsWith('/user/installations')) {
+      json(response, 200, { message: 'not a list' }, { link: `<${base}/user/installations?per_page=100&page=2>; rel="next"` })
+      return
+    }
+    if (url.includes('/actions/runs/9/jobs')) {
+      json(response, 200, { message: 'not a job list' })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listUserInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /could not be mapped/.test(error.message),
+      'an installation page that is not the array is not an empty page',
+    )
+    await assert.rejects(
+      () => client.listWorkflowJobs('o', 'r', 9, 3),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /job list page 1 could not be mapped/.test(error.message),
+      'a jobs page that is not the array cannot end the walk as complete',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
+// #1753 on the App side: `listInstallations` walks with the App JWT, and its
+// spent cap and unmappable page must refuse exactly like the user-token twin
+// (#1756). Both halves share the same fake-key setup.
+test('#1753/#1756 the App installation walk refuses a spent cap and an unmappable page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-app-cap-'))
+  const keyPath = join(dir, 'app.pem')
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  writeFileSync(keyPath, privateKey)
+  let base = ''
+  const endless = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url === '/rate_limit') {
+      response.writeHead(200, { 'content-type': 'application/json', date: new Date().toUTCString() }).end('{}')
+      return
+    }
+    json(response, 200, appInstallationPage(1, 100), { link: `<${base}/app/installations?per_page=100&page=2>; rel="next"` })
+  })
+  base = endless.url
+  const configFor = (apiBase: string) => {
+    const config = testConfig()
+    return testConfig({
+      github: { ...config.github, apiBase },
+      githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
+    })
+  }
+  try {
+    const app = new GithubApp(configFor(endless.url))
+    await assert.rejects(
+      () => app.listInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /未读完/.test(error.message),
+      'a spent cap on the App list is not a complete list',
+    )
+
+    const unmappable = await startFakeServer((request, response) => {
+      const url = request.url ?? ''
+      if (url === '/rate_limit') {
+        response.writeHead(200, { 'content-type': 'application/json', date: new Date().toUTCString() }).end('{}')
+        return
+      }
+      json(response, 200, { message: 'not a list' })
+    })
+    try {
+      const other = new GithubApp(configFor(unmappable.url))
+      await assert.rejects(
+        () => other.listInstallations(),
+        (error: unknown) => error instanceof GithubError && error.status === 500 && /could not be mapped/.test(error.message),
+        'an App installation page that is not the array is not an empty page',
+      )
+    } finally {
+      await unmappable.close()
+    }
+  } finally {
+    await endless.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // #1756: the merge gate reads check runs and reviews through the same walk. A
 // page whose array is missing is a payload the client cannot read; skipping it
 // left a short set that answered as if the PR were clean.

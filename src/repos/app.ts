@@ -2,7 +2,7 @@ import { createHmac, createSign, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Config } from '../config.js'
 import { GithubError } from './github.js'
-import { COLLECT_PAGES_CAP, collectPages } from './githubPages.js'
+import { COLLECT_PAGES_CAP, apiUrlFor, collectPages } from './githubPages.js'
 import { log } from '../lib/log.js'
 
 export interface AppInstallation {
@@ -214,7 +214,11 @@ export class GithubApp {
 
   private async requestWithHeaders<T>(method: string, path: string, token: string, body?: unknown, allow404 = false): Promise<{ data: T; link: string | null } | null> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const response = await fetch(`${this.config.github.apiBase}${path}`, {
+      // #1754: the App JWT goes to the configured API origin and nowhere else,
+      // the same rule `GithubClient` follows; a `Link`-derived path cannot move it.
+      const target = apiUrlFor(this.config.github.apiBase, path)
+      if (target === null) throw new GithubError(500, `refusing to send the GitHub App token outside ${this.config.github.apiBase}`)
+      const response = await fetch(target, {
         method,
         headers: {
           authorization: `Bearer ${token}`,
@@ -258,8 +262,11 @@ export class GithubApp {
 
   async listInstallations(): Promise<AppInstallation[]> {
     const { items, complete } = await collectPages<InstallationPayload>('/app/installations?per_page=100', this.config.github.apiBase, async (path) => {
-      const page = await this.appRequestWithHeaders<InstallationPayload[]>('GET', path)
-      return { items: page === null ? null : page.data, link: page?.link ?? null }
+      const page = await this.appRequestWithHeaders<unknown>('GET', path)
+      // #1756 shape on the installation walk: a 2xx page that is not the array
+      // the client maps is a failed read, not an empty page the walk steps past.
+      if (page === null || !Array.isArray(page.data)) throw new GithubError(500, 'a GitHub App installation page could not be mapped; refusing to answer from a short read')
+      return { items: page.data as InstallationPayload[], link: page.link }
     })
     // #1753: a walk that spent its cap is not a complete installation list; the
     // selector and the ownership check must not be shown a short answer as if it
