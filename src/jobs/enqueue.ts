@@ -45,6 +45,23 @@ export async function duplicatePreflight(deps: EnqueueDeps, repo: RepoRow, goal:
       () => client.issueIsClosed(owner, name, issue),
     )
     if (outcome === null) return { ok: true }
+    // #1747: the open read stopped at its page cap, so "no pull request in flight"
+    // is not a fact this preflight can write. The work is admitted as before (this
+    // preflight fails open by design); the record says the open check was partial
+    // and how many rows it saw.
+    if (outcome.kind === 'partial-inflight') {
+      deps.store.audit(
+        repo.user_id,
+        'job.duplicate_work',
+        `${repository} issue #${issue} -> duplicate check partial: ${outcome.read} open pull requests read, the open list continues past the page cap`,
+      )
+      deps.store.event('job_duplicate_work', {
+        userId: repo.user_id,
+        repoId: repo.id,
+        meta: `issue=${issue};outcome=partial-inflight;read=${outcome.read}`.slice(0, 400),
+      })
+      return { ok: true }
+    }
     // #1736: the merged read stopped at its page cap, so the absence of a match is
     // not evidence that nothing landed. The work is still admitted — this preflight
     // fails open by design — and the record says the check was partial instead of

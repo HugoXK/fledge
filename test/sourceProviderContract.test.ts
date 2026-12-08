@@ -83,7 +83,7 @@ async function recordingGithub() {
   table.set('GET /repos/o/r/pulls/7/reviews?per_page=100', {
     body: [{ state: 'APPROVED', user: { login: 'reviewer' }, submitted_at: '2026-12-06T00:00:00Z' }],
   })
-  table.set('GET /repos/o/r/pulls?state=open&per_page=100&page=1', {
+  table.set('GET /repos/o/r/pulls?state=open&per_page=100', {
     body: [{ number: 3, html_url: 'https://github.com/o/r/pull/3', title: 'open', body: null, head: { ref: 'b' }, base: { ref: 'main' } }],
   })
   table.set('GET /repos/o/r/issues/9', { body: { state: 'closed' } })
@@ -231,7 +231,7 @@ test('#1241 AC: the port carries the read paths, the page walk and the transport
     assert.equal(reviews[0]?.state, 'APPROVED')
 
     const open = await port.listOpenPullRequests('o', 'r')
-    assert.equal(open[0]?.number, 3)
+    assert.equal(open.pulls[0]?.number, 3)
 
     assert.equal(await port.issueIsClosed('o', 'r', 9), true)
     await port.comment('o', 'r', 9, 'written')
@@ -249,7 +249,7 @@ test('#1241 AC: the port carries the read paths, the page walk and the transport
         'GET /repos/o/r/commits/abc123/check-runs?per_page=100',
         'GET /repos/o/r/commits/abc123/status',
         'GET /repos/o/r/pulls/7/reviews?per_page=100',
-        'GET /repos/o/r/pulls?state=open&per_page=100&page=1',
+        'GET /repos/o/r/pulls?state=open&per_page=100',
         'GET /repos/o/r/issues/9',
         'POST /repos/o/r/issues/9/comments',
       ],
