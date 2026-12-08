@@ -16,7 +16,7 @@
     "lint": "node scripts/lint-warnings.mjs src test scripts bridge",
     "arch:check": "node scripts/arch-boundaries.mjs",
     "test": "tsx --test test/*.test.ts",
-    "test:postgres": "tsx --test test/postgresMigrations.test.ts",
+    "test:postgres": "tsx --test --test-concurrency=1 test/postgresMigrations.test.ts test/dbContract.test.ts test/pgDialect.test.ts",
     "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-lines=84 --test-coverage-include='src/**' test/*.test.ts",
     "coverage:diff": "node scripts/coverage-diff.mjs",
     "check": "npm run lint && npm run typecheck && npm test && npm run build",

@@ -107,3 +107,19 @@ Two temptations were rejected before this decision was written.
 - `DATABASE_URL` is the only new configuration value; it is documented in
   `.env.example`, `docs/deploy.md` and this file, and it is not a secret by
   itself — the credential inside it is.
+
+## The adapter's placeholder translation (#1648)
+
+`src/db/postgres.ts` is the async sibling of the dialect port: `SqlDialect` is
+synchronous and `pg` has no synchronous API, so the adapter keeps the operation
+names and result shapes without `implements SqlDialect`, and the contract suite
+holds it to the same CRUD, transaction and constraint cases. `?` placeholders are
+translated once, in the adapter, by a scanner that skips `'…'`, `"…"`, `--`,
+`/*…*/` and `$tag$…$tag$` bodies — a `?` inside a LIKE pattern or a JSON document
+is not a parameter. `insertOrReplace()` is an `INSERT` prefix that the adapter
+completes with `ON CONFLICT (<primary key>) DO UPDATE`, the conflict target being
+read from `information_schema` rather than parsed out of the statement; a table
+with no primary key, and a statement that already carries `ON CONFLICT`, are
+refused by name instead of becoming SQL the server rejects. The adapter is not
+wired into startup: `guardPostgresStartup` still refuses, and starting the
+platform on Postgres remains the next slice.
