@@ -19,6 +19,19 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+  # #1769: a maintainer can ask for one head's verdict again. The scanner skips a
+  # red computed under the current policy for ever (`already-refreshed`), so a head
+  # whose judged run was rerun green — or whose run cannot be rerun at all — could
+  # only escape the red by a new commit, which voids every review PASS and every
+  # Owner approval row bound to the sha. The input is the head, not the run: the
+  # recompute reads the completed `CI` run at that head itself and refuses when
+  # there is none.
+  workflow_dispatch:
+    inputs:
+      head:
+        description: 'The 40-character head sha whose ci-ok verdict is recomputed'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -30,7 +43,11 @@ concurrency:
   # `scripts/ci-ok-run.mjs` skips a `cancelled` CI run because the run that
   # replaced it owns the verdict. The group serialises the two publishers of
   # one head so the check runs are created in completion order.
-  group: ci-ok-publish-${{ github.event.workflow_run.head_sha }}
+  # One verdict per head. The dispatch names its head in an input, so the group is
+  # keyed on the input when it exists and on the finished run's head otherwise; a
+  # group built only from `workflow_run` would collapse to one empty name on a
+  # dispatch and serialise unrelated heads against each other.
+  group: ci-ok-publish-${{ inputs.head || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -43,12 +60,29 @@ jobs:
       actions: read
       checks: write
     steps:
+      # A dispatch can write a check run on any head, so the actor is checked
+      # against the repository's collaborator permission before anything is read:
+      # `admin`, `maintain` or `write` are the people who may ask a gate to judge
+      # again. A `workflow_run` trigger has no actor to check — GitHub starts it.
+      - name: Only a maintainer or the Owner can ask for a recompute
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${ACTOR}/permission" --jq .permission)
+          case "$permission" in
+            admin|maintain|write) echo "actor ${ACTOR} may ask for a recompute (${permission})" ;;
+            *) echo "::error::${ACTOR} cannot ask for a ci-ok recompute (${permission})"; exit 1 ;;
+          esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # The git data under test: the head commit the finished run judged,
-          # with the history the base classifier diffs against. Nothing in this
-          # tree executes — every command below runs a path under `base/`.
-          ref: ${{ github.event.workflow_run.head_sha }}
+          # The git data under test: the head commit the finished run judged (or
+          # the head a dispatch named), with the history the base classifier
+          # diffs against. Nothing in this tree executes — every command below
+          # runs a path under `base/`.
+          ref: ${{ inputs.head || github.event.workflow_run.head_sha }}
           fetch-depth: 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -68,6 +102,7 @@ jobs:
           echo "scripts/ci-ok-run.mjs from the default branch: blob $(git -C base rev-parse HEAD:scripts/ci-ok-run.mjs)"
           echo "scripts/ci-ok.mjs from the default branch: blob $(git -C base rev-parse HEAD:scripts/ci-ok.mjs)"
       - name: Publish the ci-ok check run for the finished run
+        if: github.event_name == 'workflow_run'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -75,3 +110,16 @@ jobs:
           # reads every fact about the run from the API, so no event file is read.
           CI_OK_RUN_ID: ${{ github.event.workflow_run.id }}
         run: node base/scripts/ci-ok-run.mjs --repo .
+      # The requested path. `scripts/ci-ok-recompute.mjs` establishes that the head
+      # is an open pull request tip, that it is not a fork, and that a `CI` run for
+      # it has completed; then it asks the same `refreshDecision` the scanner asks,
+      # with the request flag, and spawns `ci-ok-run.mjs` with that run id. It
+      # publishes a new check run and rewrites no history, and it merges and pushes
+      # nothing.
+      - name: Recompute the ci-ok check run for the head a dispatch named
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          INPUT_HEAD: ${{ inputs.head }}
+        run: node base/scripts/ci-ok-recompute.mjs --head "$INPUT_HEAD" --repo base
