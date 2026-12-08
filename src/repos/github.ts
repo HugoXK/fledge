@@ -741,14 +741,25 @@ export class GithubClient implements SourceProvider {
     )
   }
 
-  async listOpenPullRequests(owner: string, name: string, maxPages = 3): Promise<Array<{ number: number; url: string; title: string; body: string; head: string; base: string }>> {
+  // #1747: this walk used to be a three-page counter that discarded the `Link`
+  // header and returned a bare array, so "the open list ended" and "I stopped
+  // reading" were the same answer — and the duplicate preflight recorded "no pull
+  // request in flight" for work a truncated read had never seen. Same shape as the
+  // merged walk below: follow the header with the read that keeps it, and
+  // `complete` says whether the page cap cut the walk short.
+  async listOpenPullRequests(owner: string, name: string, maxPages = 3): Promise<{ pulls: Array<{ number: number; url: string; title: string; body: string; head: string; base: string }>; complete: boolean }> {
     const pulls: Array<{ number: number; url: string; title: string; body: string; head: string; base: string }> = []
-    for (let page = 1; page <= maxPages; page += 1) {
-      const batch = await this.request<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string } }>>(
-        'GET',
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=open&per_page=100&page=${page}`,
-      )
-      if (!Array.isArray(batch) || batch.length === 0) break
+    let path: string | null = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=open&per_page=100`
+    let pages = 0
+    // The first entry is the literal above and every later one comes from the
+    // assignment below, which is followed by the null check and the cap return —
+    // so this condition has no false branch. Keep `true` and let the two breaks
+    // be the exits; the comparison it replaces was dead code.
+    while (true) {
+      const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string } }>>('GET', path)
+      pages += 1
+      const batch = Array.isArray(page.data) ? page.data : []
+      if (batch.length === 0) break
       for (const pull of batch) {
         if (typeof pull.number !== 'number') continue
         pulls.push({
@@ -760,9 +771,14 @@ export class GithubClient implements SourceProvider {
           base: typeof pull.base?.ref === 'string' ? pull.base.ref : '',
         })
       }
-      if (batch.length < 100) break
+      path = nextPagePath(page.link, this.apiBase)
+      if (path === null) break
+      // `Link` is present only while another page exists, so a spent cap here is an
+      // incomplete read of the open list, not its end: the caller must not write
+      // "nothing in flight" over rows it never saw.
+      if (pages >= maxPages) return { pulls, complete: false }
     }
-    return pulls
+    return { pulls, complete: true }
   }
 
   // #174: a merged pull request that mentions the issue proves nothing on its own —

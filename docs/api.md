@@ -482,9 +482,10 @@ on the row and the intake stays. This path reruns nothing and opens no issue.
 ## Duplicate-work preflight
 
 Before an iterate job is enqueued, Fledge reads the upstream repository's open
-pull requests (`GET /repos/:owner/:name/pulls?state=open`, three pages) and looks
-for one that references the job's issue — in the pull request body, title or head
-branch, as a bare `#N` or as an `/issues/N` URL for that same repository. A
+pull requests (`GET /repos/:owner/:name/pulls?state=open`, following the `Link`
+header up to three pages of 100) and looks for one that references the job's
+issue — in the pull request body, title or head branch, as a bare `#N` or as an
+`/issues/N` URL for that same repository. A
 cross-repository reference such as `other/repo#42`, `other/repo #42` or
 `https://github.com/other/repo/issues/42` never matches, because team pull
 requests routinely cite other repositories' issues. When one does match, no job
@@ -514,12 +515,16 @@ itself decides: after a merged candidate matches, the preflight reads
 issue is closed; an open issue lets the job through and records nothing, because
 a mention is not a fact.
 
-The merged read says whether it reached the end of the history (#1736). When the
-walk stops at its page cap without a match, the preflight does not write "nothing
-landed": the job is admitted — the check fails open by design — and the partial
-read is recorded instead, with the audit detail counting the closed pull requests
-it read and the event meta carrying `outcome=partial;read=<n>`. A complete walk
-that finds no match records nothing.
+Both reads say whether they reached the end of the list they walked (#1736,
+#1747). When the merged walk stops at its page cap without a match, the preflight
+does not write "nothing landed": the job is admitted — the check fails open by
+design — and the partial read is recorded instead, with the audit detail counting
+the closed pull requests it read and the event meta carrying
+`outcome=partial;read=<n>`. The open read gets the same treatment: a capped walk
+without a match is not "nothing in flight", so it is answered before the merged
+read, the audit detail names the open pull requests it read and the event meta
+carries `outcome=partial-inflight;read=<n>`. A complete walk that finds no match
+records nothing.
 
 The refusal never creates a job, so it has no job page; the banner on the
 repository page is where a maintainer reads it, and it names the pull request as a

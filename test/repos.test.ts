@@ -186,7 +186,7 @@ test('an open pull request body is capped but keeps both of its ends', async () 
   })
   try {
     const client = new GithubClient('token', github.url)
-    const [pull] = await client.listOpenPullRequests('o', 'dup')
+    const { pulls: [pull] } = await client.listOpenPullRequests('o', 'dup')
     assert.equal(pull?.number, 7)
     assert.ok((pull?.body.length ?? 0) <= 8_001, `body is ${pull?.body.length} chars, over the cap`)
     assert.match(pull?.body ?? '', /Fixes #42$/, 'the tail of a long body still carries its reference')

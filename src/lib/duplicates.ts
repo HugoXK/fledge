@@ -98,6 +98,10 @@ export type DuplicateOutcome =
   // older than the cap was never read, so "nothing landed" is not a fact this
   // preflight can write — it admits the work and records that the check was partial.
   | { kind: 'partial-history'; read: number }
+  // #1747: the same fact about the open read. It is answered before the merged
+  // read, because a truncated open list cannot rule out work in flight and the
+  // history behind it changes nothing.
+  | { kind: 'partial-inflight'; read: number }
 
 // The merged list costs one more read, so it is requested lazily: a duplicate that
 // is still open answers without it, and only work with nothing in flight pays for
@@ -111,12 +115,16 @@ export type DuplicateOutcome =
 export async function duplicateOutcome(
   issueNumber: number,
   repository: string,
-  open: OpenPullRequest[],
+  open: { pulls: OpenPullRequest[]; complete: boolean },
   merged: () => Promise<{ pulls: MergedPullRequest[]; complete: boolean }>,
   issueIsClosed: () => Promise<boolean>,
 ): Promise<DuplicateOutcome | null> {
-  const inFlight = findDuplicatePullRequest(issueNumber, repository, open)
+  const inFlight = findDuplicatePullRequest(issueNumber, repository, open.pulls)
   if (inFlight !== null) return { kind: 'open-pr', url: inFlight.url }
+  // A capped open list is not "nothing in flight": the pull request may sit past
+  // the cap. Answer that before paying for the merged read, which cannot make the
+  // open question complete.
+  if (!open.complete) return { kind: 'partial-inflight', read: open.pulls.length }
   const history = await merged()
   const landed = findDuplicatePullRequest(issueNumber, repository, history.pulls)
   if (landed === null) return history.complete ? null : { kind: 'partial-history', read: history.pulls.length }
