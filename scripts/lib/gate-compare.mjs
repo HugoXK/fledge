@@ -387,12 +387,16 @@ function stepUses(step) {
 
 /**
  * A pin bump is the one `uses:` change this comparator accepts (#1764): the same
- * action repository, both references a full 40-hex pin with the trailing tag
- * comment present, that repository on the reviewed allowlist, and every other
- * byte of the step identical. The allowlist is read from the tree the gate runs
- * in (the base checkout), so a pull request cannot widen it for itself. Returns
- * null when the shape is not this allowance, in which case the ordinary refusal
- * is written; an unreadable allowlist refuses rather than allows.
+ * action reference down to the `@`, both pins 40-hex and different, the trailing
+ * tag comment present on both, that repository on the reviewed allowlist, and
+ * every other byte of the step identical. Only the commit may move — the action
+ * path including any subpath (`actions/cache/save` is not `actions/cache/restore`)
+ * is compared, because a subpath change swaps one entry point for another and
+ * that is a different action, not a newer one. The allowlist is read from the
+ * tree the gate runs in (the base checkout), so a pull request cannot widen it
+ * for itself. Returns null when the shape is not this allowance, in which case
+ * the ordinary refusal is written; an unreadable allowlist refuses rather than
+ * allows.
  */
 function pinBump(baseStep, headStep, position, jobId, allow) {
   const base = stepUses(baseStep)
@@ -405,11 +409,20 @@ function pinBump(baseStep, headStep, position, jobId, allow) {
   const headRepo = repositoryOf(head.reference).toLowerCase()
   if (baseRepo !== headRepo) return null
   if (allow === null || !allow.has(baseRepo)) return null
-  const canonical = (uses) => uses.lines.map((line, at) => (at === uses.index ? `${uses.key}<pin>` : line)).join('\n')
+  // The reference minus its pin: `actions/cache/save@<sha>` keeps `/save`, so a
+  // subpath swap cannot ride in as a bump of whichever entry point matched the
+  // repository (`repositoryOf` truncates at two segments).
+  const baseAt = base.reference.indexOf('@')
+  const headAt = head.reference.indexOf('@')
+  const basePath = base.reference.slice(0, baseAt)
+  if (basePath !== head.reference.slice(0, headAt)) return null
+  // Only the pin is rewritten, and only inside the `uses:` line, so quoting, the
+  // key's spelling, indentation and the tag comment stay part of the comparison.
+  const canonical = (uses) =>
+    uses.lines.map((line, at) => (at === uses.index ? line.replace(uses.reference, `${basePath}@<pin>`) : line)).join('\n')
   if (canonical(base) !== canonical(head)) return null
-  const at = base.reference.indexOf('@')
-  const from = base.reference.slice(at + 1)
-  const to = head.reference.slice(head.reference.indexOf('@') + 1)
+  const from = base.reference.slice(baseAt + 1)
+  const to = head.reference.slice(headAt + 1)
   if (from === to) return null
   return `accepts \`uses:\` on step ${String(position)} of required job \`${jobId}\`: ${baseRepo} ${from} -> ${to} (allowlisted action, full-sha pin, every other byte of the step unchanged)`
 }

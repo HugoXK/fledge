@@ -253,7 +253,6 @@ async function gateComparison(run) {
   return compareGate({ base, head, required: REQUIRED_JOBS })
 }
 
-
 async function publish(payload) {
   if (DRY_RUN) {
     console.log(JSON.stringify(payload, null, 2))

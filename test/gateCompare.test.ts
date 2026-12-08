@@ -778,6 +778,27 @@ test('#1764: the pin-bump allowance refuses every neighbouring shape', () => {
   )
 })
 
+test('#1764: a subpath change inside an allowlisted repository is not a pin bump', () => {
+  // The counterexample from review 6246678764: `repositoryOf` truncates at two
+  // segments, so without the path comparison `actions/cache/save` -> `actions/cache/restore`
+  // reads as a bump of `actions/cache` and swaps one entry point for another.
+  const CACHE_A = 'a'.repeat(40)
+  const CACHE_B = 'b'.repeat(40)
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_220} # v2.2.0`
+  const saveLine = `        uses: actions/cache/save@${CACHE_A} # v4`
+  const base = ci.replace(pinnedLine, saveLine)
+  assert.match(base, /actions\/cache\/save@/, 'the fixture puts an allowlisted action subpath on the required step')
+
+  const bumped = compareGate({ base, head: base.replace(CACHE_A, CACHE_B), allowlist: ['actions/cache'] })
+  assert.equal(bumped.ok, true, 'the same subpath with a new pin is still the accepted shape')
+  assert.equal(bumped.accepted.length, 1, 'the accepted shape is reported once')
+
+  const swapped = compareGate({ base, head: base.replace(`actions/cache/save@${CACHE_A}`, `actions/cache/restore@${CACHE_B}`), allowlist: ['actions/cache'] })
+  assert.equal(swapped.ok, false, 'a different subpath is a different action, not a newer pin')
+  assert.equal(swapped.accepted.length, 0, 'a subpath swap carries no accepted line')
+  assert.match(swapped.problems.join('\n'), /`uses:` on step 5/, 'the refusal names the key that differs')
+})
+
 test('#1764: accepted comparison lines are logged as ci-ok lines, never as a verdict', () => {
   assert.deepEqual(acceptedLines(undefined), [], 'no comparison means no accepted line')
   assert.deepEqual(acceptedLines({}), [], 'a comparison without the field is not an error')
