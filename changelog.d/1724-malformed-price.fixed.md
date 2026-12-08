@@ -1,0 +1,1 @@
+A malformed `PLATFORM_LLM_PRICE_TABLE` price (`null`, boolean, empty string, array or object) is now dropped instead of being coerced by `Number()`, so the model is reported as unknown rather than charged at a fabricated zero or one per token.

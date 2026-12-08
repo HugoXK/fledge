@@ -449,3 +449,200 @@ test('the checkpoint sums the chain when the running job is a retry', async () =
     store.close()
   }
 })
+
+// #1724: a wrong JSON type in the price table used to be coerced by Number(),
+// so `null` priced the call at 0 (a known zero) and `true` at 1 USD per token.
+// A price is a finite number >= 0; a numeric string keeps working as the
+// documented tolerance, every other JSON type is a malformed entry and dropped.
+test('#1724 a malformed price entry is dropped instead of coerced', () => {
+  const shape = (price: unknown) => JSON.stringify([{ model: 'platform-model', currency: 'USD', inputPerToken: price, outputPerToken: price, cachedInputPerToken: price }])
+  assert.equal(parsePriceTable(shape(null)).size, 0, 'null is not the number zero')
+  assert.equal(parsePriceTable(shape(true)).size, 0, 'true is not the number one')
+  assert.equal(parsePriceTable(shape('')).size, 0, 'an empty string is not the number zero')
+  assert.equal(parsePriceTable(shape([])).size, 0, 'an array is not a number even when Number([]) is 0')
+  assert.equal(parsePriceTable(shape({})).size, 0, 'an object is not a number')
+
+  const numeric = parsePriceTable(shape('0.000002'))
+  assert.equal(numeric.size, 1, 'a numeric string stays accepted')
+  assert.equal(numeric.get('platform-model')?.inputPerToken, 0.000002)
+})
+
+// #1724, gateway half: the configured table still lists another model, so the
+// malformed entry is a dropped entry (`no_price`), not an empty table that
+// falls back to the single platform price in `priceTableFor`.
+test('#1724 a null price writes an unknown row and never moves the quota', async () => {
+  const fixture = JSON.stringify([
+    { model: 'other-model', currency: 'USD', inputPerToken: 0.000001, outputPerToken: 0.000002, cachedInputPerToken: 0.0000001 },
+    { model: 'gw-model', currency: 'USD', inputPerToken: null, outputPerToken: null, cachedInputPerToken: null },
+  ])
+  const gateway = await gatewayFor({ model: 'gw-model', priceTable: fixture, usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 } })
+  try {
+    assert.equal((await gateway.call()).statusCode, 200)
+    const row = gateway.store.get<{ cost_usd: number; cost_known: number; currency: string | null }>(
+      'SELECT cost_usd, cost_known, currency FROM quota_ledger ORDER BY id DESC LIMIT 1',
+    )
+    assert.equal(row?.cost_known, 0, 'the call is unknown, not an exactly-known zero')
+    assert.equal(row?.cost_usd, 0)
+    assert.equal(row?.currency, null)
+    assert.equal(Number(gateway.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'request.cost_unknown'")?.n), 1)
+    assert.equal(gateway.store.usageTotal(gateway.user.id), 0, 'an unknown call does not move the spend')
+  } finally {
+    await gateway.close()
+  }
+})
+
+test('#1724 a boolean price never charges above the numeric value', async () => {
+  const fixture = JSON.stringify([
+    { model: 'other-model', currency: 'USD', inputPerToken: 0.000001, outputPerToken: 0.000002, cachedInputPerToken: 0.0000001 },
+    { model: 'gw-model', currency: 'USD', inputPerToken: true, outputPerToken: true, cachedInputPerToken: true },
+  ])
+  const gateway = await gatewayFor({ model: 'gw-model', priceTable: fixture, usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 } })
+  try {
+    assert.equal((await gateway.call()).statusCode, 200)
+    const row = gateway.store.get<{ cost_usd: number; cost_known: number }>(
+      'SELECT cost_usd, cost_known FROM quota_ledger ORDER BY id DESC LIMIT 1',
+    )
+    assert.equal(row?.cost_known, 0, 'a malformed entry is unknown, never a 1500 USD charge')
+    assert.equal(row?.cost_usd, 0)
+    assert.equal(gateway.store.usageTotal(gateway.user.id), 0)
+  } finally {
+    await gateway.close()
+  }
+})
+
+// #1724, the usage half: `Number(null)` made an absent count a measured zero.
+// With both splits absent and only a total present, card #1725 owns the answer:
+// the split cannot be derived, so the call is unpriced rather than a 0-amount
+// priced row (the card defers this shape to the derivation rule).
+test('#1724 a null token count is absent, not a measured zero', () => {
+  const priced = requestCost({ prompt_tokens: null, completion_tokens: null, total_tokens: 10 }, 'model-a', table)
+  assert.equal(priced.known, false)
+  if (priced.known) return
+  assert.equal(priced.reason, 'no_tokens')
+})
+
+// #1725: `total_tokens` is the sum of the split, so a missing completion count
+// is derived from it exactly like a missing prompt count already is.
+const derivationTable = parsePriceTable(JSON.stringify([
+  { model: 'derive-model', currency: 'USD', inputPerToken: 0.000001, outputPerToken: 0.00001, cachedInputPerToken: 0.0000001 },
+]))
+
+test('#1725 a missing completion count is derived from the total, not priced as zero', () => {
+  const priced = requestCost({ prompt_tokens: 10, total_tokens: 1000 }, 'derive-model', derivationTable)
+  assert.equal(priced.known, true)
+  if (!priced.known) return
+  assert.equal(priced.tokens.input, 10)
+  assert.equal(priced.tokens.completion, 990)
+  assert.equal(Number(priced.amount.toFixed(10)), 0.00991, '10 input + 990 output tokens, not 10 input alone')
+})
+
+test('#1725 the prompt-missing direction still derives and is pinned', () => {
+  const priced = requestCost({ completion_tokens: 100, total_tokens: 1000 }, 'derive-model', derivationTable)
+  assert.equal(priced.known, true)
+  if (!priced.known) return
+  assert.equal(priced.tokens.input, 900)
+  assert.equal(priced.tokens.completion, 100)
+  assert.equal(Number(priced.amount.toFixed(10)), 0.0019)
+})
+
+test('#1725 a total with no derivable split is unknown, and a negative split is not clamped', () => {
+  const onlyTotal = requestCost({ total_tokens: 1000 }, 'derive-model', derivationTable)
+  assert.equal(onlyTotal.known, false)
+  if (!onlyTotal.known) assert.equal(onlyTotal.reason, 'no_tokens')
+
+  // 200 prompt tokens cannot fit in a 100-token total: the provider numbers are
+  // inconsistent, and the card says unknown, never a fabricated zero completion.
+  const inconsistent = requestCost({ prompt_tokens: 200, total_tokens: 100 }, 'derive-model', derivationTable)
+  assert.equal(inconsistent.known, false)
+  if (!inconsistent.known) assert.equal(inconsistent.reason, 'no_tokens')
+})
+
+test('#1725 the gateway prices a derived completion split as a known row', async () => {
+  const fixture = JSON.stringify([
+    { model: 'gw-model', currency: 'USD', inputPerToken: 0.000001, outputPerToken: 0.00001, cachedInputPerToken: 0.0000001 },
+  ])
+  const gateway = await gatewayFor({ model: 'gw-model', priceTable: fixture, usage: { prompt_tokens: 10, total_tokens: 1000 } })
+  try {
+    assert.equal((await gateway.call()).statusCode, 200)
+    const row = gateway.store.get<{ cost_usd: number; cost_known: number; currency: string | null }>(
+      'SELECT cost_usd, cost_known, currency FROM quota_ledger ORDER BY id DESC LIMIT 1',
+    )
+    assert.equal(row?.cost_known, 1)
+    assert.equal(row?.currency, 'USD')
+    assert.equal(Number(row?.cost_usd.toFixed(10)), 0.00991)
+    assert.equal(Number(gateway.store.usageTotal(gateway.user.id).toFixed(10)), 0.00991)
+  } finally {
+    await gateway.close()
+  }
+})
+
+test('#1725 the gateway writes an unknown row when only the total arrives', async () => {
+  const fixture = JSON.stringify([
+    { model: 'gw-model', currency: 'USD', inputPerToken: 0.000001, outputPerToken: 0.00001, cachedInputPerToken: 0.0000001 },
+  ])
+  const gateway = await gatewayFor({ model: 'gw-model', priceTable: fixture, usage: { total_tokens: 1000 } })
+  try {
+    assert.equal((await gateway.call()).statusCode, 200)
+    const row = gateway.store.get<{ cost_usd: number; cost_known: number; currency: string | null }>(
+      'SELECT cost_usd, cost_known, currency FROM quota_ledger ORDER BY id DESC LIMIT 1',
+    )
+    assert.equal(row?.cost_known, 0)
+    assert.equal(row?.cost_usd, 0)
+    assert.equal(row?.currency, null)
+    assert.equal(Number(gateway.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'request.cost_unknown'")?.n), 1)
+    assert.equal(gateway.store.usageTotal(gateway.user.id), 0)
+  } finally {
+    await gateway.close()
+  }
+})
+
+// #1726: the two cached-token spellings name the same subset, so a zero from
+// one must not shadow a positive count in the other.
+test('#1726 a zero nested cached count does not shadow the flat count', () => {
+  const priced = requestCost({
+    prompt_tokens: 1000,
+    completion_tokens: 100,
+    total_tokens: 1100,
+    prompt_tokens_details: { cached_tokens: 0 },
+    prompt_cache_hit_tokens: 500,
+  }, 'derive-model', derivationTable)
+  assert.equal(priced.known, true)
+  if (!priced.known) return
+  assert.equal(priced.tokens.cached, 500)
+  // 500 input at 1e-6, 500 cached at 1e-7, 100 output at 1e-5.
+  assert.equal(Number(priced.amount.toFixed(10)), 0.00155)
+})
+
+test('#1726 cached-token pinning: nested only, flat only, clamp, and absent types', () => {
+  const cachedOf = (usage: Record<string, unknown>) => {
+    const priced = requestCost(usage, 'derive-model', derivationTable)
+    assert.equal(priced.known, true)
+    return priced.known ? priced.tokens.cached : -1
+  }
+  assert.equal(cachedOf({ prompt_tokens: 1000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 300 } }), 300)
+  assert.equal(cachedOf({ prompt_tokens: 1000, completion_tokens: 0, prompt_cache_hit_tokens: 500 }), 500)
+  assert.equal(cachedOf({ prompt_tokens: 1000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 1500 } }), 1000, 'clamped to the input count')
+  // Same type rule as the price parser (#1724): a non-number is absent, not 0.
+  assert.equal(cachedOf({ prompt_tokens: 1000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: '' }, prompt_cache_hit_tokens: 500 }), 500)
+})
+
+test('#1726 the gateway charges the max cached count and keeps the snapshot', async () => {
+  const entry = { model: 'gw-model', currency: 'USD', inputPerToken: 0.000001, outputPerToken: 0.00001, cachedInputPerToken: 0.0000001 }
+  const gateway = await gatewayFor({
+    model: 'gw-model',
+    priceTable: JSON.stringify([entry]),
+    usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100, prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 500 },
+  })
+  try {
+    assert.equal((await gateway.call()).statusCode, 200)
+    const row = gateway.store.get<{ cost_usd: number; cost_known: number; price_snapshot: string | null }>(
+      'SELECT cost_usd, cost_known, price_snapshot FROM quota_ledger ORDER BY id DESC LIMIT 1',
+    )
+    assert.equal(row?.cost_known, 1)
+    assert.equal(Number(row?.cost_usd.toFixed(10)), 0.00155)
+    assert.equal(Number(gateway.store.usageTotal(gateway.user.id).toFixed(10)), 0.00155)
+    assert.deepEqual(JSON.parse(String(row?.price_snapshot)), entry)
+  } finally {
+    await gateway.close()
+  }
+})

@@ -39,14 +39,25 @@ export type RequestCost = KnownRequestCost | UnknownRequestCost
 
 export type PriceTable = Map<string, ModelPrice>
 
-function count(value: unknown): number | null {
+/**
+ * A count or a price is a finite JSON number >= 0; a numeric string is the one
+ * tolerated spelling. `Number()` alone would coerce `null`, booleans and `""`,
+ * which turns an absent count into a measured zero and a malformed price into a
+ * real one (#1724).
+ */
+function nonNegativeNumber(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  if (typeof value === 'string' && value.trim() === '') return null
   const n = Number(value)
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 
+function count(value: unknown): number | null {
+  return nonNegativeNumber(value)
+}
+
 function money(value: unknown): number | null {
-  const n = Number(value)
-  return Number.isFinite(n) && n >= 0 ? n : null
+  return nonNegativeNumber(value)
 }
 
 /**
@@ -93,9 +104,11 @@ function cachedTokens(record: Record<string, unknown>, input: number): number {
   const nested = details !== null && typeof details === 'object'
     ? count((details as Record<string, unknown>).cached_tokens)
     : null
-  // DeepSeek reports the same quantity as prompt_cache_hit_tokens.
+  // DeepSeek reports the same quantity as prompt_cache_hit_tokens. Both name
+  // the same subset, so a zero from one must not shadow a positive count in the
+  // other (#1726).
   const flat = count(record.prompt_cache_hit_tokens)
-  const cached = nested ?? flat ?? 0
+  const cached = Math.max(nested ?? 0, flat ?? 0)
   return Math.min(input, Math.max(0, cached))
 }
 
@@ -112,11 +125,28 @@ export function requestCost(usage: unknown, model: string, table: PriceTable): R
   const completion = count(record.completion_tokens)
   const total = count(record.total_tokens)
   if (prompt === null && completion === null && total === null) return { known: false, model, reason: 'no_tokens' }
-  const output = completion ?? 0
   // `total_tokens` is the sum of the prompt and completion counts, so a missing
-  // prompt count is derived from it and the row stays a priced one. Only an
-  // unknown price makes a report a lower bound; this derivation does not.
-  const input = prompt ?? Math.max(0, (total ?? 0) - output)
+  // half is derived from it in either direction (#1725). A split that cannot be
+  // derived, or a negative derivation (inconsistent provider numbers), is an
+  // unpriced call: unknown, never a fabricated zero for the missing half.
+  let input: number
+  let output: number
+  if (prompt !== null && completion !== null) {
+    input = prompt
+    output = completion
+  } else if (total === null || (prompt === null && completion === null)) {
+    return { known: false, model, reason: 'no_tokens' }
+  } else if (prompt !== null) {
+    output = total - prompt
+    input = prompt
+    if (output < 0) return { known: false, model, reason: 'no_tokens' }
+  } else if (completion !== null) {
+    input = total - completion
+    output = completion
+    if (input < 0) return { known: false, model, reason: 'no_tokens' }
+  } else {
+    return { known: false, model, reason: 'no_tokens' }
+  }
   const cached = cachedTokens(record, input)
   const amount = (input - cached) * price.inputPerToken + cached * price.cachedInputPerToken + output * price.outputPerToken
   return {
