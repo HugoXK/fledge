@@ -173,24 +173,25 @@ if (entry === undefined) fail('GITHUB_TOKEN entry not found')
 
 const previous = entry.value
 
-// #1359: the 401+200 pair below proves the *old value* is dead, so an old value
-// has to exist, and it has to be a string: `String(...)` would turn `0`, `false`,
-// `{}` and `[1]` into `'0'`, `'false'`, `'[object Object]'` and `'1'`, all of
-// which pass a blankness test and reach `probe(...)` as an unauthenticated
-// request GitHub answers 401. That 401 joins the new value's 200 into the one
-// pair this script reads as proof: the backup is deleted and the run reports a
-// dead token that never existed. A blank string does the same through `probe('')`.
-// Refuse both here, before the backup and before either probe, so nothing is
-// written and no proof is claimed.
+// #1359 / code-scanning alert 139: the 401+200 pair below proves the *old
+// value* is dead, so an old value has to exist, and it has to be a string:
+// `String(...)` would turn `0`, `false`, `{}` and `[1]` into `'0'`, `'false'`,
+// `'[object Object]'` and `'1'`, all of which pass a blankness test and reach
+// `probe(...)` as an unauthenticated request GitHub answers 401. That 401 joins
+// the new value's 200 into the one pair this script reads as proof: the backup
+// is deleted and the run reports a dead token that never existed. A blank
+// string does the same through `probe('')`. Refuse both here, before the
+// backup and before either probe, so nothing is written and no proof is
+// claimed.
 if (typeof previous !== 'string' || previous.trim() === '') {
   fail('the GITHUB_TOKEN entry has no value; nothing was proven')
 }
-// #1359, padded half: whitespace around a real value is still a non-blank
-// string, and `probe(...)` sends the bytes exactly as stored — `probe('  tok  ')`
-// is an unauthenticated request GitHub answers 401, which pairs with the new
-// value's 200 and forges the proof again. The stored bytes are the bytes probed,
-// so the value must equal its trim; repairing it here would prove a credential
-// the file does not hold.
+// #1359 / code-scanning alert 139, padded half: whitespace around a real value
+// is still a non-blank string, and `probe(...)` sends the bytes exactly as
+// stored — `probe('  tok  ')` is an unauthenticated request GitHub answers 401,
+// which pairs with the new value's 200 and forges the proof again. The stored
+// bytes are the bytes probed, so the value must equal its trim; repairing it
+// here would prove a credential the file does not hold.
 if (previous !== previous.trim()) {
   fail('the GITHUB_TOKEN entry has whitespace around its value; nothing was proven')
 }
