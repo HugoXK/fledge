@@ -2481,7 +2481,7 @@ export class Jobs {
   // action clauses are answered by the contract itself (it names no required
   // evidence or sections and forbids nothing today), and `actions: null` keeps a
   // clause there `unverifiable` rather than a pass this process cannot see.
-  private adherenceFor(job: JobRow, baseBranch: string, changedFiles: string[]): AdherenceRecord | null {
+  private adherenceFor(job: JobRow, baseBranch: string, changedFiles: string[] | null): AdherenceRecord | null {
     const bundle = readContextBundle(job.context_bundle_json)
     if (bundle === null) return null
     return evaluateAdherence(bundle.contract, {
@@ -2492,6 +2492,9 @@ export class Jobs {
       // nothing and stays `unverifiable`.
       contractHash: job.context_bundle_state === 'verified' ? bundle.contractHash : null,
       baseBranch,
+      // #1737: `null` when the changed-file read failed, so a read this process
+      // could not complete is `unverifiable` instead of a pass over a list it
+      // never saw.
       changedPaths: changedFiles,
       // `null` is "the runner did not observe this", and an empty array would be
       // "it observed nothing" — which is a real answer a required-evidence clause
@@ -2514,10 +2517,14 @@ export class Jobs {
     number: number,
     reportedFiles: number,
     known: string[],
-  ): Promise<string[]> {
+  ): Promise<string[] | null> {
     if (known.length > 0) return known
     const listed = await client.listPullRequestFiles(owner, name, number, reportedFiles).catch(() => null)
-    return listed === null ? known : listed.files.map((file) => file.filename)
+    // #1737: a read that failed is not an observation of an empty change set.
+    // `null` is the evaluator's "not observed" channel and leaves the `paths.*`
+    // clauses `unverifiable`; returning `[]` here instead recorded "no changed
+    // path matches …" as a pass the read never established.
+    return listed === null ? null : listed.files.map((file) => file.filename)
   }
 
   private static adherenceDetail(record: AdherenceRecord): string {
