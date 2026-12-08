@@ -8,11 +8,10 @@ function resultOf(value: { changes: number | bigint; lastInsertRowid: number | b
 }
 
 // #1229: the only production file that imports the SQLite driver. It owns the
-// transaction statements (`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`) and normalizes
-// the driver's `number | bigint` result fields; the `PRAGMA`/`ALTER TABLE`/
-// `user_version` text still lives in `src/db.ts`, because this slice removes the
-// direct driver dependency (scope (a) in the card) and does not yet move the
-// dialect SQL.
+// transaction statements (`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`), normalizes the
+// driver's `number | bigint` result fields, and since #1640 owns the pragma,
+// `user_version`, table-introspection and insert-or-replace spellings too, so
+// `src/db.ts` carries only portable SQL.
 export class SqliteDialect implements SqlDialect {
   private readonly db: DatabaseSync
 
@@ -59,6 +58,31 @@ export class SqliteDialect implements SqlDialect {
 
   ping(): void {
     this.db.prepare('SELECT 1').get()
+  }
+
+  configure(): void {
+    // Same three statements, same order, as the constructor used to run itself:
+    // a rollback journal file from an older run is upgraded before the foreign
+    // keys are switched on and before the busy timeout is set.
+    this.db.exec('PRAGMA journal_mode = WAL;')
+    this.db.exec('PRAGMA foreign_keys = ON;')
+    this.db.exec('PRAGMA busy_timeout = 5000;')
+  }
+
+  schemaVersion(): number {
+    return Number(this.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0)
+  }
+
+  setSchemaVersion(version: number): void {
+    this.db.exec(`PRAGMA user_version = ${version};`)
+  }
+
+  columns(table: string): string[] {
+    return this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((column) => column.name)
+  }
+
+  insertOrReplace(): string {
+    return 'INSERT OR REPLACE'
   }
 
   close(): void {
