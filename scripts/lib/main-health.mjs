@@ -6,9 +6,10 @@
 // red for 83 minutes with nothing in the repository saying so.
 //
 // The decision is here, pure, for two reasons. It is the part worth testing —
-// eight inputs and four outputs — and it keeps the one write scope in `ci.yml`
+// nine inputs and four outputs — and it keeps the one write scope in `ci.yml`
 // from turning into logic that only YAML can explain:
 //
+//   (run is not the head)      -> none (#1752: the branch has moved on)
 //   (green, tracker open)      -> close that tracker with the clearing sha
 //   (green, no tracker)        -> none
 //   (not green, no tracker)    -> create one issue, labelled `ci:main-red`
@@ -94,6 +95,21 @@ export function labelCreateArgs(label = RED_LABEL) {
 
 export function issueListArgs() {
   return ['issue', 'list', '--label', RED_LABEL, '--state', 'open', '--json', 'number,title,createdAt', '--limit', '100']
+}
+
+// #1752: the run's `GITHUB_SHA` is the commit it tested, not the commit the
+// branch holds. A run queued behind a red `main`'s backlog finishes hours later,
+// and without this read its decision is applied to a branch that has moved on —
+// a stale green run closed #1748's tracker while `8cc2320c` was still red. The
+// argv lives here like every other one so a case can pin the ref it asks for.
+export function headRefArgs(repository) {
+  const value = text(repository)
+  const parts = value.split('/')
+  if (parts.length !== 2 || parts.some((part) => part === '')) {
+    throw new Error(`main-health: GITHUB_REPOSITORY is not owner/repo (${value === '' ? 'unset' : value})`)
+  }
+  const [owner, repo] = parts
+  return ['api', `repos/${owner}/${repo}/git/ref/heads/main`, '--jq', '.object.sha']
 }
 
 export function issueCreateArgs(issue) {
@@ -231,6 +247,7 @@ export function decision(input = {}) {
   const eventName = text(input.eventName)
   const ref = text(input.ref)
   const sha = text(input.sha)
+  const headSha = text(input.headSha)
   const runUrl = text(input.runUrl)
   const failingJobs = (Array.isArray(input.failingJobs) ? input.failingJobs : []).map(text).filter((name) => name !== '')
 
@@ -238,6 +255,18 @@ export function decision(input = {}) {
   // merge queue: those refs are not the default branch, so the answer is none.
   if (ref !== MAIN_REF) return { action: 'none', reason: `not the default branch (${ref === '' ? 'no ref' : ref})` }
   if (!MAIN_EVENTS.includes(eventName)) return { action: 'none', reason: `event ${eventName === '' ? '(none)' : eventName} does not report branch health` }
+
+  // #1752: the run answers for the commit it tested, and only that commit may
+  // decide the branch. When the head has moved on, both directions are wrong:
+  // a stale green run closes a tracker the head still needs, and a stale red run
+  // opens one against a head that is already green. An unreadable head (`''`)
+  // keeps the old decision — the read's own failure fails the job through the
+  // runner's catch, and guessing "stale" there would silence every report. A
+  // run that cannot name its own sha is the other way round: without it the run
+  // cannot show it speaks for the head, so it writes nothing.
+  if (headSha !== '' && sha !== headSha) {
+    return { action: 'none', reason: `stale run, head is ${headSha}; this run reports ${shortSha(sha)}` }
+  }
 
   const trackers = normaliseTrackers(input.openTrackers)
   const newest = trackers[0]

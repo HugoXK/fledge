@@ -35,6 +35,8 @@ export interface MainHealthInput {
   eventName?: string
   ref?: string
   sha?: string
+  /** #1752: the live default-branch head; when it differs the run decides nothing. */
+  headSha?: string
   failingJobs?: string[]
   runUrl?: string
   openTrackers?: OpenTracker[]
@@ -69,6 +71,8 @@ export type GhRunner = (args: string[]) => string
 export declare function labelListArgs(): string[]
 export declare function labelCreateArgs(label?: string): string[]
 export declare function issueListArgs(): string[]
+// #1752: the live head read; throws when the repository is not `owner/repo`.
+export declare function headRefArgs(repository?: string): string[]
 export declare function issueCreateArgs(issue?: Partial<IssuePayload>): string[]
 export declare function issueCommentArgs(number: string | number, body: string): string[]
 export declare function issueCloseArgs(number: string | number, body: string): string[]

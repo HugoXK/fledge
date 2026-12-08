@@ -142,6 +142,51 @@ test('the newest tracker is the one commented on and closed', () => {
   assert.equal(decision(input({ conclusion: 'success', openTrackers: [older, newest] })).tracker?.number, newest.number)
 })
 
+// --- #1752: the run's sha says what it tested, not what the branch is --------
+//
+// A run queued behind a red main's backlog finishes hours later, and its
+// `GITHUB_SHA` is the commit it tested, not the head. Applied blindly, that
+// decision closed the tracker for `af6f747e` while `8cc2320c` was red (#1748);
+// the inverse opens a tracker against a head that is already green. The decision
+// now takes the live head and, when the two differ, writes nothing and says
+// which sha the branch actually holds.
+
+const STALE_HEAD = 'd'.repeat(40)
+
+test('a green run whose sha is not the head closes nothing', () => {
+  const result = decision(
+    input({ conclusion: 'success', sha: CLEARING_SHA, failingJobs: [], openTrackers: [tracker], headSha: STALE_HEAD }),
+  )
+  assert.equal(result.action, 'none')
+  assert.match(String(result.reason), new RegExp(`stale run, head is ${STALE_HEAD}`))
+  assert.equal(result.tracker, undefined, 'a stale run names no tracker to close')
+})
+
+test('a red run on a superseded commit opens no tracker and comments on nothing', () => {
+  assert.equal(decision(input({ headSha: STALE_HEAD })).action, 'none', 'a stale red run must not open a tracker')
+  assert.equal(
+    decision(input({ headSha: STALE_HEAD, openTrackers: [tracker] })).action,
+    'none',
+    'a stale red run must not comment on the open tracker either',
+  )
+})
+
+test('a run that is the head keeps its green and red decisions', () => {
+  const green = decision(
+    input({ conclusion: 'success', sha: CLEARING_SHA, headSha: CLEARING_SHA, failingJobs: [], openTrackers: [tracker] }),
+  )
+  assert.equal(green.action, 'close')
+  assert.equal(decision(input({ sha: SHA, headSha: SHA })).action, 'create')
+})
+
+test('an unreadable head keeps today’s decision instead of inventing a stale one', () => {
+  assert.equal(decision(input({ headSha: '' })).action, 'create')
+})
+
+test('a run that cannot name its own sha writes nothing', () => {
+  assert.equal(decision(input({ sha: '', headSha: STALE_HEAD })).action, 'none')
+})
+
 // --- The two things that stopped the reporter doing its job ----------------
 //
 // The first review found both: (a) `gh issue create --label ci:main-red` against
@@ -308,6 +353,7 @@ const GH_STUB = `#!/bin/sh
   printf '\\n'
 } >> "$GH_LOG"
 if [ "$1" = "issue" ] && [ "$2" = "list" ]; then printf '%s\\n' "$GH_LIST_JSON"; fi
+if [ "$1" = "api" ]; then printf '%s\\n' "$GH_HEAD_SHA"; fi
 `
 
 function runReporter(env: Record<string, string>) {
@@ -343,6 +389,7 @@ const GREEN_RUN = {
   GITHUB_EVENT_NAME: 'push',
   GITHUB_REF: MAIN_REF,
   GITHUB_SHA: CLEARING_SHA,
+  GH_HEAD_SHA: CLEARING_SHA,
   GITHUB_REPOSITORY: 'HugoXK/fledge',
   GITHUB_SERVER_URL: 'https://github.com',
   GITHUB_RUN_ID: '1',
@@ -353,9 +400,29 @@ test('a green main performs no label write and no label read', () => {
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(
     run.calls,
-    [['issue', 'list', '--label', RED_LABEL, '--state', 'open', '--json', 'number,title,createdAt', '--limit', '100']],
-    'a green run reads the trackers once; it must not list or create the label',
+    [
+      health.headRefArgs('HugoXK/fledge'),
+      ['issue', 'list', '--label', RED_LABEL, '--state', 'open', '--json', 'number,title,createdAt', '--limit', '100'],
+    ],
+    'a green run reads the live head and the trackers; it must not list or create the label',
   )
+  assert.match(run.stdout, /nothing to report/)
+})
+
+test('the runner reads the live head and a stale run writes nothing', () => {
+  const run = runReporter({
+    ...GREEN_RUN,
+    GITHUB_SHA: SHA,
+    GH_HEAD_SHA: STALE_HEAD,
+    GH_LIST_JSON: JSON.stringify([{ number: 41, title: 'ci: main is red', createdAt: '2026-11-11T09:00:00Z' }]),
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(
+    run.calls,
+    [health.headRefArgs('HugoXK/fledge'), health.issueListArgs()],
+    'a stale green run must not close the open tracker, and must not touch the label',
+  )
+  assert.match(run.stdout, new RegExp(`stale run, head is ${STALE_HEAD}`), 'the log names the sha the branch actually holds')
   assert.match(run.stdout, /nothing to report/)
 })
 
@@ -434,11 +501,15 @@ test('every gh argument list is exact', () => {
   // apply() body used to pass every case in this file.
   assert.deepEqual(health.issueCommentArgs('7', 'b'), ['issue', 'comment', '7', '--body', 'b'])
   assert.deepEqual(health.issueCloseArgs('7', 'b'), ['issue', 'close', '7', '--comment', 'b'])
+  // #1752: the live head is read through the same lib, so a suite can pin it.
+  assert.deepEqual(health.headRefArgs('HugoXK/fledge'), ['api', 'repos/HugoXK/fledge/git/ref/heads/main', '--jq', '.object.sha'])
 })
 
 test('the runner wires the default runner and builds no argument list itself', () => {
   const runner = read('scripts/main-health.mjs')
   assert.match(runner, /apply\(result, gh\)/, 'the runner passes the real gh as the default runner')
+  // #1752: the decision needs the live head, and the runner must hand it over.
+  assert.match(runner, /headSha: headSha/, 'the runner passes the live head into the decision')
   for (const verb of ["'issue', 'list'", "'issue', 'create'", "'issue', 'comment'", "'issue', 'close'", "'label', 'list'", "'label', 'create'"]) {
     assert.equal(runner.includes(verb), false, `${verb} belongs to scripts/lib/main-health.mjs, not the runner`)
   }
@@ -463,9 +534,10 @@ test('the runner wires the default runner and builds no argument list itself', (
 test('a crashed reporter on main opens a label-less failure signal and still fails', () => {
   const run = runReporter({ ...GREEN_RUN, GH_LIST_JSON: 'not json' })
   assert.equal(run.status, 1, 'the crash must still fail the job')
-  assert.equal(run.calls.length, 2, 'the tracker listing ran first, the signal second, and nothing else')
-  assert.deepEqual(run.calls[0], health.issueListArgs(), 'the normal flow ran before the crash')
-  const alert = run.calls[1]!
+  assert.equal(run.calls.length, 3, 'the head read, the tracker listing, then the signal, and nothing else')
+  assert.deepEqual(run.calls[0], health.headRefArgs('HugoXK/fledge'), 'the live head is read before the listing')
+  assert.deepEqual(run.calls[1], health.issueListArgs(), 'the normal flow ran before the crash')
+  const alert = run.calls[2]!
   assert.deepEqual(
     alert.slice(0, 5),
     ['issue', 'create', '--title', health.REPORTER_ALERT_TITLE, '--body'],
