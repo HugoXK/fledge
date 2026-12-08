@@ -7,6 +7,7 @@ import { MockRunner } from '../src/jobs/mock.js'
 import { Jobs } from '../src/jobs/service.js'
 import { quotaView } from '../src/gateway/quota.js'
 import { parsePriceTable, requestCost } from '../src/metrics/cost.js'
+import { log } from '../src/lib/log.js'
 import { json, makeUser, MemoryMailer, readBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
 
 // #636: a request is priced from a snapshot taken at the time of the call, and a
@@ -515,7 +516,11 @@ test('#1724 a boolean price never charges above the numeric value', async () => 
 // per-token price. The call is a known charge at that fallback rate — not the
 // unfixed tip's known zero and not the all-`true` table's 1500 USD. Changing
 // which table `priceTableFor` chooses is follow-up card #1733.
-test('#1724 an all-malformed table takes the configured fallback, not a fabricated charge', async () => {
+// #1733 overturns the #1724 half of this pin: the fallback is for a deployment
+// with no table, and a configured table that parses to nothing is a
+// misconfiguration. It still asserts "not a fabricated charge" — the answer is
+// an unknown row, not zero and not the fallback rate.
+test('#1724/#1733 an all-malformed table is unknown, not the configured fallback', async () => {
   for (const [label, price] of [['null', null], ['true', true]] as const) {
     const fixture = JSON.stringify([
       { model: 'gw-model', currency: 'USD', inputPerToken: price, outputPerToken: price, cachedInputPerToken: price },
@@ -527,11 +532,12 @@ test('#1724 an all-malformed table takes the configured fallback, not a fabricat
         'SELECT cost_usd, cost_known, currency FROM quota_ledger ORDER BY id DESC LIMIT 1',
       )
       assert.ok(row !== undefined, `the ${label} table writes a ledger row`)
-      assert.equal(row.cost_known, 1, `the ${label} fallback price is a real charge`)
-      assert.equal(Number(row.cost_usd.toFixed(10)), 0.0003, `the ${label} table prices 1500 tokens at the 0.0000002 fallback, never a fabricated zero or 1500`)
-      assert.equal(row.currency, 'USD', `the ${label} fallback keeps USD`)
-      assert.equal(Number(gateway.store.usageTotal(gateway.user.id).toFixed(10)), 0.0003, `the ${label} fallback charge moves the spend`)
-      assert.equal(Number(gateway.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'request.cost_unknown'")?.n), 0, `the ${label} fallback charge is known, so it writes no unknown audit entry`)
+      assert.equal(row.cost_known, 0, `the ${label} table is a misconfiguration, not a fallback-priced deployment`)
+      assert.equal(row.cost_usd, 0, `the ${label} table must not invent the fallback charge`)
+      assert.equal(row.currency, null)
+      assert.equal(gateway.store.usageTotal(gateway.user.id), 0, `the ${label} unknown call must not move the spend`)
+      const audit = gateway.store.get<{ detail: string }>("SELECT detail FROM audit_log WHERE action = 'request.cost_unknown' ORDER BY id DESC LIMIT 1")
+      assert.ok((audit?.detail ?? '').includes('PLATFORM_LLM_PRICE_TABLE'), `the ${label} audit reason names the configured table`)
     } finally {
       await gateway.close()
     }
@@ -672,5 +678,78 @@ test('#1726 the gateway charges the max cached count and keeps the snapshot', as
     assert.deepEqual(JSON.parse(String(row?.price_snapshot)), entry)
   } finally {
     await gateway.close()
+  }
+})
+
+// #1733: "a table is configured and every entry in it was dropped" is not "the
+// deployment has no table yet". The fallback rate is a deployment default, not
+// the operator's price, so charging it invents a figure nobody configured.
+test('#1733 a configured price table that parses to nothing is unknown, not fallback-priced', async () => {
+  const table = JSON.stringify([{ model: 'gw-model', currency: 'USD', inputPerToken: null, outputPerToken: null, cachedInputPerToken: null }])
+  const errors: string[] = []
+  const originalError = log.error
+  log.error = (message: string) => { errors.push(message) }
+  const gateway = await gatewayFor({ model: 'gw-model', priceTable: table, usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 } })
+  try {
+    assert.equal((await gateway.call()).statusCode, 200)
+    assert.equal((await gateway.call()).statusCode, 200)
+    const rows = gateway.store.all<{ cost_usd: number; cost_known: number; currency: string | null }>('SELECT cost_usd, cost_known, currency FROM quota_ledger ORDER BY id')
+    assert.equal(rows.length, 2)
+    for (const row of rows) {
+      assert.equal(row.cost_known, 0, 'a misconfigured table must not be priced from the fallback')
+      assert.equal(row.cost_usd, 0)
+      assert.equal(row.currency, null)
+    }
+    const audit = gateway.store.all<{ detail: string }>("SELECT detail FROM audit_log WHERE action = 'request.cost_unknown' ORDER BY id")
+    assert.equal(audit.length, 2)
+    assert.ok(audit.every((entry) => entry.detail.includes('PLATFORM_LLM_PRICE_TABLE')), 'the audit reason names the configured-but-empty table')
+    // An unknown call is not a free one: the spend it could not measure must not move.
+    assert.equal(gateway.store.usageTotal(gateway.user.id), 0)
+    // Once per app, not per request: two calls, one error line.
+    assert.equal(errors.filter((message) => message.includes('PLATFORM_LLM_PRICE_TABLE')).length, 1)
+  } finally {
+    log.error = originalError
+    await gateway.close()
+  }
+})
+
+test('#1733 an unset price table keeps the per-token fallback', async () => {
+  const gateway = await gatewayFor({ model: 'gw-model', usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 } })
+  try {
+    assert.equal((await gateway.call()).statusCode, 200)
+    const row = gateway.store.get<{ cost_usd: number; cost_known: number; currency: string | null }>('SELECT cost_usd, cost_known, currency FROM quota_ledger ORDER BY id DESC LIMIT 1')
+    assert.equal(row?.cost_known, 1, 'the fallback exists for a deployment with no table')
+    assert.equal(Number(row?.cost_usd.toFixed(10)), 0.0003)
+    assert.equal(row?.currency, 'USD')
+    assert.equal(Number(gateway.store.usageTotal(gateway.user.id).toFixed(10)), 0.0003)
+  } finally {
+    await gateway.close()
+  }
+})
+
+test('#1733 a good entry beside a dropped one keeps the filter and the price', async () => {
+  const table = JSON.stringify([
+    { model: 'gw-model', currency: 'USD', inputPerToken: 0.000001, outputPerToken: 0.000002, cachedInputPerToken: 0.0000001 },
+    { model: 'gw-dropped', currency: 'USD', inputPerToken: null, outputPerToken: null, cachedInputPerToken: null },
+  ])
+  const priced = await gatewayFor({ model: 'gw-model', priceTable: table, usage: { prompt_tokens: 1000, completion_tokens: 500 } })
+  try {
+    assert.equal((await priced.call()).statusCode, 200)
+    const row = priced.store.get<{ cost_known: number; cost_usd: number }>('SELECT cost_known, cost_usd FROM quota_ledger ORDER BY id DESC LIMIT 1')
+    assert.equal(row?.cost_known, 1)
+    assert.equal(Number(row?.cost_usd.toFixed(10)), 0.002)
+  } finally {
+    await priced.close()
+  }
+  const dropped = await gatewayFor({ model: 'gw-dropped', priceTable: table, usage: { prompt_tokens: 1000, completion_tokens: 500 } })
+  try {
+    assert.equal((await dropped.call()).statusCode, 200)
+    const row = dropped.store.get<{ cost_known: number; cost_usd: number }>('SELECT cost_known, cost_usd FROM quota_ledger ORDER BY id DESC LIMIT 1')
+    assert.equal(row?.cost_known, 0, 'the dropped entry stays no_price, never fallback-priced')
+    assert.equal(row?.cost_usd, 0)
+    const audit = dropped.store.get<{ detail: string }>("SELECT detail FROM audit_log WHERE action = 'request.cost_unknown' ORDER BY id DESC LIMIT 1")
+    assert.ok((audit?.detail ?? '').includes('no_price'))
+  } finally {
+    await dropped.close()
   }
 })
