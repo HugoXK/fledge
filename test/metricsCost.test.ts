@@ -510,6 +510,34 @@ test('#1724 a boolean price never charges above the numeric value', async () => 
   }
 })
 
+// #1724, the second deliberate gateway shape (#1724 AC2): a table whose every
+// entry is malformed parses empty, so `priceTableFor` takes the configured
+// per-token price. The call is a known charge at that fallback rate — not the
+// unfixed tip's known zero and not the all-`true` table's 1500 USD. Changing
+// which table `priceTableFor` chooses is follow-up card #1733.
+test('#1724 an all-malformed table takes the configured fallback, not a fabricated charge', async () => {
+  for (const [label, price] of [['null', null], ['true', true]] as const) {
+    const fixture = JSON.stringify([
+      { model: 'gw-model', currency: 'USD', inputPerToken: price, outputPerToken: price, cachedInputPerToken: price },
+    ])
+    const gateway = await gatewayFor({ model: 'gw-model', priceTable: fixture, usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 } })
+    try {
+      assert.equal((await gateway.call()).statusCode, 200)
+      const row = gateway.store.get<{ cost_usd: number; cost_known: number; currency: string | null }>(
+        'SELECT cost_usd, cost_known, currency FROM quota_ledger ORDER BY id DESC LIMIT 1',
+      )
+      assert.ok(row !== undefined, `the ${label} table writes a ledger row`)
+      assert.equal(row.cost_known, 1, `the ${label} fallback price is a real charge`)
+      assert.equal(Number(row.cost_usd.toFixed(10)), 0.0003, `the ${label} table prices 1500 tokens at the 0.0000002 fallback, never a fabricated zero or 1500`)
+      assert.equal(row.currency, 'USD', `the ${label} fallback keeps USD`)
+      assert.equal(Number(gateway.store.usageTotal(gateway.user.id).toFixed(10)), 0.0003, `the ${label} fallback charge moves the spend`)
+      assert.equal(Number(gateway.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'request.cost_unknown'")?.n), 0, `the ${label} fallback charge is known, so it writes no unknown audit entry`)
+    } finally {
+      await gateway.close()
+    }
+  }
+})
+
 // #1724, the usage half: `Number(null)` made an absent count a measured zero.
 // With both splits absent and only a total present, card #1725 owns the answer:
 // the split cannot be derived, so the call is unpriced rather than a 0-amount
