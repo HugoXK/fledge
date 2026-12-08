@@ -8,7 +8,7 @@ import type { RepoProviderModelRow, Store, UsageDetail, UserRow } from '../db.js
 import { log } from '../lib/log.js'
 import { decryptSecret } from '../lib/secrets.js'
 import { headerCost, quotaView } from './quota.js'
-import { fallbackPriceTable, parsePriceTable, requestCost, type PriceTable } from '../metrics/cost.js'
+import { fallbackPriceTable, parsePriceTable, requestCost, type KnownRequestCost, type PriceTable } from '../metrics/cost.js'
 import { modelOrder, retiredModelFailure, retryableModelFailure } from './modelFallback.js'
 import { nowIso } from '../lib/time.js'
 import { parseProviderAllowlist, providerPolicyRefusal, resolveSafeModelUrl, type PinnedModelDestination } from './modelUrl.js'
@@ -155,6 +155,9 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
   // per-token USD price is still the price of the platform model when the
   // table names no entry for it.
   const priceTable = priceTableFor(config)
+  // #1733: a table that is set but parses to nothing is a misconfiguration, said
+  // once at construction rather than on every request it makes unknown.
+  if (priceTable.configuredButEmpty) log.error('PLATFORM_LLM_PRICE_TABLE is set but parses to no usable price entry; calls are recorded as unknown', { variable: 'PLATFORM_LLM_PRICE_TABLE' })
 
   // #392: the three answers live in `src/lib/apiToken.ts` now, shared with the
   // public read API so the two surfaces cannot decide what a token is
@@ -542,7 +545,7 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         recordKnown(costFromHeader, meta, { currency: 'USD', model: targetModel, priceSnapshot: null })
         return { usd: costFromHeader, currency: 'USD', known: true, usage: usageValue }
       }
-      const priced = requestCost(usageValue, targetModel, priceTable)
+      const priced = requestCostFor(usageValue, targetModel, priceTable)
       if (priced.known) {
         recordKnown(priced.amount, meta, {
           currency: priced.currency,
@@ -593,13 +596,39 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
   })
 }
 
-function priceTableFor(config: Config): PriceTable {
-  const table = parsePriceTable(config.llm.priceTable ?? '')
+interface ResolvedPriceTable {
+  table: PriceTable
+  // #1733: "a table is configured and every entry in it was dropped" is not "no
+  // table yet". The size of the parsed table cannot tell them apart, so the
+  // configured text decides, and the caller records the call as unknown instead
+  // of charging it at a default the operator never chose.
+  configuredButEmpty: boolean
+}
+
+// #1733: the audit reason names the variable, because the operator's next move is
+// to look at it. It is a reason string, not a new refusal code.
+export const EMPTY_PRICE_TABLE_REASON = 'empty_price_table: PLATFORM_LLM_PRICE_TABLE is set but has no usable entry'
+
+function priceTableFor(config: Config): ResolvedPriceTable {
+  const configured = (config.llm.priceTable ?? '').trim()
   // A configured table is the whole truth: a model it does not list is unknown,
   // not priced at some other model's number. The single per-token price is used
   // only for a deployment that has no table yet, so an upgrade keeps metering.
-  if (table.size > 0) return table
-  return fallbackPriceTable(config.llm.model, config.llm.pricePerTokenUsd)
+  if (configured === '') return { table: fallbackPriceTable(config.llm.model, config.llm.pricePerTokenUsd), configuredButEmpty: false }
+  const table = parsePriceTable(configured)
+  if (table.size > 0) return { table, configuredButEmpty: false }
+  return { table, configuredButEmpty: true }
+}
+
+// The misconfigured-table answer is unpriced for a reason `requestCost` does not
+// have: its `UnknownReason` union is the pricing table's own vocabulary, and this
+// one names an operator variable instead. Keeping it local avoids widening that
+// union for a caller that never prices anything.
+type UnpricedCall = { known: false; model: string; reason: string }
+
+function requestCostFor(usage: unknown, model: string, resolved: ResolvedPriceTable): KnownRequestCost | UnpricedCall {
+  if (resolved.configuredButEmpty) return { known: false, model, reason: EMPTY_PRICE_TABLE_REASON }
+  return requestCost(usage, model, resolved.table)
 }
 
 export function modelGatewayInfo(config: Config): { baseUrl: string; model: string } {

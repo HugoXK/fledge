@@ -47,7 +47,11 @@ threshold changes the checklist advice only; it never changes quota accounting.
    A model the table does not list is **unknown**, never a guess: the table is
    the whole truth once it is set. With no table at all, the single
    `PLATFORM_LLM_PRICE_PER_TOKEN` (default `0.0000002` USD/token) still prices the
-   platform model, so an upgrade keeps metering.
+   platform model, so an upgrade keeps metering. A table that is **set** but
+   parses to no usable entry is a misconfiguration, not an empty deployment:
+   calls are recorded unknown with `PLATFORM_LLM_PRICE_TABLE` named in the
+   reason, and the gateway logs one error at startup instead of charging the
+   fallback rate.
 
 Every ledger row records the **snapshot** it was charged at — model, currency
 and the three per-token prices — so changing the table never rewrites history.

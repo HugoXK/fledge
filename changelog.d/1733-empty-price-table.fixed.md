@@ -1,0 +1,1 @@
+A configured `PLATFORM_LLM_PRICE_TABLE` whose entries all fail validation no longer falls back to the single per-token default: the gateway records those calls as unknown (with `PLATFORM_LLM_PRICE_TABLE` named in the audit reason) and logs one error at startup, so a misconfigured price table cannot turn into a charge nobody configured.
