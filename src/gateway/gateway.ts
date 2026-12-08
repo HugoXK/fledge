@@ -493,13 +493,28 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
     }
 
     const chunks: Buffer[] = []
-    for await (const chunk of upstream.res) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    let truncated = false
+    try {
+      for await (const chunk of upstream.res) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    } catch (error) {
+      // #1721: a 200 whose connection is cut mid-body used to throw out of the
+      // handler, so the attempt lost its ledger row and its span and the client
+      // got the generic 500 carrying the socket's code. The stream branch already
+      // treats a cut as one attempt (#701); this is the same rule for a body read.
+      truncated = true
+      log.warn('gateway body truncated', { error: String(error) })
+    }
     const text = Buffer.concat(chunks).toString('utf8')
     let usage: unknown = null
     try {
       const parsed = JSON.parse(text) as { usage?: unknown }
       usage = parsed.usage ?? null
     } catch {}
+    if (truncated) {
+      const charge = finishCost(null, 'body_truncated')
+      finishModelSpan('ERROR', { provider, responseModel, charge, response: null }, 'body truncated')
+      return reply.code(502).send({ error: { type: 'provider_error', message: 'The model provider stopped responding mid-answer.' } })
+    }
     if (upstream.status >= 200 && upstream.status < 300) {
       const charge = finishCost(usage)
       // The body is materialised here, so the exact bytes can be hashed; the text
@@ -515,7 +530,7 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       .headers(writeHeaders)
       .send(text)
 
-    function finishCost(usageValue: unknown): ModelCharge {
+    function finishCost(usageValue: unknown, unknownReason?: string): ModelCharge {
       // No ledger row means no cost: unknown, and the token counts stay off the
       // span because there is no row to agree with (ADR 0034).
       const noRow: ModelCharge = { usd: 0, currency: null, known: false, usage: usageValue }
@@ -536,20 +551,24 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         })
         return { usd: priced.amount, currency: priced.currency, known: true, usage: usageValue }
       }
+      // #1721: a cut body has no usage to price, so the caller names the reason
+      // (`body_truncated`) instead of letting the pricing table's `no_usage` stand
+      // for a cause it did not see.
+      const reason = unknownReason ?? priced.reason
       // A call that cannot be priced is unknown, not free. The row is written so
       // the spend stays a lower bound, and the refusal is named one level below
       // the per-job one #357 already records.
-      store.recordUsage(authed.user.id, jobId, 0, JSON.stringify({ model: targetModel, usage: usageValue, ms: Date.now() - started, unknown: priced.reason }), repoId, {
+      store.recordUsage(authed.user.id, jobId, 0, JSON.stringify({ model: targetModel, usage: usageValue, ms: Date.now() - started, unknown: reason }), repoId, {
         currency: null,
         model: targetModel,
         priceSnapshot: null,
         known: false,
       })
-      store.audit(authed.user.id, 'request.cost_unknown', `${jobId ?? 'no-job'}: ${targetModel} ${priced.reason}`)
+      store.audit(authed.user.id, 'request.cost_unknown', `${jobId ?? 'no-job'}: ${targetModel} ${reason}`)
       if (jobId !== null) {
-        store.recordJobEvent({ jobId, repoId, userId: authed.user.id, kind: 'request.cost_unknown', step: 'gateway', meta: priced.reason })
+        store.recordJobEvent({ jobId, repoId, userId: authed.user.id, kind: 'request.cost_unknown', step: 'gateway', meta: reason })
       }
-      log.warn('gateway cost unknown', { user: authed.user.login, model: targetModel, reason: priced.reason, ...(jobId === null ? {} : { trace: jobId }) })
+      log.warn('gateway cost unknown', { user: authed.user.login, model: targetModel, reason, ...(jobId === null ? {} : { trace: jobId }) })
       return noRow
     }
 
