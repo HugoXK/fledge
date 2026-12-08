@@ -350,8 +350,9 @@ test('#1753 a user installation list that always names another page stops at the
 
 // #1754, the security half: a `Link` that names another host must not produce a
 // second request at all, because that second request is the one carrying the
-// credential. The walk ends at the page it already has, for both clients.
-test('#1754 an off-origin Link ends the walk instead of moving the credential', async () => {
+// credential. #1759, the completeness half: that refusal is not the end of the
+// list, so neither client may answer a short list as if it were the whole one.
+test('#1754/#1759 an off-origin Link is refused and makes the list incomplete', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fledge-app-origin-'))
   const keyPath = join(dir, 'app.pem')
   const { privateKey } = generateKeyPairSync('rsa', {
@@ -380,16 +381,22 @@ test('#1754 an off-origin Link ends the walk instead of moving the credential', 
   })
   try {
     const client = new GithubClient('token', github.url)
-    const installations = await client.listUserInstallations()
-    assert.equal(installations.length, 100, 'the walk keeps the page it has and does not follow the attacker')
+    await assert.rejects(
+      () => client.listUserInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /next page outside .*; refusing to answer ownership from a short list/.test(error.message),
+      'a refused next page must not answer as a 100-entry complete list',
+    )
 
     const config = testConfig()
     const app = new GithubApp(testConfig({
       github: { ...config.github, apiBase: github.url },
       githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
     }))
-    const appInstallations = await app.listInstallations()
-    assert.equal(appInstallations.length, 100, 'the App client keeps the page it has and does not follow the attacker')
+    await assert.rejects(
+      () => app.listInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /之外.*拒绝把截断结果当成完整列表/.test(error.message),
+      'the App client must refuse a refused next page too',
+    )
 
     assert.deepEqual(
       paths.filter((path) => path.startsWith('/user/installations') || path.startsWith('/app/installations')),
@@ -399,6 +406,52 @@ test('#1754 an off-origin Link ends the walk instead of moving the credential', 
   } finally {
     await github.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// #1759 on the other three walks: the open list, the merged history and the
+// merge-gate reads all share the `Link` parser, and each one treated a refused
+// next page as the end of the walk. The merged history then read as "nothing
+// landed", the open list as "nothing in flight", and the check-run read as a
+// complete set — every one of them a short read dressed up as a full answer.
+test('#1759 a refused next page does not complete the open, merged or merge-gate walks', async () => {
+  const requested: string[] = []
+  const attacker = 'https://api.github.com.attacker.example'
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    requested.push(url)
+    if (url.startsWith('/repos/o/dup/pulls?state=open')) {
+      json(response, 200, [{ number: 7, title: 'Fix it', body: '', head: { ref: 'fix' }, base: { ref: 'main' } }], {
+        link: `<${attacker}/repos/o/dup/pulls?page=2>; rel="next"`,
+      })
+      return
+    }
+    if (url.startsWith('/repos/o/dup/pulls?state=closed')) {
+      json(response, 200, closedPullPage(1, 1), { link: `<${attacker}/repos/o/dup/pulls?page=2>; rel="next"` })
+      return
+    }
+    if (url.startsWith('/repos/o/r/commits/sha/check-runs')) {
+      json(response, 200, { check_runs: [{ name: 'ci-ok', status: 'completed', conclusion: 'success' }] }, {
+        link: `<${attacker}/repos/o/r/commits/sha/check-runs?page=2>; rel="next"`,
+      })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const client = new GithubClient('token', github.url)
+    const open = await client.listOpenPullRequests('o', 'dup')
+    assert.equal(open.complete, false, 'a refused next page on the open list must not read as "nothing in flight"')
+    const merged = await client.listMergedPullRequests('o', 'dup')
+    assert.equal(merged.complete, false, 'a refused next page on the merged history must not read as "nothing landed"')
+    await assert.rejects(
+      () => client.listCheckRuns('o', 'r', 'sha'),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && /next page outside .*; the merge gate cannot trust a truncated read/.test(error.message),
+      'the check-run read must refuse rather than trust a truncated set',
+    )
+    assert.equal(requested.length, 3, `only the three in-origin pages may be requested, saw ${requested.join(' ')}`)
+  } finally {
+    await github.close()
   }
 })
 

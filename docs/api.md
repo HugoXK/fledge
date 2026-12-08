@@ -492,7 +492,12 @@ deny an installation the user does own.
 A `Link` target is followed only when it stays on the configured API origin
 (#1754). The test is the parsed origin — scheme, host and port — not a string
 prefix, so `https://api.github.com.attacker.example/...`, a protocol-relative
-`//host/...` target and a non-`http(s)` scheme are all refused and end the walk.
+`//host/...` target and a non-`http(s)` scheme are all refused. A refusal is not
+the end of the list: "the header names no next page" and "the header names a
+page this client will not follow" are separate answers, and the second one makes
+the read incomplete (#1759). Without that split a first page carrying an
+attacker `Link` was reported as `complete: true`, so the installation walk
+answered ownership from one page and the refusal below never fired.
 Both request clients — the user-token client and the App-JWT client — resolve
 every path against the API base and refuse to send a credential to any other
 origin; an API base that carries a path

@@ -261,7 +261,7 @@ export class GithubApp {
   }
 
   async listInstallations(): Promise<AppInstallation[]> {
-    const { items, complete } = await collectPages<InstallationPayload>('/app/installations?per_page=100', this.config.github.apiBase, async (path) => {
+    const { items, complete, refusedNext } = await collectPages<InstallationPayload>('/app/installations?per_page=100', this.config.github.apiBase, async (path) => {
       const page = await this.appRequestWithHeaders<unknown>('GET', path)
       // #1756 shape on the installation walk: a 2xx page that is not the array
       // the client maps is a failed read, not an empty page the walk steps past.
@@ -270,9 +270,12 @@ export class GithubApp {
     })
     // #1753: a walk that spent its cap is not a complete installation list; the
     // selector and the ownership check must not be shown a short answer as if it
-    // were the whole set.
+    // were the whole set. #1759: a `Link` refused for leaving the API origin
+    // truncates the list the same way, so it must not read as the end either.
     if (!complete) {
-      throw new GithubError(500, `GitHub App 安装列表超过 ${COLLECT_PAGES_CAP} 页仍未读完（已读 ${items.length} 条）；拒绝把截断结果当成完整列表`)
+      throw new GithubError(500, refusedNext
+        ? `GitHub App 安装列表的 next 页指向 ${this.config.github.apiBase} 之外（已读 ${items.length} 条）；拒绝把截断结果当成完整列表`
+        : `GitHub App 安装列表超过 ${COLLECT_PAGES_CAP} 页仍未读完（已读 ${items.length} 条）；拒绝把截断结果当成完整列表`)
     }
     return items.map((item) => ({
       id: item.id,

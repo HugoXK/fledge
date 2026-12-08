@@ -6,33 +6,39 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, nextPagePath } from '../src/repos/githubPages.js'
+import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, nextPage } from '../src/repos/githubPages.js'
 
 const base = 'https://api.github.com'
 
-test('nextPagePath reads the next target out of a Link header', () => {
-  const cases: Array<[string | null, string | null, string]> = [
-    [null, null, 'no header is the end of the walk'],
+test('nextPage reads the next target out of a Link header', () => {
+  const cases: Array<[string | null, string, string]> = [
     [`<${base}/repos/o/r/installation?page=2>; rel="next"`, '/repos/o/r/installation?page=2', 'a URL under the base becomes a path the client can call again'],
     [`<${base}/x?page=2>; rel="next"`, '/x?page=2', 'a trailing slash on the base does not change the answer'],
     ['</x?page=2>; rel="next"', '/x?page=2', 'a bare path under the base is followed'],
     ['<x?page=2>; rel="next"', '/x?page=2', 'a relative target resolves against the API base'],
-    [`<${base}/x?page=2>; rel="prev"`, null, 'prev alone is not a next page'],
     [`<${base}/x?page=2>; rel="next prev"`, '/x?page=2', 'a rel list that carries next is followed'],
-    [`<${base}/x?page=2>; rel="last"`, null, 'last is not a next page'],
-    ['not a link header', null, 'a header with no angle-bracket target stops the walk'],
     [`<${base}/x?page=2>; rel="next", <${base}/x?page=9>; rel="last"`, '/x?page=2', 'the next relation wins over the ones beside it'],
   ]
   for (const [header, expected, why] of cases) {
-    assert.equal(nextPagePath(header, 'https://api.github.com/'), expected, why)
+    assert.deepEqual(nextPage(header, 'https://api.github.com/'), { kind: 'page', path: expected }, why)
+  }
+
+  const ends: Array<[string | null, string]> = [
+    [null, 'no header is the end of the walk'],
+    [`<${base}/x?page=2>; rel="prev"`, 'prev alone is not a next page'],
+    [`<${base}/x?page=2>; rel="last"`, 'last is not a next page'],
+    ['not a link header', 'a header with no angle-bracket target stops the walk'],
+  ]
+  for (const [header, why] of ends) {
+    assert.deepEqual(nextPage(header, 'https://api.github.com/'), { kind: 'end' }, why)
   }
 })
 
-// #1754: the target in `Link` decides where the credential-bearing request goes
-// next. A string-prefix test accepted `https://api.github.com.attacker.example`,
-// so the token would have been sent to the attacker's host; the rule is now the
-// parsed origin, and anything else stops the walk.
-test('#1754 a target on another origin is never followed', () => {
+// #1759: "no next page" and "a next page this client will not follow" are
+// different answers. The first is the end of the walk; the second means the list
+// was cut short, and a walk that reports it as the end hands the caller a short
+// list dressed up as a complete one.
+test('#1759 a next page that is refused is reported as refused, not as the end', () => {
   const cases: Array<[string, string]> = [
     [`<https://elsewhere.example/x?page=2>; rel="next"`, 'another host altogether'],
     [`<https://api.github.com.attacker.example/user/installations?page=2>; rel="next"`, 'a host that starts with the base string is still another origin'],
@@ -41,24 +47,24 @@ test('#1754 a target on another origin is never followed', () => {
     ['<javascript:alert(1)>; rel="next"', 'a non-http scheme is rejected'],
   ]
   for (const [header, why] of cases) {
-    assert.equal(nextPagePath(header, base), null, why)
+    assert.deepEqual(nextPage(header, base), { kind: 'refused' }, why)
   }
 })
 
 test('#1754 the same-origin rule compares the parsed origin of a port-carrying base', () => {
   const api = 'http://127.0.0.1:4321'
-  assert.equal(nextPagePath('<http://127.0.0.1:4321/x?page=2>; rel="next"', api), '/x?page=2')
-  assert.equal(nextPagePath('<http://127.0.0.1:9999/x?page=2>; rel="next"', api), null)
-  assert.equal(nextPagePath('<http://127.0.0.1:4321.attacker.example/x?page=2>; rel="next"', api), null)
+  assert.deepEqual(nextPage('<http://127.0.0.1:4321/x?page=2>; rel="next"', api), { kind: 'page', path: '/x?page=2' })
+  assert.deepEqual(nextPage('<http://127.0.0.1:9999/x?page=2>; rel="next"', api), { kind: 'refused' })
+  assert.deepEqual(nextPage('<http://127.0.0.1:4321.attacker.example/x?page=2>; rel="next"', api), { kind: 'refused' })
 })
 
 test('#1754 a base that carries a path keeps it and rejects targets outside it', () => {
   const api = 'https://ghes.example/api/v3'
-  assert.equal(nextPagePath('<https://ghes.example/api/v3/repos/o/r?page=2>; rel="next"', api), '/repos/o/r?page=2')
-  assert.equal(nextPagePath('<https://ghes.example/other?page=2>; rel="next"', api), null)
+  assert.deepEqual(nextPage('<https://ghes.example/api/v3/repos/o/r?page=2>; rel="next"', api), { kind: 'page', path: '/repos/o/r?page=2' })
+  assert.deepEqual(nextPage('<https://ghes.example/other?page=2>; rel="next"', api), { kind: 'refused' })
 })
 
-// #1754: the second half of the origin rule. `nextPagePath` decides which path a
+// #1754: the second half of the origin rule. `nextPage` decides which path a
 // `Link` names; `apiUrlFor` rebuilds the request from the configured base and
 // refuses any path that is not a relative API path, so the value handed to
 // `fetch` is never a URL parsed out of a response.
@@ -93,7 +99,7 @@ test('collectPages walks until the header stops it, in order', async () => {
     seen.push(path)
     return pages[path] ?? { items: null, link: null }
   })
-  assert.deepEqual(result, { items: [1, 2, 3], complete: true }, 'a page reached through Link is collected like the first one')
+  assert.deepEqual(result, { items: [1, 2, 3], complete: true, refusedNext: false }, 'a page reached through Link is collected like the first one')
   assert.deepEqual(seen, ['/start', '/start?page=2'], 'each page is fetched exactly once, in the order Link names them')
 })
 
@@ -103,7 +109,7 @@ test('collectPages stops on a page that has no next relation', async () => {
     calls += 1
     return { items: [7], link: `<${base}/other>; rel="last"` }
   })
-  assert.deepEqual(result, { items: [7], complete: true })
+  assert.deepEqual(result, { items: [7], complete: true, refusedNext: false })
   assert.equal(calls, 1, 'a Link that names no next page ends the walk')
 })
 
@@ -113,7 +119,7 @@ test('collectPages treats a page with no items as empty, not as an end', async (
     seen.push(path)
     return path === '/a' ? { items: null, link: `<${base}/b>; rel="next"` } : { items: [5], link: null }
   })
-  assert.deepEqual(result, { items: [5], complete: true }, 'a body that is not an array contributes nothing and the walk continues')
+  assert.deepEqual(result, { items: [5], complete: true, refusedNext: false }, 'a body that is not an array contributes nothing and the walk continues')
   assert.deepEqual(seen, ['/a', '/b'])
 })
 
@@ -140,4 +146,26 @@ test('#1753 the default cap is the shared page bound and it reports incomplete',
   })
   assert.equal(calls, COLLECT_PAGES_CAP, 'the default cap is COLLECT_PAGES_CAP')
   assert.equal(result.complete, false)
+})
+
+// #1759, the bug this case exists for: a first page whose `Link` names an
+// attacker host. The walk must not follow it, and it must not call the list
+// complete either — `{"items":[1],"complete":true}` is what the caller used to
+// get, so `listUserInstallations` answered ownership from one page and the
+// "refusing to answer from a short list" throw never fired.
+test('#1759 a refused next page makes the walk incomplete, not a short complete list', async () => {
+  const seen: string[] = []
+  const result = await collectPages('/user/installations?per_page=100', base, async (path) => {
+    seen.push(path)
+    return { items: [1], link: '<https://api.github.com.attacker.example/user/installations?page=2>; rel="next"' }
+  })
+  assert.deepEqual(result.items, [1], 'the page that was read is kept')
+  assert.equal(result.complete, false, 'a refused next page is a truncated read, not the end of the list')
+  assert.equal(result.refusedNext, true, 'the refusal is reported so the caller can name it')
+  assert.deepEqual(seen, ['/user/installations?per_page=100'], 'the off-origin page is never requested')
+})
+
+test('#1759 a walk that ends with no next relation is complete and not refused', async () => {
+  const result = await collectPages('/a', base, async () => ({ items: [1], link: null }))
+  assert.deepEqual(result, { items: [1], complete: true, refusedNext: false })
 })

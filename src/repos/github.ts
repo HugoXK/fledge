@@ -4,7 +4,7 @@ import { endSpan, startSpan } from '../lib/otel.js'
 import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js'
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
-import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, nextPagePath } from './githubPages.js'
+import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
 import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 
@@ -313,17 +313,19 @@ export class GithubClient implements SourceProvider {
   }
 
   async listUserInstallations(): Promise<Array<{ id: number }>> {
-    const { items, complete } = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
+    const { items, complete, refusedNext } = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
       const page = await this.requestWithHeaders<unknown>('GET', path)
       // #1756 shape on the installation walk: a 2xx page that is not the array
       // the client maps is a failed read, not an empty page the walk steps past.
       if (!Array.isArray(page.data)) throw new GithubError(500, 'the user installation list page could not be mapped; ownership cannot be answered from a short read')
       return { items: page.data as Array<{ id: number }>, link: page.link }
     })
-    // #1753: the ownership check in `src/app.ts` decides "not yours" from this
-    // list, so a spent cap must not answer as a short list.
+    // #1753/#1759: a spent cap and a refused next page both truncate this list,
+    // and the ownership check in `src/app.ts` must not answer from either.
     if (!complete) {
-      throw new GithubError(500, `the user installation list is incomplete after ${COLLECT_PAGES_CAP} pages (${items.length}); refusing to answer ownership from a short list`)
+      throw new GithubError(500, refusedNext
+        ? `the user installation list names a next page outside ${this.apiBase}; refusing to answer ownership from a short list`
+        : `the user installation list is incomplete after ${COLLECT_PAGES_CAP} pages (${items.length}); refusing to answer ownership from a short list`)
     }
     return items.map((entry) => ({ id: entry.id }))
   }
@@ -578,10 +580,10 @@ export class GithubClient implements SourceProvider {
         throw new GithubError(500, `${label} list page ${pages} could not be mapped; the merge gate cannot trust a short read`)
       }
       items.push(...page.data)
-      path = nextPagePath(page.link, this.apiBase)
-      if (path !== null && pages >= MERGE_INPUT_PAGE_CAP) {
-        throw new GithubError(500, `${label} list is incomplete after ${MERGE_INPUT_PAGE_CAP} pages (${items.length}); the merge gate cannot trust a truncated read`)
-      }
+      const step = walkStep(page.link, this.apiBase, pages, MERGE_INPUT_PAGE_CAP)
+      if (step.kind === 'truncated' && step.reason === 'refused') throw new GithubError(500, `${label} list names a next page outside ${this.apiBase}; the merge gate cannot trust a truncated read`)
+      if (step.kind === 'truncated') throw new GithubError(500, `${label} list is incomplete after ${MERGE_INPUT_PAGE_CAP} pages (${items.length}); the merge gate cannot trust a truncated read`)
+      path = step.kind === 'next' ? step.path : null
     }
     return items
   }
@@ -791,12 +793,10 @@ export class GithubClient implements SourceProvider {
           base: typeof pull.base?.ref === 'string' ? pull.base.ref : '',
         })
       }
-      path = nextPagePath(page.link, this.apiBase)
-      if (path === null) break
-      // `Link` is present only while another page exists, so a spent cap here is an
-      // incomplete read of the open list, not its end: the caller must not write
-      // "nothing in flight" over rows it never saw.
-      if (pages >= maxPages) return { pulls, complete: false }
+      const step = walkStep(page.link, this.apiBase, pages, maxPages)
+      // #1759: a refused target leaves the list as unfinished as a spent cap does.
+      if (step.kind !== 'next') return { pulls, complete: step.kind === 'end' }
+      path = step.path
     }
     return { pulls, complete: true }
   }
@@ -846,12 +846,10 @@ export class GithubClient implements SourceProvider {
           mergeCommitSha: typeof pull.merge_commit_sha === 'string' && pull.merge_commit_sha !== '' ? pull.merge_commit_sha : null,
         })
       }
-      path = nextPagePath(page.link, this.apiBase)
-      if (path === null) break
-      // `Link` is present only while another page exists, so a spent cap here is an
-      // incomplete read of the history, not its end: the caller must not read the
-      // rows past the cap as "no match".
-      if (pages >= maxPages) return { pulls, complete: false }
+      const step = walkStep(page.link, this.apiBase, pages, maxPages)
+      // #1759: a refused target leaves the history as unfinished as a spent cap.
+      if (step.kind !== 'next') return { pulls, complete: step.kind === 'end' }
+      path = step.path
     }
     return { pulls, complete: true }
   }

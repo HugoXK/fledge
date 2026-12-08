@@ -12,13 +12,23 @@
 // string-prefix test accepted `https://api.github.com.attacker.example` — the
 // token would have been sent to the attacker's host — so the comparison is now
 // the parsed `origin`, and a bare path must start with exactly one `/`.
-export function nextPagePath(linkHeader: string | null, apiBase: string): string | null {
-  if (linkHeader === null) return null
+//
+// #1759: three answers, not two. "The header names no next page" ends the walk
+// and the list is complete; "the header names a page this client refuses" means
+// the list was cut short, and reporting it like the first answer is how a
+// truncated read became `{"items":[1],"complete":true}` for an attacker header.
+export type NextPage =
+  | { kind: 'page'; path: string }
+  | { kind: 'end' }
+  | { kind: 'refused' }
+
+export function nextPage(linkHeader: string | null, apiBase: string): NextPage {
+  if (linkHeader === null) return { kind: 'end' }
   let base: URL
   try {
     base = new URL(apiBase)
   } catch {
-    return null
+    return { kind: 'refused' }
   }
   const basePath = base.pathname.replace(/\/$/, '')
   const baseHref = `${base.origin}${basePath}/`
@@ -29,21 +39,21 @@ export function nextPagePath(linkHeader: string | null, apiBase: string): string
     const target = match[1] ?? ''
     // `//host/x` is a protocol-relative URL, not a path: resolving it would leave
     // the API origin behind.
-    if (target.startsWith('//')) return null
+    if (target.startsWith('//')) return { kind: 'refused' }
     let url: URL
     try {
       url = new URL(target, baseHref)
     } catch {
-      return null
+      return { kind: 'refused' }
     }
-    if (url.origin !== base.origin) return null
+    if (url.origin !== base.origin) return { kind: 'refused' }
     // With an API base that carries a path (`https://ghes.example/api/v3`), a
     // target outside that path is not one of this API's pages.
-    if (basePath !== '' && url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) return null
+    if (basePath !== '' && url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) return { kind: 'refused' }
     const rest = url.pathname.slice(basePath.length) || '/'
-    return `${rest}${url.search}`
+    return { kind: 'page', path: `${rest}${url.search}` }
   }
-  return null
+  return { kind: 'end' }
 }
 
 // #1754: the request URL is rebuilt from the configured API base and a path
@@ -71,6 +81,21 @@ export function apiUrlFor(apiBase: string, path: string): string | null {
   return target
 }
 
+// #1759: what a finished page means for the walk, in one place. Callers differ
+// only in how they refuse a truncated read; none of them may read "a next page
+// was refused" as "the list ended".
+export type WalkStep =
+  | { kind: 'next'; path: string }
+  | { kind: 'end' }
+  | { kind: 'truncated'; reason: 'refused' | 'cap' }
+
+export function walkStep(linkHeader: string | null, apiBase: string, pagesRead: number, maxPages: number): WalkStep {
+  const step = nextPage(linkHeader, apiBase)
+  if (step.kind === 'refused') return { kind: 'truncated', reason: 'refused' }
+  if (step.kind === 'end') return { kind: 'end' }
+  return pagesRead >= maxPages ? { kind: 'truncated', reason: 'cap' } : { kind: 'next', path: step.path }
+}
+
 // #1753: the walk is bounded. A `Link` that always names another page — an
 // enterprise API that ignores `page`, a proxy that rewrites the header, a cache
 // serving the same response — used to make this loop unbounded, and every round
@@ -83,12 +108,21 @@ export function apiUrlFor(apiBase: string, path: string): string | null {
 // every client refuses a page that is not the array before it returns one.
 export const COLLECT_PAGES_CAP = 10
 
+export interface CollectResult<T> {
+  items: T[]
+  complete: boolean
+  // #1759: `complete: false` either way, but the caller names the actual
+  // reason — a spent cap after ten pages reads differently from a header that
+  // pointed outside the API origin on page one.
+  refusedNext: boolean
+}
+
 export async function collectPages<T>(
   firstPath: string,
   apiBase: string,
   fetchPage: (path: string) => Promise<{ items: T[] | null; link: string | null }>,
   maxPages = COLLECT_PAGES_CAP,
-): Promise<{ items: T[]; complete: boolean }> {
+): Promise<CollectResult<T>> {
   const items: T[] = []
   let path: string | null = firstPath
   let pages = 0
@@ -96,8 +130,9 @@ export async function collectPages<T>(
     const page = await fetchPage(path)
     pages += 1
     if (Array.isArray(page.items)) items.push(...page.items)
-    path = nextPagePath(page.link, apiBase)
-    if (path !== null && pages >= maxPages) return { items, complete: false }
+    const step = walkStep(page.link, apiBase, pages, maxPages)
+    if (step.kind !== 'next') return { items, complete: step.kind === 'end', refusedNext: step.kind === 'truncated' && step.reason === 'refused' }
+    path = step.path
   }
-  return { items, complete: true }
+  return { items, complete: true, refusedNext: false }
 }
