@@ -211,8 +211,9 @@ test('an already-fixed read keeps the merged pull requests and drops the closed 
   try {
     const client = new GithubClient('token', github.url)
     const merged = await client.listMergedPullRequests('o', 'dup')
-    assert.deepEqual(merged.map((pull) => pull.number), [7], 'a closed pull request was reported as merged')
-    assert.equal(merged[0]?.mergeCommitSha, 'merge-sha-7', 'the merge commit is the evidence and was dropped')
+    assert.equal(merged.complete, true, 'a single page with no Link is the whole history')
+    assert.deepEqual(merged.pulls.map((pull) => pull.number), [7], 'a closed pull request was reported as merged')
+    assert.equal(merged.pulls[0]?.mergeCommitSha, 'merge-sha-7', 'the merge commit is the evidence and was dropped')
   } finally {
     await github.close()
   }
@@ -356,5 +357,232 @@ test('#1731 the app installation list follows the same Link walk', async () => {
   } finally {
     await github.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// #1736: `listMergedPullRequests` walked three `?page=N` pages and returned a
+// bare array, so a capped history and a complete one answered the same thing.
+// `duplicatePreflight` read the cap as "nothing landed" and admitted a fix that
+// already sat on page four. The walk follows `Link: rel="next"` now — the header
+// `#1735` made reachable — and reports whether it reached the end.
+function closedPullPage(from: number, count: number, body: (number: number) => string = () => '') {
+  return Array.from({ length: count }, (_, index) => ({
+    number: from + index,
+    html_url: `https://github.com/o/dup/pull/${from + index}`,
+    title: `Change ${from + index}`,
+    body: body(from + index),
+    head: { ref: `fledge/${from + index}` },
+    base: { ref: 'main' },
+    merged_at: '2026-11-09T10:00:00Z',
+    merge_commit_sha: `merge-${from + index}`,
+  }))
+}
+
+async function mergedHistory(pages: unknown[][]) {
+  const requested: string[] = []
+  let base = ''
+  const server = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (!url.startsWith('/repos/o/dup/pulls?state=closed')) {
+      json(response, 404, { message: 'Not Found' })
+      return
+    }
+    requested.push(url)
+    const parsed = new URL(url, 'http://fake')
+    const page = Number(parsed.searchParams.get('page') ?? '1')
+    const body = pages[page - 1]
+    if (body === undefined) {
+      json(response, 200, [])
+      return
+    }
+    const headers: Record<string, string> = {}
+    if (page < pages.length) {
+      parsed.searchParams.set('page', String(page + 1))
+      headers.link = `<${base}${parsed.pathname}${parsed.search}>; rel="next"`
+    }
+    json(response, 200, body, headers)
+  })
+  base = server.url
+  return { server, requested }
+}
+
+test('#1736 the merged history follows Link to the page that carries the fix', async () => {
+  const history = await mergedHistory([
+    closedPullPage(1, 100),
+    closedPullPage(101, 100),
+    closedPullPage(201, 100),
+    closedPullPage(301, 1, (number) => (number === 301 ? 'Fixes #42' : '')),
+  ])
+  try {
+    const client = new GithubClient('token', history.server.url)
+    const result = await client.listMergedPullRequests('o', 'dup')
+    assert.equal(result.complete, true, 'the walk reached the end of the history and reported a capped read')
+    assert.equal(result.pulls.length, 301, 'the page carrying the fix was never read')
+    assert.equal(result.pulls[300]?.number, 301, 'the pull request on the last page is missing from the walk')
+    assert.equal(history.requested.length, 4, `the walk made ${history.requested.length} request(s) instead of 4`)
+  } finally {
+    await history.server.close()
+  }
+})
+
+test('#1736 a walk that reaches its cap is incomplete, not an empty history', async () => {
+  const pages = Array.from({ length: 12 }, (_, index) => closedPullPage(index * 100 + 1, 100))
+  const history = await mergedHistory(pages)
+  try {
+    const client = new GithubClient('token', history.server.url)
+    const result = await client.listMergedPullRequests('o', 'dup')
+    assert.equal(result.complete, false, 'a capped walk claimed it had read the whole history')
+    assert.equal(result.pulls.length, 1000, 'the cap is ten pages of 100')
+    assert.equal(history.requested.length, 10, `the capped walk made ${history.requested.length} request(s)`)
+  } finally {
+    await history.server.close()
+  }
+})
+
+test('#1736 a history that ends on a short page is complete', async () => {
+  const history = await mergedHistory([closedPullPage(1, 100), closedPullPage(101, 40)])
+  try {
+    const client = new GithubClient('token', history.server.url)
+    const result = await client.listMergedPullRequests('o', 'dup')
+    assert.equal(result.complete, true, 'a history that ended before the cap was reported incomplete')
+    assert.equal(result.pulls.length, 140)
+    assert.equal(history.requested.length, 2)
+  } finally {
+    await history.server.close()
+  }
+})
+
+// #1738: `installationRepos` walked pages 1..10 and returned whatever it had,
+// so an installation with more repositories than that was handed to the picker
+// as if it were complete. GitHub answers `total_count` on every page and the
+// read threw it away.
+function installationRepoPage(from: number, count: number, totalCount: number | null) {
+  const page: { total_count?: number; repositories: unknown[] } = {
+    repositories: Array.from({ length: count }, (_, index) => ({
+      full_name: `acme/r${from + index}`,
+      name: `r${from + index}`,
+      owner: { login: 'acme' },
+      private: false,
+      default_branch: 'main',
+    })),
+  }
+  if (totalCount !== null) page.total_count = totalCount
+  return page
+}
+
+async function installationApp(pages: unknown[], failOnPage?: number) {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-installation-repos-'))
+  const keyPath = join(dir, 'app.pem')
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  writeFileSync(keyPath, privateKey)
+  const requested: string[] = []
+  const server = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (request.method === 'POST' && url === '/app/installations/7/access_tokens') {
+      json(response, 200, { token: 'installation-token', expires_at: new Date(Date.now() + 3_600_000).toISOString() })
+      return
+    }
+    if (!url.startsWith('/installation/repositories')) {
+      json(response, 404, { message: 'Not Found' })
+      return
+    }
+    requested.push(url)
+    const page = Number(new URL(url, 'http://fake').searchParams.get('page') ?? '1')
+    if (page === failOnPage) {
+      json(response, 502, { message: 'Bad Gateway' })
+      return
+    }
+    const body = pages[page - 1]
+    json(response, 200, body ?? { total_count: 0, repositories: [] })
+  })
+  const base = testConfig()
+  const app = new GithubApp(testConfig({
+    github: { ...base.github, apiBase: server.url },
+    githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
+  }))
+  return {
+    app,
+    requested,
+    async close() {
+      await server.close()
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+test('#1738 an installation with more than a thousand repositories is read to the end', async () => {
+  const pages = [
+    ...Array.from({ length: 11 }, (_, index) => installationRepoPage(index * 100 + 1, 100, 1101)),
+    installationRepoPage(1101, 1, 1101),
+  ]
+  const harness = await installationApp(pages)
+  try {
+    const repos = await harness.app.installationRepos(7)
+    assert.equal(repos.length, 1101, 'the picker read stopped short of the installation it was given')
+    assert.equal(repos[1100]?.fullName, 'acme/r1101', 'the repository past the tenth page is missing')
+    assert.equal(harness.requested.length, 12, `the read made ${harness.requested.length} request(s) instead of 12`)
+  } finally {
+    await harness.close()
+  }
+})
+
+test('#1738 a short page still ends the walk', async () => {
+  const pages = [
+    installationRepoPage(1, 100, 337),
+    installationRepoPage(101, 100, 337),
+    installationRepoPage(201, 100, 337),
+    installationRepoPage(301, 37, 337),
+  ]
+  const harness = await installationApp(pages)
+  try {
+    const repos = await harness.app.installationRepos(7)
+    assert.equal(repos.length, 337)
+    assert.deepEqual(harness.requested.map((url) => new URL(url, 'http://fake').searchParams.get('page')), ['1', '2', '3', '4'], 'the short page is the stop, not the cap')
+  } finally {
+    await harness.close()
+  }
+})
+
+test('#1738 a read that ends short of total_count is refused, not returned', async () => {
+  const pages = [installationRepoPage(1, 100, 1200), installationRepoPage(101, 40, 1200)]
+  const harness = await installationApp(pages)
+  try {
+    await assert.rejects(
+      () => harness.app.installationRepos(7),
+      (error: unknown) => error instanceof GithubError && /140/.test(error.message) && /1200/.test(error.message),
+      'a 140-entry read was handed back for an installation GitHub says holds 1200',
+    )
+  } finally {
+    await harness.close()
+  }
+})
+
+test('#1738 a read without total_count keeps the length-based stop', async () => {
+  const pages = [installationRepoPage(1, 100, null), installationRepoPage(101, 100, null), installationRepoPage(201, 37, null)]
+  const harness = await installationApp(pages)
+  try {
+    const repos = await harness.app.installationRepos(7)
+    assert.equal(repos.length, 237, 'an answer with no total_count was refused or truncated')
+    assert.equal(harness.requested.length, 3)
+  } finally {
+    await harness.close()
+  }
+})
+
+test('#1738 a failing page mid-walk still surfaces as GithubError', async () => {
+  const pages = [installationRepoPage(1, 100, 1200), installationRepoPage(101, 100, 1200)]
+  const harness = await installationApp(pages, 2)
+  try {
+    await assert.rejects(
+      () => harness.app.installationRepos(7),
+      (error: unknown) => error instanceof GithubError && error.status === 502,
+      'a 502 in the middle of the walk was swallowed into a short list',
+    )
+  } finally {
+    await harness.close()
   }
 })

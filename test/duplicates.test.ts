@@ -145,14 +145,14 @@ test('a duplicate is either work in flight or work that already landed, and the 
   })
 
   const merged = [mergedPull(7, { body: 'Closes #42', mergeCommitSha: 'merge-sha-7' })]
-  assert.deepEqual(await duplicateOutcome(42, 'o/dup', [], async () => merged, async () => true), {
+  assert.deepEqual(await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: merged, complete: true }), async () => true), {
     kind: 'already-fixed',
     url: 'https://github.com/o/dup/pull/7',
     mergeCommitSha: 'merge-sha-7',
     mergedAt: '2026-11-09T10:00:00Z',
   })
 
-  assert.equal(await duplicateOutcome(42, 'o/dup', [], async () => [mergedPull(8, { body: 'Unrelated work' })], async () => true), null)
+  assert.equal(await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: [mergedPull(8, { body: 'Unrelated work' })], complete: true }), async () => true), null)
 })
 
 test('a merged pull request that only mentions the issue is no proof, while the issue is open', async () => {
@@ -163,12 +163,12 @@ test('a merged pull request that only mentions the issue is no proof, while the 
   // the merged reference the fix.
   const mention = [mergedPull(7, { title: 'Follow-up to #42', body: 'This does not close #42' })]
   assert.equal(
-    await duplicateOutcome(42, 'o/dup', [], async () => mention, async () => false),
+    await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: mention, complete: true }), async () => false),
     null,
     'a mention of an open issue was reported as the fix',
   )
   assert.deepEqual(
-    await duplicateOutcome(42, 'o/dup', [], async () => mention, async () => true),
+    await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: mention, complete: true }), async () => true),
     { kind: 'already-fixed', url: 'https://github.com/o/dup/pull/7', mergeCommitSha: 'sha-merge-7', mergedAt: '2026-11-09T10:00:00Z' },
     'a closed issue plus a merged reference is the fix',
   )
@@ -180,10 +180,33 @@ test('the issue is only read when a merged pull request actually matched', async
     asked += 1
     return true
   }
-  await duplicateOutcome(42, 'o/dup', [pull(9, { body: 'Fixes #42' })], async () => [mergedPull(7, { body: 'Closes #42' })], confirm)
+  await duplicateOutcome(42, 'o/dup', [pull(9, { body: 'Fixes #42' })], async () => ({ pulls: [mergedPull(7, { body: 'Closes #42' })], complete: true }), confirm)
   assert.equal(asked, 0, 'work in flight still paid for the issue read')
-  await duplicateOutcome(42, 'o/dup', [], async () => [mergedPull(8, { body: 'Unrelated' })], confirm)
+  await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: [mergedPull(8, { body: 'Unrelated' })], complete: true }), confirm)
   assert.equal(asked, 0, 'no merged match still paid for the issue read')
-  await duplicateOutcome(42, 'o/dup', [], async () => [mergedPull(7, { body: 'Closes #42' })], confirm)
+  await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: [mergedPull(7, { body: 'Closes #42' })], complete: true }), confirm)
   assert.equal(asked, 1, 'the merged match did not confirm the issue state')
+})
+
+test('#1736 a capped merged history is not the fact "nothing landed"', async () => {
+  // #1736: the merged read was a bare array from a three-page walk, so a capped
+  // history and an empty one both answered "no match" — and the admission treated
+  // that as "nothing landed" and started the work. The walk now says whether it
+  // reached the end, and an incomplete history is an answer of its own.
+  let issueAsked = 0
+  const issueNotAsked = async () => {
+    issueAsked += 1
+    return false
+  }
+  assert.deepEqual(
+    await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: [mergedPull(8, { body: 'Unrelated work' })], complete: false }), issueNotAsked),
+    { kind: 'partial-history', read: 1 },
+    'a capped history without a match was reported as a complete one',
+  )
+  assert.equal(issueAsked, 0, 'an incomplete history still paid for the issue read')
+  assert.equal(
+    await duplicateOutcome(42, 'o/dup', [], async () => ({ pulls: [mergedPull(8, { body: 'Unrelated work' })], complete: true }), issueNotAsked),
+    null,
+    'a complete history without a match still says nothing landed',
+  )
 })

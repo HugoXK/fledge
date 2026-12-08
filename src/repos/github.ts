@@ -816,17 +816,24 @@ export class GithubClient implements SourceProvider {
   }
 
   // #174: `already-fixed` needs the pull requests that already landed. Same read
-  // shape and the same page cap as the open list, but closed and merged only: a
-  // pull request that was closed without merging is not evidence that anything
-  // was fixed, so it is dropped here rather than filtered by every caller.
-  async listMergedPullRequests(owner: string, name: string, maxPages = 3): Promise<MergedPullRequest[]> {
+  // shape as the open list, but closed and merged only: a pull request that was
+  // closed without merging is not evidence that anything was fixed, so it is
+  // dropped here rather than filtered by every caller.
+  // #1736: this walk used to stop at three `?page=N` pages and return a bare
+  // array, so a capped history and a complete one answered the same thing and the
+  // duplicate preflight read the cap as "nothing landed". It follows the `Link`
+  // header now — `requestWithHeaders` is the read that keeps it, the same one the
+  // installation lists and the two merge-gate reads use — and `complete` says
+  // whether the walk reached the end of the history or stopped at the cap.
+  async listMergedPullRequests(owner: string, name: string, maxPages = 10): Promise<{ pulls: MergedPullRequest[]; complete: boolean }> {
     const pulls: MergedPullRequest[] = []
-    for (let page = 1; page <= maxPages; page += 1) {
-      const batch = await this.request<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string }; merged_at?: string | null; merge_commit_sha?: string | null }>>(
-        'GET',
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`,
-      )
-      if (!Array.isArray(batch) || batch.length === 0) break
+    let path: string | null = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=closed&sort=updated&direction=desc&per_page=100`
+    let pages = 0
+    while (path !== null) {
+      const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string }; merged_at?: string | null; merge_commit_sha?: string | null }>>('GET', path)
+      pages += 1
+      const batch = Array.isArray(page.data) ? page.data : []
+      if (batch.length === 0) break
       for (const pull of batch) {
         if (typeof pull.number !== 'number') continue
         if (typeof pull.merged_at !== 'string' || pull.merged_at === '') continue
@@ -841,9 +848,14 @@ export class GithubClient implements SourceProvider {
           mergeCommitSha: typeof pull.merge_commit_sha === 'string' && pull.merge_commit_sha !== '' ? pull.merge_commit_sha : null,
         })
       }
-      if (batch.length < 100) break
+      path = nextPagePath(page.link, this.apiBase)
+      if (path === null) break
+      // `Link` is present only while another page exists, so a spent cap here is an
+      // incomplete read of the history, not its end: the caller must not read the
+      // rows past the cap as "no match".
+      if (pages >= maxPages) return { pulls, complete: false }
     }
-    return pulls
+    return { pulls, complete: true }
   }
 
   // The changed-file listing is capped at 30 pages (3,000 files) so one huge

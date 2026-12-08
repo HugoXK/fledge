@@ -10,7 +10,8 @@ import { Store } from '../src/db.js'
 import { duplicatePreflight } from '../src/jobs/enqueue.js'
 import type { Runner } from '../src/jobs/runner.js'
 import { GithubApp } from '../src/repos/app.js'
-import { makeUser, testConfig } from './helpers.js'
+import { encryptSecret } from '../src/lib/secrets.js'
+import { json, makeUser, startFakeServer, testConfig } from './helpers.js'
 
 const runner = (name: string): Runner => ({ name, async run() { return { status: 'succeeded' } } })
 
@@ -50,5 +51,59 @@ test('a work item that names an issue on another repository is not this reposito
     assert.deepEqual(result, { ok: true })
   } finally {
     store.close()
+  }
+})
+
+test('#1736 a duplicate check that hit the page cap admits the work and says it was partial', async () => {
+  // #1736: the merged read was capped at three pages and returned a bare array,
+  // so "the history ended" and "I stopped reading" were the same answer, and the
+  // preflight recorded "nothing landed" for a fix that sat past the cap. Work is
+  // still admitted on an incomplete read — that fail-open is deliberate — but the
+  // record says the check was partial rather than that nothing landed.
+  const pageOf = (from: number) => Array.from({ length: 100 }, (_, index) => ({
+    number: from + index,
+    html_url: `https://github.com/o/dup/pull/${from + index}`,
+    title: `Change ${from + index}`,
+    body: 'Unrelated work',
+    head: { ref: `b${from + index}` },
+    base: { ref: 'main' },
+    merged_at: '2026-11-09T10:00:00Z',
+    merge_commit_sha: `merge-${from + index}`,
+  }))
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url.includes('/pulls?state=open')) {
+      json(response, 200, [])
+      return
+    }
+    if (url.includes('/pulls?state=closed')) {
+      const page = Number(new URL(url, 'http://fake').searchParams.get('page') ?? '1')
+      json(response, 200, pageOf(page * 100 + 1), { link: `<${base}/repos/o/dup/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page + 1}>; rel="next"` })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  const config = testConfig({ github: { ...testConfig().github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'partial-user', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_partial', userId: user.id, owner: 'o', name: 'dup', defaultBranch: 'main',
+      tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer',
+      goal: '', autoIterate: false, intervalMinutes: 1440,
+    })
+    const deps = { store, config, githubApp: new GithubApp(config), runner: runner('flybot') }
+    const result = await duplicatePreflight(deps, store.getRepo(repo.id)!, 'Fix #42')
+    assert.deepEqual(result, { ok: true }, 'an incomplete history refused work it could not check')
+    const audit = store.listAudit().find((row) => row.action === 'job.duplicate_work')
+    assert.match(audit?.detail ?? '', /partial/, 'the capped check was not recorded as partial')
+    assert.match(audit?.detail ?? '', /1000/, 'the record does not say how much history was read')
+    const event = store.get<{ meta: string }>("SELECT meta FROM events WHERE name = 'job_duplicate_work' ORDER BY id DESC LIMIT 1")
+    assert.match(event?.meta ?? '', /outcome=partial/, 'the event does not carry the partial outcome')
+  } finally {
+    store.close()
+    await github.close()
   }
 })

@@ -45,6 +45,23 @@ export async function duplicatePreflight(deps: EnqueueDeps, repo: RepoRow, goal:
       () => client.issueIsClosed(owner, name, issue),
     )
     if (outcome === null) return { ok: true }
+    // #1736: the merged read stopped at its page cap, so the absence of a match is
+    // not evidence that nothing landed. The work is still admitted — this preflight
+    // fails open by design — and the record says the check was partial instead of
+    // writing "nothing landed" as a fact.
+    if (outcome.kind === 'partial-history') {
+      deps.store.audit(
+        repo.user_id,
+        'job.duplicate_work',
+        `${repository} issue #${issue} -> duplicate check partial: ${outcome.read} most recently updated closed pull requests read, no match in that window`,
+      )
+      deps.store.event('job_duplicate_work', {
+        userId: repo.user_id,
+        repoId: repo.id,
+        meta: `issue=${issue};outcome=partial;read=${outcome.read}`.slice(0, 400),
+      })
+      return { ok: true }
+    }
     // #174: the two outcomes are recorded apart on purpose — an open pull request
     // is work in flight, a merged one is the fix already being in, and only the
     // second carries the commit that proves it. The record is the audit detail

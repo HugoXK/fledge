@@ -2416,7 +2416,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // that landed, so its check runs are the evidence for that landing.
     const since = Date.now() - 14 * 24 * 60 * 60 * 1000
     const mergedPulls: Array<{ number: number; mergedAt: string; conclusions: string[] }> = []
-    for (const pull of (await client.listMergedPullRequests(repo.owner, repo.name, 1)).filter((item) => Date.parse(item.mergedAt) >= since).slice(0, 10)) {
+    // #1736: the walk answers with the list and whether it reached the end; this
+    // page reads one page on purpose, so the flag is not its business.
+    for (const pull of (await client.listMergedPullRequests(repo.owner, repo.name, 1)).pulls.filter((item) => Date.parse(item.mergedAt) >= since).slice(0, 10)) {
       const conclusions = pull.mergeCommitSha === null
         ? []
         : (await client.listCheckRuns(repo.owner, repo.name, pull.mergeCommitSha)).map((run) => run.conclusion ?? 'running')

@@ -1,0 +1,1 @@
+The GitHub App repository list is read to the end of the installation instead of stopping at 1000 repositories, and a read that ends short of the count GitHub reports fails loudly rather than handing the picker a truncated list.

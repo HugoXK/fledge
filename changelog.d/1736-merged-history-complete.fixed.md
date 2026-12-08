@@ -1,0 +1,1 @@
+The duplicate-work preflight now follows the merged-history pages to the end and says whether it read the whole history; a capped search no longer records "nothing landed" but admits the work and names the partial check.

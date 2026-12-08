@@ -1580,7 +1580,10 @@ DSH token never reaches the browser.
 
 The optional GitHub App removes the PAT from the common path. Fledge generates a
 short-lived App JWT, exchanges it for an installation token, lists the
-installation repositories and stores only `repos.installation_id`; `repoGithubToken()` prefers a user OAuth token authorized with `repo` scope for human attribution and otherwise uses a fresh installation
+installation repositories — walking the pages to the short page GitHub ends on and
+refusing the list when the walk ends short of the `total_count` it reports, so the
+picker and the add route never see a truncated installation as a whole one
+(#1738) — and stores only `repos.installation_id`; `repoGithubToken()` prefers a user OAuth token authorized with `repo` scope for human attribution and otherwise uses a fresh installation
 token when that column is set and falls back to the encrypted PAT otherwise. The
 installation callback binds the installation to the logged-in user (verified
 through the user's OAuth token or an individual account match). GitHub webhooks
