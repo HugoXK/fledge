@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GithubClient, prepareRepo } from '../src/repos/github.js'
-import { json, readBody, startFakeServer } from './helpers.js'
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { GithubClient, GithubError, prepareRepo } from '../src/repos/github.js'
+import { GithubApp } from '../src/repos/app.js'
+import { json, readBody, startFakeServer, testConfig } from './helpers.js'
 
 interface FakeState {
   forkExists: boolean
@@ -210,5 +215,146 @@ test('an already-fixed read keeps the merged pull requests and drops the closed 
     assert.equal(merged[0]?.mergeCommitSha, 'merge-sha-7', 'the merge commit is the evidence and was dropped')
   } finally {
     await github.close()
+  }
+})
+
+// #1731: GitHub pages both installation lists at 100 and only the `Link` header
+// says another page exists, so the ownership check saw 100 of 101 installations
+// and refused the user's own installation. One walker serves both lists; these
+// cases pin the walk, the single-page shape and the failure that must not pass
+// a short list off as a complete one.
+
+function userInstallationPage(from: number, count: number) {
+  return Array.from({ length: count }, (_, index) => ({ id: from + index }))
+}
+
+function appInstallationPage(from: number, count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: from + index,
+    account: { login: `owner-${String(from + index)}`, type: 'Organization' },
+    repository_selection: 'all',
+  }))
+}
+
+test('#1731 the user installation list follows Link to page two in order', async () => {
+  const paths: string[] = []
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    paths.push(url)
+    if (url === '/user/installations?per_page=100') {
+      json(response, 200, userInstallationPage(1, 100), { link: `<${base}/user/installations?per_page=100&page=2>; rel="next"` })
+      return
+    }
+    if (url === '/user/installations?per_page=100&page=2') {
+      json(response, 200, userInstallationPage(101, 1))
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    const installations = await client.listUserInstallations()
+    assert.equal(installations.length, 101, 'installation 101 must not be dropped')
+    assert.equal(installations[0]?.id, 1, 'the first page keeps GitHub order')
+    assert.equal(installations[100]?.id, 101, 'the second page is appended, not prepended')
+    assert.deepEqual(paths, ['/user/installations?per_page=100', '/user/installations?per_page=100&page=2'], 'exactly two requests, in page order')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1731 the user installation list without Link stays one request', async () => {
+  const paths: string[] = []
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    paths.push(url)
+    if (url === '/user/installations?per_page=100') {
+      json(response, 200, userInstallationPage(7, 2))
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const client = new GithubClient('token', github.url)
+    const installations = await client.listUserInstallations()
+    assert.deepEqual(installations.map((entry) => entry.id), [7, 8])
+    assert.deepEqual(paths, ['/user/installations?per_page=100'], 'a response without Link is one page, as today')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1731 a failed second page throws instead of returning a short list', async () => {
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url === '/user/installations?per_page=100') {
+      json(response, 200, userInstallationPage(1, 100), { link: `<${base}/user/installations?per_page=100&page=2>; rel="next"` })
+      return
+    }
+    if (url === '/user/installations?per_page=100&page=2') {
+      json(response, 502, { message: 'Bad Gateway' })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listUserInstallations(),
+      (error: unknown) => error instanceof GithubError && error.status === 502,
+      'a 502 on page two must surface as GithubError, not as a 100-entry list',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1731 the app installation list follows the same Link walk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-app-installations-'))
+  const keyPath = join(dir, 'app.pem')
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  writeFileSync(keyPath, privateKey)
+  const paths: string[] = []
+  let base = ''
+  const github = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url === '/rate_limit') {
+      response.writeHead(200, { 'content-type': 'application/json', 'date': new Date().toUTCString() })
+      response.end('{}')
+      return
+    }
+    paths.push(url)
+    if (url === '/app/installations?per_page=100') {
+      json(response, 200, appInstallationPage(1, 100), { link: `<${base}/app/installations?per_page=100&page=2>; rel="next"` })
+      return
+    }
+    if (url === '/app/installations?per_page=100&page=2') {
+      json(response, 200, appInstallationPage(101, 1))
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  base = github.url
+  try {
+    const base = testConfig()
+    const app = new GithubApp(testConfig({
+      github: { ...base.github, apiBase: github.url },
+      githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
+    }))
+    const installations = await app.listInstallations()
+    assert.deepEqual(installations.map((entry) => entry.id), Array.from({ length: 101 }, (_, index) => index + 1), 'the app-token list must walk Link too')
+    assert.equal(installations[100]?.account.login, 'owner-101')
+    assert.deepEqual(paths, ['/app/installations?per_page=100', '/app/installations?per_page=100&page=2'], 'the same walker, two requests')
+  } finally {
+    await github.close()
+    rmSync(dir, { recursive: true, force: true })
   }
 })
