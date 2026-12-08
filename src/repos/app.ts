@@ -1,7 +1,8 @@
 import { createHmac, createSign, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Config } from '../config.js'
-import { collectPages, GithubError } from './github.js'
+import { GithubError } from './github.js'
+import { collectPages } from './githubPages.js'
 import { log } from '../lib/log.js'
 
 export interface AppInstallation {
