@@ -44,6 +44,23 @@ export const REPAIRABLE_CONTEXTS = [
   { context: 'pr-lint', workflowName: 'pr-lint', workflowPath: '.github/workflows/pr-lint.yml' },
 ]
 
+// #1760: `approval-line` is judged from the comment timeline (`#1503`), and a
+// comment starts no pull request run at all — so a row posted on an already-red
+// tip left the check red at the head and the merge waited on nothing (`#1758`,
+// 90 minutes). The comment job repaints it by re-running this workflow's newest
+// completed run at the head: the same run answers the same event shape, and the
+// re-run reads the timeline again, which is where the row now is.
+//
+// Deliberately not a `REPAIRABLE_CONTEXT`: that table feeds `repairPlan`, whose
+// answers are decided by a verdict and a standing red. A comment is neither, and
+// adding the context there would let a PASS re-run a check the verdict does not
+// decide.
+export const APPROVAL_LINE_CONTEXT = {
+  context: 'approval-line',
+  workflowName: 'Approval line',
+  workflowPath: '.github/workflows/approval-line.yml',
+}
+
 // A cancelled run is a standing red, not a non-event: a fresh workflow run opens
 // a new suite and cannot retire the suite the cancellation left behind. The run
 // itself has to be re-run, and its job concluded `cancelled` for the same reason,
@@ -123,6 +140,54 @@ export function isBlockingCandidateForAny(run, currentRunId) {
   return REPAIRABLE_CONTEXTS.some((spec) => ownsContext(run, spec))
     && String(run.id) !== String(currentRunId ?? '')
     && (run?.status !== 'completed' || Number(run.run_attempt ?? 0) > MAX_REPAIR_ATTEMPT)
+}
+
+// #1760: the completed `Approval line` runs at one head, newest first, without the
+// attempt cap that `isRepairCandidateFor` applies. The cap bounds an automatic
+// loop — a re-run raises `run_attempt` with nobody in the way, so the planner
+// re-runs once and then asks for a new commit. Here every re-run is started by a
+// person posting a comment, so a cap would refuse the third correction of an
+// approval row and leave the tip blocked: exactly the dead end the card removes.
+export function approvalLineRunsToRerun(runs, currentRunId) {
+  return (runs ?? [])
+    .filter((run) => ownsContext(run, APPROVAL_LINE_CONTEXT)
+      && run?.status === 'completed'
+      && String(run.id) !== String(currentRunId ?? ''))
+    .sort(newestFirst)
+}
+
+// The one action the comment job takes, in the planner's own vocabulary:
+//
+//   - `rerun` — a completed run at the head exists; re-run the newest, which reads
+//     the comment timeline again and repaints `approval-line` there.
+//   - `wait`  — the newest run at the head is still executing. A re-run of a live
+//     run is refused with a 409 and the live run will publish its own conclusion
+//     for the comment that woke this job, so writing nothing is correct.
+//   - `none`  — no `Approval line` run exists at this head at all, so there is no
+//     run to re-run and nothing this job can do; the next pull request trigger
+//     paints the check. A red at the head always has a run behind it.
+export function approvalLineRepaintPlan(runs, currentRunId) {
+  const completed = approvalLineRunsToRerun(runs, currentRunId)
+  const newest = completed[0]
+  if (newest !== undefined) {
+    return {
+      action: 'rerun',
+      runId: newest.id,
+      attempt: Number(newest.run_attempt ?? 0),
+      reason: `run ${newest.id} (attempt ${String(newest.run_attempt ?? 0)}) is the newest completed run of ${APPROVAL_LINE_CONTEXT.workflowName} at this head`,
+    }
+  }
+  const live = liveGateRun(runs, APPROVAL_LINE_CONTEXT, currentRunId)
+  if (live !== undefined) {
+    return {
+      action: 'wait',
+      reason: `run ${live.id} of ${APPROVAL_LINE_CONTEXT.workflowName} is still ${String(live.status)}; its own conclusion answers the comment that woke this job`,
+    }
+  }
+  return {
+    action: 'none',
+    reason: `no completed ${APPROVAL_LINE_CONTEXT.workflowName} run exists at this head to re-run`,
+  }
 }
 
 function repairable(runs, currentRunId, spec = REPAIRABLE_CONTEXTS[0]) {
