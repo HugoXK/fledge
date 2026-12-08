@@ -23,6 +23,7 @@ export const APPROVAL_REFUSALS = {
   PR_AUTHOR: 'pr-author',
   NOT_RELAY: 'not-relay',
   BAD_TIMESTAMP: 'bad-timestamp',
+  INCOHERENT_INSTANT: 'incoherent-instant',
   SPLIT_ACROSS_COMMENTS: 'split-across-comments',
   API_ERROR: 'api-error',
   TRUNCATED_COMMENTS: 'truncated-comments',
@@ -66,7 +67,7 @@ export function classifyChangedFiles(files, rules) {
   return { ok: true, tier: result.tier, basis: result.basis }
 }
 
-const LINE = /^\s*Owner approval(?: \(retrospective\))? ([0-9a-fA-F]{40}) — by (\S+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z) (\S.*?)\s*$/
+const LINE = /^\s*Owner approval( \(retrospective\))? ([0-9a-fA-F]{40}) — by (\S+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z) (\S.*?)\s*$/
 const PHRASE = /\bOwner approval\b/
 const SHA = /\b[0-9a-fA-F]{40}\b/
 const PLACEHOLDER = /[<>]|\bhex\b|\bUTC\b/
@@ -79,6 +80,7 @@ const PRECEDENCE = [
   'edited-comment',
   'not-relay',
   'bad-timestamp',
+  'incoherent-instant',
   'wrong-sha',
   'placeholder-line',
   'split-across-comments',
@@ -121,6 +123,36 @@ function realInstant(stamp) {
     built.getUTCMinutes() === minute &&
     built.getUTCSeconds() === second
   )
+}
+
+/**
+ * #1761: the instant in the line says *when* the approval was given, so it has to
+ * fit between the two facts around it. It cannot predate the tip commit it names
+ * (a sha is not approved before it exists) — the `(retrospective)` variant is
+ * exempt, because that row is posted after the fact — and it cannot be more than
+ * a minute later than the comment that carries it, which is the measured relay
+ * delay (15:45:07Z vs 15:45:08Z, #1758). A copied row keeps the old instant with
+ * the new sha and a typo can name an hour that has not arrived; both used to pass.
+ * @returns {{ code: string, reason: string } | null}
+ */
+function instantProblem({ stamp, retrospective, createdAt, tipCommittedAt }) {
+  const approved = Date.parse(stamp)
+  const commented = Date.parse(createdAt)
+  if (!Number.isFinite(commented)) {
+    return { code: APPROVAL_REFUSALS.API_ERROR, reason: 'the approving comment carries no created_at to compare the approval instant with' }
+  }
+  if (approved > commented + 60_000) {
+    return { code: APPROVAL_REFUSALS.INCOHERENT_INSTANT, reason: 'the approval instant is later than the comment that carries it, so it dates nothing' }
+  }
+  if (retrospective) return null
+  const committed = Date.parse(tipCommittedAt)
+  if (!Number.isFinite(committed)) {
+    return { code: APPROVAL_REFUSALS.API_ERROR, reason: 'the tip commit carries no committer date to compare the approval instant with' }
+  }
+  if (approved < committed) {
+    return { code: APPROVAL_REFUSALS.INCOHERENT_INSTANT, reason: 'the approval instant is earlier than the tip commit, so it cannot approve that commit' }
+  }
+  return null
 }
 
 /**
@@ -208,6 +240,7 @@ function lines(text) {
  *   comments: Array<{ author: string, createdAt?: string, updatedAt?: string, body: string }>,
  *   relay: string[],
  *   tipAuthor: string,
+ *   tipCommittedAt?: string,
  * }} input
  * @returns {{ ok: true, required: boolean, line: string | null, author?: string, where?: string }
  *   | { ok: false, code: string, reason: string }}
@@ -221,6 +254,7 @@ export function matchApprovalLine(input) {
   const relay = Array.isArray(input.relay) ? input.relay : []
   const head = typeof input.headSha === 'string' ? input.headSha.toLowerCase() : ''
   const tipAuthor = typeof input.tipAuthor === 'string' ? input.tipAuthor : ''
+  const tipCommittedAt = typeof input.tipCommittedAt === 'string' ? input.tipCommittedAt : ''
 
   // The approval corpus is the comments, and only the comments (#1555, amendment 2
   // of the shape-A decision): the body is written by whoever opened the pull
@@ -236,6 +270,8 @@ export function matchApprovalLine(input) {
   }))
 
   const refusals = new Set()
+  // The reason belongs to the code, and `incoherent-instant` covers two directions.
+  let refusalReason = ''
   let phraseElsewhere = false
   let shaElsewhere = false
 
@@ -259,7 +295,8 @@ export function matchApprovalLine(input) {
         else shaElsewhere = true
         continue
       }
-      const [, sha, who, stamp] = match
+      const [, retrospectiveMarker, sha, who, stamp] = match
+      const retrospective = retrospectiveMarker !== undefined
       if (!realInstant(stamp)) {
         refusals.add(APPROVAL_REFUSALS.BAD_TIMESTAMP)
         continue
@@ -292,6 +329,12 @@ export function matchApprovalLine(input) {
         refusals.add(APPROVAL_REFUSALS.EDITED_COMMENT)
         continue
       }
+      const instant = instantProblem({ stamp, retrospective, createdAt: entry.createdAt, tipCommittedAt })
+      if (instant !== null) {
+        refusals.add(instant.code)
+        refusalReason = instant.reason
+        continue
+      }
       return { ok: true, required: true, line, author: who, where: entry.where }
     }
   }
@@ -305,10 +348,10 @@ export function matchApprovalLine(input) {
     }
   }
   const code = worst([...refusals])
-  return { ok: false, code, reason: reasonFor(code, head) }
+  return { ok: false, code, reason: reasonFor(code, head, refusalReason) }
 }
 
-function reasonFor(code, head) {
+function reasonFor(code, head, detail = '') {
   switch (code) {
     case APPROVAL_REFUSALS.PLACEHOLDER_LINE:
       return 'the only line that mentions an approval is a quoted template or a placeholder'
@@ -324,10 +367,12 @@ function reasonFor(code, head) {
       return 'the approving identity is not in the base policy relay list'
     case APPROVAL_REFUSALS.BAD_TIMESTAMP:
       return 'the approval line carries no timestamp that parses to a real instant'
+    case APPROVAL_REFUSALS.INCOHERENT_INSTANT:
+      return detail !== '' ? detail : 'the approval instant does not fit between the tip commit and the comment carrying it'
     case APPROVAL_REFUSALS.SPLIT_ACROSS_COMMENTS:
       return 'the phrase and the head sha are in different places: the old concatenated greps are not an approval'
     default:
-      return 'no approval line at this tip'
+      return detail !== '' ? detail : 'no approval line at this tip'
   }
 }
 
@@ -344,6 +389,7 @@ function reasonFor(code, head) {
  *   tier: string,
  *   relay: string[],
  *   tipAuthor: string,
+ *   tipCommittedAt?: string,
  * }} options
  */
 export async function evaluateApprovalFromClient(options) {
@@ -390,5 +436,6 @@ export async function evaluateApprovalFromClient(options) {
     comments: page.items,
     relay: options.relay,
     tipAuthor: options.tipAuthor,
+    tipCommittedAt: options.tipCommittedAt,
   })
 }

@@ -823,6 +823,16 @@ body has no comment account, so a body line is never an approval regardless of
 who opened the pull request — the matcher does not read the body for the
 approval corpus or for the split-across check.
 
+The instant in the line is checked against the two facts around it (`#1761`): it
+may not be earlier than the tip commit the line names, because a sha cannot be
+approved before it exists, and it may not be more than 60 seconds later than the
+comment that carries it, which is the measured relay delay. A row copied from an
+earlier pull request keeps its old date and refuses as `incoherent-instant`, and
+so does a date typed ahead of the comment; the `(retrospective)` variant is
+exempt from the tip bound only, because such a row is posted after the decision.
+There is still no upper bound on how old an approval may be: the owner may
+approve in the room and the relay may post later.
+
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 
 | Code | Means |
@@ -835,6 +845,7 @@ Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 | `impersonated` | the approving line names an identity other than the comment's author |
 | `not-relay` | the approving identity is not in the base policy relay list |
 | `bad-timestamp` | the line carries no timestamp that parses to a real instant |
+| `incoherent-instant` | the approval instant is earlier than the tip commit or more than 60 s later than the comment carrying it |
 | `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |
 | `api-error` | a GitHub call failed, or a T3 tip has no admitted author, so the evidence could not be read |
 | `truncated-comments` | the comment list was cut short, so the check judged nothing |
