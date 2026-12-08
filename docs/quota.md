@@ -274,8 +274,17 @@ lifecycle sets.
 The gateway aliases each provider model by its id. An instance or job token that
 carries `repo_id` resolves `body.model` to the selected provider model and calls
 that provider; an unselected model falls back to the user's legacy own model,
-then the platform model. `/v1/models` lists the selected aliases for a
-repository token.
+then the platform model.
+
+`/v1/models` answers with what the same token can call. A repository token lists
+its selected aliases; when the repository sets a provider policy, an alias the
+policy refuses (provider disabled, outside the allowlist or outside the required
+region) is dropped, and an all-refused selection answers an empty list rather
+than the platform model, because `POST` refuses every entry with
+`FLEDGE_PROVIDER_NOT_ALLOWED`, `FLEDGE_PROVIDER_DISABLED`,
+`FLEDGE_PROVIDER_REGION_NOT_ALLOWED` or `FLEDGE_PROVIDER_POLICY_NO_MODEL`. A
+repository token with no selection, and a token with no repository, fall back to
+the user's own model and then the platform model.
 
 Adding a model performs a 1-token test from Fledge. A failed test is an error and
 nothing is saved. A provider can be edited after re-testing every existing model,
