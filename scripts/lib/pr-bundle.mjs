@@ -9,7 +9,10 @@
 
 /** A ref is `#` and digits with no leading zero, so one card has one spelling. */
 const REF = /^#([1-9]\d*)$/
-const CLOSING_LINE = /(^|\n)[ \t]*Fixes\b([^\n]*)/g
+// #1768: GitHub closes a card on `Fixes`, `Closes` and `Resolves`, in any case.
+// Reading only `Fixes` meant a body like `Fixes #1\nCloses #2` passed the gate as
+// one card while the merge closed two — the second close was unpoliced.
+const CLOSING_LINE = /(^|\n)[ \t]*(fixes|closes|resolves)\b([^\n]*)/gi
 const BUNDLE_LINE = /(^|\n)[ \t]*Bundle:[ \t]*([^\n]*)/g
 const CARD_IN_TEXT = /#(\d+)\b/g
 const FENCED = /^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[^\n]*$/gm
@@ -34,17 +37,20 @@ export function parseClosingRefs(body) {
   const errors = []
   const seen = new Set()
   for (const match of proseOnly(body).matchAll(CLOSING_LINE)) {
-    const value = match[2] ?? ''
+    // The keyword as the body wrote it, so a refusal quotes the line the author
+    // typed instead of a generic `Fixes` (#1768).
+    const keyword = match[2] ?? 'Fixes'
+    const value = match[3] ?? ''
     let found = 0
     for (const card of value.matchAll(CARD_IN_TEXT)) {
       const token = card[0]
       if (!REF.test(token)) {
-        errors.push(`a "Fixes" ref cannot carry a leading zero: "${token}"`)
+        errors.push(`a "${keyword}" ref cannot carry a leading zero: "${token}"`)
         continue
       }
       const number = Number(card[1])
       if (seen.has(number)) {
-        errors.push(`"Fixes" names #${String(number)} more than once`)
+        errors.push(`"${keyword}" names #${String(number)} more than once`)
         continue
       }
       seen.add(number)
@@ -54,7 +60,7 @@ export function parseClosingRefs(body) {
     // A line with no `#` is prose ("Fixes the flaky test by …"), not a claim.
     // One with a `#` but no readable card is a malformed claim and is refused.
     if (found === 0 && value.includes('#')) {
-      errors.push(`a "Fixes" line names no card: "Fixes${value}"`)
+      errors.push(`a "${keyword}" line names no card: "${keyword}${value}"`)
     }
   }
   return { refs, errors, present: refs.length > 0 }

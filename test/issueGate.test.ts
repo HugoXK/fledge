@@ -543,6 +543,55 @@ test('a citation in a fenced block or on a line that adds the file is not judged
   assert.doesNotMatch(result.stderr, /stale anchor/)
 })
 
+// #1771: the skip is per citation, not per line. "the new tip" is ordinary
+// prose and must not exempt the citation it shares a line with — the same
+// citation without the word `new` refuses below, so wording decides nothing.
+test('the word "new" in prose does not exempt the citation on that line (#1771)', async () => {
+  const body = cited('the new tip still cites line 40 of `src/gateway/notifier.ts:40`, so the guard is bypassed.')
+  const hash = bodyHash(body)
+
+  const result = await runGate({
+    body,
+    files: { 'src/gateway/notifier.ts': lines(29) },
+    comments: [verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' })],
+  })
+
+  assert.equal(result.code, 8)
+  assert.equal(result.stdout, `issue-gate: stale-anchor #76 ${hash} ref=src/gateway/notifier.ts:40 found=last-line-29\n`)
+  assert.match(result.stderr, /stale anchor src\/gateway\/notifier\.ts:40, last line 29/)
+})
+
+// #1771: a fence with no closing line is a typo, not a claim that the rest of
+// the body is code. The lines after it are still prose and still judged.
+test('an unclosed fence does not stop the scan of the rest of the body (#1771)', async () => {
+  const body = `Written-by: Fledge Platform Product\n\nAt \`main\` \`${PIN}\` the unclosed fence follows:\n\n\`\`\`\nnode scripts/issue-gate.mjs --issue 900\n\nThe citation is at \`src/gateway/notifier.ts:40\` and is past the end.\n`
+  const hash = bodyHash(body)
+
+  const result = await runGate({
+    body,
+    files: { 'src/gateway/notifier.ts': lines(29) },
+    comments: [verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' })],
+  })
+
+  assert.equal(result.code, 8)
+  assert.equal(result.stdout, `issue-gate: stale-anchor #76 ${hash} ref=src/gateway/notifier.ts:40 found=last-line-29\n`)
+})
+
+// The skip that remains, and is the reason the rule exists: a card that creates
+// a file cites it before it exists, and the creation verb sits next to the path.
+test('a creation verb on the citation itself still skips it (#1771)', async () => {
+  const body = cited('This creates `src/gateway/flusher.ts:99` for the drain loop.')
+
+  const result = await runGate({
+    body,
+    files: { 'src/app.ts': lines(10) },
+    comments: [verdictComment({ kind: 'PASS', hash: bodyHash(body), login: 'HugoXK-bot' })],
+  })
+
+  assert.equal(result.code, 0)
+  assert.equal(result.stdout, `issue-gate: ok #76 ${bodyHash(body)}\n`)
+})
+
 // The module split: `pr-lint` imports the decision, so importing it must not
 // run the CLI against whatever argv the importer happens to have.
 test('the decision is importable without running the CLI', async () => {
