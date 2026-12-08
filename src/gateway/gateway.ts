@@ -4,14 +4,14 @@ import { StringDecoder } from 'node:string_decoder'
 import type { LookupFunction } from 'node:net'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Config } from '../config.js'
-import type { RepoProviderModelRow, Store, UsageDetail, UserRow } from '../db.js'
+import type { RepoProviderModelRow, RepoRow, Store, UsageDetail, UserRow } from '../db.js'
 import { log } from '../lib/log.js'
 import { decryptSecret } from '../lib/secrets.js'
 import { headerCost, quotaView } from './quota.js'
 import { fallbackPriceTable, parsePriceTable, requestCost, type PriceTable } from '../metrics/cost.js'
 import { modelOrder, retiredModelFailure, retryableModelFailure } from './modelFallback.js'
 import { nowIso } from '../lib/time.js'
-import { parseProviderAllowlist, providerPolicyRefusal, resolveSafeModelUrl, type PinnedModelDestination } from './modelUrl.js'
+import { parseProviderAllowlist, providerPolicyRefusal, resolveSafeModelUrl, type PinnedModelDestination, type ProviderPolicy } from './modelUrl.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import type { ModelAttempt, ModelFallback } from '../lib/modelRun.js'
 import { rateLimitKey, RateLimiter } from '../lib/rateLimit.js'
@@ -37,6 +37,21 @@ interface ChatBody {
 }
 
 const MAX_BODY = 20 * 1024 * 1024
+
+// #1727: `GET /v1/models` must be the set a `POST` with the same token gets past
+// the policy gate, so both build the policy from the same repository row and read
+// the same three predicates. One construction because two is how the discovery
+// surface and the enforcement surface drifted apart in the first place.
+function providerPolicyFor(repo: RepoRow | undefined): ProviderPolicy {
+  return {
+    allowlist: new Set(parseProviderAllowlist(repo?.provider_allowlist)),
+    requiredRegion: repo?.required_region ?? '',
+  }
+}
+
+function hasProviderPolicy(policy: ProviderPolicy): boolean {
+  return policy.allowlist.size > 0 || policy.requiredRegion !== ''
+}
 
 function quotaError(reply: FastifyReply, user: UserRow, config: Config): void {
   const quota = quotaView(user, config)
@@ -189,20 +204,29 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
     const auth = authenticate(request)
     if (auth.kind !== 'ok') return refuse(reply, auth)
     meter(auth)
-    const repoModels = auth.token.repo_id === null ? [] : store.listRepoModelSelection(auth.token.repo_id)
-    if (repoModels.length > 0) {
-      return {
-        object: 'list',
-        data: repoModels.map((entry) => ({ id: entry.id, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'fledge', name: entry.label })),
+    const listEntry = (entry: { id: string; label: string }) => ({
+      id: entry.id,
+      object: 'model',
+      created: Math.floor(Date.now() / 1000),
+      owned_by: 'fledge',
+      name: entry.label,
+    })
+    const repoId = auth.token.repo_id
+    if (repoId !== null) {
+      const providerPolicy = providerPolicyFor(store.getRepo(repoId))
+      const repoModels = store.listRepoModelSelection(repoId)
+      // #1727: a repository that sets a policy lists only what that policy
+      // admits, and an all-refused selection lists nothing — the platform model
+      // is not callable by this token when `FLEDGE_PROVIDER_POLICY_NO_MODEL`
+      // applies, so advertising it would be the same disagreement reversed.
+      if (hasProviderPolicy(providerPolicy)) {
+        const admitted = repoModels.filter((entry) => providerPolicyRefusal({ id: entry.provider_id, region: entry.provider_region, allowed: entry.provider_allowed }, providerPolicy) === null)
+        return { object: 'list', data: admitted.map(listEntry) }
       }
+      if (repoModels.length > 0) return { object: 'list', data: repoModels.map(listEntry) }
     }
     const userModels = auth.token.repo_id === null ? store.listUserProviderModels(auth.user.id) : []
-    if (userModels.length > 0) {
-      return {
-        object: 'list',
-        data: userModels.map((entry) => ({ id: entry.id, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'fledge', name: entry.label })),
-      }
-    }
+    if (userModels.length > 0) return { object: 'list', data: userModels.map(listEntry) }
     const model = auth.user.own_llm_model ?? config.llm.model
     return {
       object: 'list',
@@ -252,16 +276,13 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
     const candidates: Array<RepoProviderModelRow | undefined> =
       repoModel === undefined ? [undefined] : modelOrder(selection, repoModel.id)
     const repoPolicy = auth.token.repo_id === null ? undefined : store.getRepo(auth.token.repo_id)
-    const providerPolicy = {
-      allowlist: new Set(parseProviderAllowlist(repoPolicy?.provider_allowlist)),
-      requiredRegion: repoPolicy?.required_region ?? '',
-    }
+    const providerPolicy = providerPolicyFor(repoPolicy)
     // #396: a repository that sets a policy must name one of its models on every
     // call. Without this, a request that omits `model` (or names one that does
     // not resolve) keeps `repoModel === undefined`, and `targetFor` answers with
     // the user's own model or the platform model — neither carries a provider id
     // or a region, so the allowlist and the region constraint are never read.
-    if (auth.token.repo_id !== null && repoModel === undefined && (providerPolicy.allowlist.size > 0 || providerPolicy.requiredRegion !== '')) {
+    if (auth.token.repo_id !== null && repoModel === undefined && hasProviderPolicy(providerPolicy)) {
       return reply.code(403).send({
         error: {
           type: 'provider_policy_refused',

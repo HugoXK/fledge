@@ -261,3 +261,136 @@ test('two different IPv6 /64s never share a gateway bucket', async () => {
     await built.close()
   }
 })
+
+// #1727: the discovery surface and the enforcement surface read the same rows
+// and disagreed. `GET /v1/models` advertised every row of a repository
+// selection while `POST` refused the ones the repository policy excluded, so a
+// client that called what it was given was guaranteed a 403.
+test('#1727 the model list hides what the repository policy refuses', async () => {
+  const allowedHits: Array<Record<string, unknown>> = []
+  const allowed = await startFakeServer(async (request, response) => {
+    const body = JSON.parse((await readBody(request)).toString('utf8')) as Record<string, unknown>
+    allowedHits.push(body)
+    json(response, 200, { id: 'x', choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { total_tokens: 10 } })
+  })
+  const outside = await startFakeServer(async (request, response) => {
+    await readBody(request)
+    json(response, 200, { id: 'y', choices: [{ message: { role: 'assistant', content: 'outside' } }], usage: { total_tokens: 10 } })
+  })
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'models-policy-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_models_policy', userId: user.id, owner: 'o', name: 'p', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const raw = `flg_${randomToken(32)}`
+    store.createApiToken({ id: 'tok_models_policy', userId: user.id, kind: 'instance', name: 'flybot', tokenHash: sha256Hex(raw), prefix: raw.slice(0, 8), repoId: repo.id, expiresAt: null })
+    const allowedProvider = store.createModelProvider({ id: 'prv_allowed', userId: user.id, label: 'Allowed', baseUrl: `${allowed.url}/v1`, keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true })
+    const outsideProvider = store.createModelProvider({ id: 'prv_outside', userId: user.id, label: 'Outside', baseUrl: `${outside.url}/v1`, keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true })
+    const allowedModel = store.createProviderModel({ id: 'pvm_allowed', providerId: allowedProvider.id, model: 'allowed-model', label: 'Allowed Model' })
+    const outsideModel = store.createProviderModel({ id: 'pvm_outside', providerId: outsideProvider.id, model: 'outside-model', label: 'Outside Model' })
+    store.setRepoModelSelection(repo.id, [allowedModel.id, outsideModel.id], allowedModel.id)
+    store.setRepoProviderPolicy(repo.id, [allowedProvider.id], '')
+    const headers = { authorization: `Bearer ${raw}`, 'content-type': 'application/json' }
+
+    const models = await built.app.inject({ method: 'GET', url: '/v1/models', headers })
+    assert.equal(models.statusCode, 200)
+    assert.deepEqual((models.json() as { data: Array<{ id: string }> }).data.map((entry) => entry.id), ['pvm_allowed'], 'the list must be the set POST would accept')
+
+    const hidden = await built.app.inject({ method: 'POST', url: '/v1/chat/completions', headers, payload: { model: 'pvm_outside', messages: [{ role: 'user', content: 'hi' }] } })
+    assert.equal(hidden.statusCode, 403)
+    assert.equal((hidden.json() as { error: { code: string } }).error.code, 'FLEDGE_PROVIDER_NOT_ALLOWED')
+    assert.equal(allowedHits.length + 0, 0, 'the hidden model must not reach either provider')
+
+    const listed = await built.app.inject({ method: 'POST', url: '/v1/chat/completions', headers, payload: { model: 'pvm_allowed', messages: [{ role: 'user', content: 'hi' }] } })
+    assert.equal(listed.statusCode, 200)
+    assert.equal(allowedHits.length, 1, 'the listed model reaches its provider')
+  } finally {
+    await built.close()
+    await allowed.close()
+    await outside.close()
+  }
+})
+
+test('#1727 a policy-set repository whose selection is all refused lists nothing', async () => {
+  const provider = await startFakeServer(async (request, response) => {
+    await readBody(request)
+    json(response, 200, { id: 'x', choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { total_tokens: 10 } })
+  })
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'models-empty-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_models_empty', userId: user.id, owner: 'o', name: 'e', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const raw = `flg_${randomToken(32)}`
+    store.createApiToken({ id: 'tok_models_empty', userId: user.id, kind: 'instance', name: 'flybot', tokenHash: sha256Hex(raw), prefix: raw.slice(0, 8), repoId: repo.id, expiresAt: null })
+    const providerRow = store.createModelProvider({ id: 'prv_selected', userId: user.id, label: 'Selected', baseUrl: `${provider.url}/v1`, keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true })
+    const model = store.createProviderModel({ id: 'pvm_selected', providerId: providerRow.id, model: 'selected-model', label: 'Selected Model' })
+    store.setRepoModelSelection(repo.id, [model.id], model.id)
+    // The allowlist names a provider that is not in the selection, so every
+    // selected model is refused and `POST` refuses too.
+    store.setRepoProviderPolicy(repo.id, ['prv_other'], '')
+    const headers = { authorization: `Bearer ${raw}`, 'content-type': 'application/json' }
+
+    const models = await built.app.inject({ method: 'GET', url: '/v1/models', headers })
+    assert.equal(models.statusCode, 200)
+    assert.deepEqual(models.json(), { object: 'list', data: [] }, 'a policy-set repository must not fall back to the platform model')
+
+    const named = await built.app.inject({ method: 'POST', url: '/v1/chat/completions', headers, payload: { model: 'pvm_selected', messages: [{ role: 'user', content: 'hi' }] } })
+    assert.equal(named.statusCode, 403)
+    assert.equal((named.json() as { error: { code: string } }).error.code, 'FLEDGE_PROVIDER_NOT_ALLOWED')
+    const unnamed = await built.app.inject({ method: 'POST', url: '/v1/chat/completions', headers, payload: { messages: [{ role: 'user', content: 'hi' }] } })
+    assert.equal(unnamed.statusCode, 403)
+    assert.equal((unnamed.json() as { error: { code: string } }).error.code, 'FLEDGE_PROVIDER_POLICY_NO_MODEL')
+  } finally {
+    await built.close()
+    await provider.close()
+  }
+})
+
+test('#1727 a repository without a policy and a token without a repository keep their platform answer', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'models-platform-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_models_plain', userId: user.id, owner: 'o', name: 'plain', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const repoRaw = `flg_${randomToken(32)}`
+    store.createApiToken({ id: 'tok_models_plain', userId: user.id, kind: 'instance', name: 'flybot', tokenHash: sha256Hex(repoRaw), prefix: repoRaw.slice(0, 8), repoId: repo.id, expiresAt: null })
+    const patRaw = `flg_${randomToken(32)}`
+    store.createApiToken({ id: 'tok_models_pat', userId: user.id, kind: 'pat', name: 'pat', tokenHash: sha256Hex(patRaw), prefix: patRaw.slice(0, 8), expiresAt: null })
+
+    const repoModels = await built.app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: `Bearer ${repoRaw}` } })
+    assert.deepEqual((repoModels.json() as { data: Array<{ id: string }> }).data.map((entry) => entry.id), [config.llm.model], 'no policy and no selection still means the platform model POST would serve')
+    const patModels = await built.app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: `Bearer ${patRaw}` } })
+    assert.deepEqual((patModels.json() as { data: Array<{ id: string }> }).data.map((entry) => entry.id), [config.llm.model], 'a token without a repository keeps its current answer')
+  } finally {
+    await built.close()
+  }
+})
+
+test('#1727 the model list also drops a disabled provider and a region mismatch', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'models-predicates-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_models_predicates', userId: user.id, owner: 'o', name: 'x', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const raw = `flg_${randomToken(32)}`
+    store.createApiToken({ id: 'tok_models_predicates', userId: user.id, kind: 'instance', name: 'flybot', tokenHash: sha256Hex(raw), prefix: raw.slice(0, 8), repoId: repo.id, expiresAt: null })
+    const disabledProvider = store.createModelProvider({ id: 'prv_disabled', userId: user.id, label: 'Disabled', baseUrl: 'https://disabled.example/v1', keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true, allowed: false, region: 'us' })
+    const euProvider = store.createModelProvider({ id: 'prv_eu', userId: user.id, label: 'EU', baseUrl: 'https://eu.example/v1', keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true, region: 'eu' })
+    const usProvider = store.createModelProvider({ id: 'prv_us', userId: user.id, label: 'US', baseUrl: 'https://us.example/v1', keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true, region: 'us' })
+    const disabledModel = store.createProviderModel({ id: 'pvm_disabled', providerId: disabledProvider.id, model: 'disabled-model', label: 'Disabled Model' })
+    const euModel = store.createProviderModel({ id: 'pvm_eu', providerId: euProvider.id, model: 'eu-model', label: 'EU Model' })
+    const usModel = store.createProviderModel({ id: 'pvm_us', providerId: usProvider.id, model: 'us-model', label: 'US Model' })
+    store.setRepoModelSelection(repo.id, [disabledModel.id, euModel.id, usModel.id], usModel.id)
+    store.setRepoProviderPolicy(repo.id, [], 'us')
+
+    const models = await built.app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: `Bearer ${raw}` } })
+    assert.deepEqual((models.json() as { data: Array<{ id: string }> }).data.map((entry) => entry.id), ['pvm_us'], 'a disabled provider and a region mismatch are refused by POST, so they are not advertised')
+  } finally {
+    await built.close()
+  }
+})
