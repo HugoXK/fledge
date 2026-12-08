@@ -15,7 +15,14 @@
 
 import { readFileSync } from 'node:fs'
 
-const LABEL = 'freeze:new-issue'
+export const FREEZE_LABEL = 'freeze:new-issue'
+
+// GitHub's search endpoint answers at most 1000 results, 100 per page. Reading
+// fewer pages than the list has is the "a short read is not the end" class
+// (#1755, #1756): a truncated read would leave in-scope cards open silently, so
+// the last allowed page is checked instead of assumed to be the end.
+const SEARCH_PAGE_SIZE = 100
+const SEARCH_MAX_PAGES = 10
 
 function parseScope(text, path) {
   let parsed
@@ -45,7 +52,21 @@ export function scopeLine(scope) {
   return `scope: ${repos} (freeze ${scope.start} -> ${scope.end ?? 'open'})`
 }
 
-export async function tick({ scopePath, listIssues, closeIssue, log = () => {}, now = () => new Date() }) {
+// Issue numbers are per repository, so every result and every write is named
+// `${repo}#${number}`: with an open `#42` in `alpha` and in `beta`, a bare
+// number would close one twice and the other never.
+function nameOf(repo, number) {
+  return `${repo}#${number}`
+}
+
+export async function tick({ scopePath, listIssues, closeIssue, writer, log = () => {}, now = () => new Date() }) {
+  // The comment names the account that actually posts it. A hardcoded bot name
+  // would be a claim about an identity the cron may not use, so an unknown
+  // writer refuses before any read rather than writing a false attribution.
+  if (typeof writer !== 'string' || writer.trim() === '') {
+    throw new Error('tick needs the account that posts the close comment (writer)')
+  }
+
   let scope
   try {
     scope = parseScope(readFileSync(scopePath, 'utf8'), scopePath)
@@ -62,22 +83,67 @@ export async function tick({ scopePath, listIssues, closeIssue, log = () => {}, 
 
   const startedAt = Date.parse(scope.start)
   const closed = []
-  for (const item of await listIssues()) {
+  // The fetcher gets the scope this tick parsed and logged, so the list it
+  // queries is the list printed above, even if the file changes mid-tick.
+  for (const item of await listIssues(scope)) {
     const repo = item?.repository?.name
     if (typeof repo !== 'string' || !scope.repos.includes(repo)) continue
     const createdAt = Date.parse(item.created_at)
     if (Number.isNaN(createdAt) || createdAt <= startedAt) continue
-    const number = item.number
-    await closeIssue(
-      number,
-      `Closed by the freeze guard: \`${repo}\` was frozen when this issue was opened, so no new issues ${line}.\n\n` +
-        `Label: \`${LABEL}\`. The scope line above is the list this tick read, not a list read earlier.\n\n` +
-        `Written-by: Fledge Platform Dev-1`,
-    )
-    closed.push(number)
+    await closeIssue({
+      repo,
+      number: item.number,
+      comment:
+        `Closed by the freeze guard: \`${repo}\` was frozen when this issue was opened, so no new issues ${line}.\n\n` +
+        `Label: \`${FREEZE_LABEL}\`. The scope line above is the list this tick read, not a list read earlier.\n\n` +
+        `Written-by: ${writer}`,
+    })
+    closed.push(nameOf(repo, item.number))
   }
   log(`closed ${closed.length} new issue(s) at ${now().toISOString()}`)
   return { scope, closed, error: null }
+}
+
+// One close, three writes, and the last two must not be merged into one call:
+// `PATCH /issues/{n}` treats `labels` as the whole set, so sending the freeze
+// label there would strip `bug`/`area:`/`priority:` from a card this guard only
+// meant to annotate (#1486's card still had to be reopened by hand). The label
+// goes on first, so a failed close leaves a labelled open card — the visible,
+// recoverable direction.
+export async function closeFrozenIssue({ call, owner, repo, number, comment, label = FREEZE_LABEL }) {
+  const target = `/repos/${owner}/${repo}/issues/${number}`
+  const posted = await call('POST', `${target}/comments`, { body: comment })
+  if (!posted.ok) throw new Error(`commenting on ${nameOf(repo, number)} failed with HTTP ${posted.status}`)
+  const labelled = await call('POST', `${target}/labels`, { labels: [label] })
+  if (!labelled.ok) throw new Error(`labelling ${nameOf(repo, number)} failed with HTTP ${labelled.status}`)
+  const closed = await call('PATCH', target, { state: 'closed', state_reason: 'not_planned' })
+  if (!closed.ok) throw new Error(`closing ${nameOf(repo, number)} failed with HTTP ${closed.status}`)
+}
+
+// Every open card in the scope's repos created at or after the freeze began, read
+// page by page. A page that is full is not the end of the list: the search
+// endpoint pages its results, and acting on page 1 alone would leave the rest
+// silently open. `pageSize`/`maxPages` are arguments so a test can pin both
+// halves without a 1000-card fixture.
+export async function listScopedIssues({ call, owner, scope, pageSize = SEARCH_PAGE_SIZE, maxPages = SEARCH_MAX_PAGES }) {
+  const out = []
+  for (const repo of scope.repos) {
+    const query = encodeURIComponent(`repo:${owner}/${repo} is:issue state:open created:>=${scope.start}`)
+    for (let page = 1; page <= maxPages; page += 1) {
+      const answer = await call('GET', `/search/issues?q=${query}&per_page=${pageSize}&page=${page}`)
+      if (!answer.ok) throw new Error(`listing ${repo} failed with HTTP ${answer.status}`)
+      const body = await answer.json()
+      const batch = Array.isArray(body.items) ? body.items : []
+      for (const item of batch) {
+        out.push({ number: item.number, repository: { name: repo }, created_at: item.created_at })
+      }
+      if (batch.length < pageSize) break
+      if (page === maxPages) {
+        throw new Error(`listing ${repo} read ${maxPages} pages and did not reach the end; refusing to act on a truncated read`)
+      }
+    }
+  }
+  return out
 }
 
 // CLI, for the cron tick. The scope file is the argument, so the entry that runs
@@ -87,8 +153,8 @@ export async function tick({ scopePath, listIssues, closeIssue, log = () => {}, 
 //   node scripts/freeze-guard.mjs --scope /path/to/freeze.json --dry-run
 //
 // Exit 0 when the tick ran (whatever it closed), 1 when it could not read its
-// scope, 2 on a bad invocation. A dry run reads and prints the scope, and calls
-// no write.
+// scope, 2 on a bad invocation, 3 on an API or configuration failure. A dry run
+// reads and prints the scope, and calls no write.
 
 async function main(argv) {
   const at = argv.indexOf('--scope')
@@ -118,43 +184,25 @@ async function main(argv) {
     return answer
   }
 
-  const where = new Map()
-  let scope = null
+  // The attribution in the comment is the token's own account, read from the
+  // API: the cron may run as any identity, and a comment must not claim one it
+  // did not use.
+  const me = await call('GET', '/user')
+  if (!me.ok) throw new Error(`reading the posting account failed with HTTP ${me.status}`)
+  const writer = String((await me.json()).login ?? '')
+  if (writer === '') throw new Error('the token names no account to attribute the close comment to')
 
   const result = await tick({
     scopePath,
+    writer,
     log: (line) => console.log(line),
-    listIssues: async () => {
-      // Only a repo in the scope is queried at all, and the list is read from
-      // the tick's own scope, so a card in a repo that left the file is never
-      // even fetched.
-      scope = JSON.parse(readFileSync(scopePath, 'utf8'))
-      const out = []
-      for (const repo of Array.isArray(scope.repos) ? scope.repos : []) {
-        const answer = await call('GET', `/search/issues?q=${encodeURIComponent(`repo:${owner}/${repo} is:issue state:open created:>=${scope.start}`)}&per_page=100`)
-        if (!answer.ok) throw new Error(`listing ${repo} failed with HTTP ${answer.status}`)
-        const body = await answer.json()
-        for (const item of Array.isArray(body.items) ? body.items : []) {
-          where.set(item.number, repo)
-          out.push({ number: item.number, repository: { name: repo }, created_at: item.created_at })
-        }
-      }
-      return out
-    },
-    closeIssue: async (number, comment) => {
+    listIssues: (scope) => listScopedIssues({ call, owner, scope }),
+    closeIssue: async ({ repo, number, comment }) => {
       if (dryRun) {
-        console.log(`dry-run: would close #${number}`)
+        console.log(`dry-run: would close ${nameOf(repo, number)}`)
         return
       }
-      const repo = where.get(number)
-      const posted = await call('POST', `/repos/${owner}/${repo}/issues/${number}/comments`, { body: comment })
-      if (!posted.ok) throw new Error(`commenting on #${number} failed with HTTP ${posted.status}`)
-      const closed = await call('PATCH', `/repos/${owner}/${repo}/issues/${number}`, {
-        state: 'closed',
-        state_reason: 'not_planned',
-        labels: [LABEL],
-      })
-      if (!closed.ok) throw new Error(`closing #${number} failed with HTTP ${closed.status}`)
+      await closeFrozenIssue({ call, owner, repo, number, comment })
     },
   })
   return result.error === null ? 0 : 1
