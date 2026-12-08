@@ -591,7 +591,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   const store = options.store ?? openStore(config.dbPath, { slowQueryMs: config.metrics.slowQueryMs })
   store.ensureSuperadmin(config.github.adminLogin)
   const orphans = store.cleanupOrphans()
-  if (orphans.retries + orphans.followups + orphans.refusals + orphans.jobEvents + orphans.instances > 0) {
+  if (orphans.retries + orphans.reconciles + orphans.followups + orphans.refusals + orphans.jobEvents + orphans.instances > 0) {
     log.info('orphan cleanup', orphans)
   }
   const mailer = options.mailer ?? createMailer(config)

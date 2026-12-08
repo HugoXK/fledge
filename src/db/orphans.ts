@@ -23,6 +23,7 @@ export interface OrphanSweepStore {
 // signature, and only an anonymous object type gets the implicit one.
 export type OrphanSweepResult = {
   retries: number
+  reconciles: number
   followups: number
   refusals: number
   jobEvents: number
@@ -34,16 +35,22 @@ export function sweepOrphans(store: OrphanSweepStore): OrphanSweepResult {
   const repos = new Set(store.all<{ id: string }>('SELECT id FROM repos').map((row) => row.id))
   let retries = 0
   for (const row of store.listSettings('retry_pending:')) {
-    if (jobs.has(row.key.slice('retry_pending:'.length))) continue
+    const jobId = row.key.slice('retry_pending:'.length)
+    if (jobs.has(jobId)) continue
+    // #1714: a retry is a promise to a user, so the sweep names the drop the way
+    // the live path does (`dropRetry` writes `job.retry_dropped`) instead of
+    // leaving the aggregate counter as the only evidence.
+    store.audit(null, 'job.retry_dropped', `${jobId}: job_unavailable sweep=startup`.slice(0, 600))
     store.deleteSetting(row.key)
     retries += 1
   }
-  let followups = 0
+  let reconciles = 0
   for (const row of store.listSettings('merge_reconcile:')) {
     if (jobs.has(row.key.slice('merge_reconcile:'.length))) continue
     store.deleteSetting(row.key)
-    followups += 1
+    reconciles += 1
   }
+  let followups = 0
   // #1702: the release pass names every follow-up it drops and takes the
   // `pending_followup_tries:` row with it; this sweep is the other door to the
   // same loss, so it writes the same action and code and reclaims the sibling.
@@ -80,5 +87,5 @@ export function sweepOrphans(store: OrphanSweepStore): OrphanSweepResult {
   const jobEvents = store.runChanges('DELETE FROM job_events WHERE job_id NOT IN (SELECT id FROM jobs)')
   const instances = store.runChanges('DELETE FROM repo_instances WHERE repo_id NOT IN (SELECT id FROM repos)')
   store.deleteExpiredJobTokens()
-  return { retries, followups, refusals, jobEvents, instances }
+  return { retries, reconciles, followups, refusals, jobEvents, instances }
 }

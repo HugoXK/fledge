@@ -2264,7 +2264,9 @@ calls and bridge dispatches emit spans.
 
 Shutdown stops the scheduler, waits up to `SHUTDOWN_GRACE_SECONDS` for active
 jobs, closes HTTP, flushes traces and closes SQLite. Startup removes orphan
-retry/follow-up settings, orphan job events and instances.
+retry/follow-up settings, orphan job events and instances. A dropped retry is
+recorded as `job.retry_dropped` rather than only counted, and a dropped
+`merge_reconcile:` marker is counted as `reconciles`, not as a follow-up.
 
 A per-job budget is enforced according to `repos.job_budget_action` (`alert`, `pause` or `cancel`); `docs/quota.md` describes the checkpoint where a stop is applied and why an unknown cost is never compared. Open operational alerts are delivered to the repository owner in-app and via the optional notification webhook on the scheduler tick, with `OPS_ALERT_COOLDOWN_MINUTES` deduplication. GitHub calls go through a per-token budget (`GITHUB_REQUESTS_PER_MINUTE`) and
 honor `Retry-After` / `X-RateLimit-Reset` before retrying. GitHub webhooks are
