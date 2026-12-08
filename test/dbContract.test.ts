@@ -4,28 +4,34 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { SCHEMA_VERSION, Store } from '../src/db.js'
+import { PostgresDialect, ReplaceWithoutPrimaryKeyError, SchemaVersionWriteRefusedError } from '../src/db/postgres.js'
 import { SqliteDialect } from '../src/db/sqlite.js'
+import { PostgresAdapterMissingError, guardPostgresStartup } from '../src/lib/pgGuard.js'
+import { applyMigrations, loadMigrations } from '../src/lib/pgMigrations.js'
 
 // #1229: one set of cases for the dialect seam. The port case runs against the
 // SQLite adapter directly; the Store case runs through the public Store methods,
 // which must delegate to the same port rather than keep a raw handle.
 
 interface CrudSurface {
-  exec(sql: string): void
-  run(sql: string, ...params: unknown[]): { changes: number; lastInsertRowid: number } | void
-  get<T = unknown>(sql: string, ...params: unknown[]): T | undefined
-  all<T = unknown>(sql: string, ...params: unknown[]): T[]
+  exec(sql: string): void | Promise<void>
+  run(sql: string, ...params: unknown[]): { changes: number; lastInsertRowid: number } | void | Promise<{ changes: number; lastInsertRowid: number } | void>
+  get<T = unknown>(sql: string, ...params: unknown[]): T | undefined | Promise<T | undefined>
+  all<T = unknown>(sql: string, ...params: unknown[]): T[] | Promise<T[]>
 }
 
-function crudCase(db: CrudSurface): void {
-  db.exec('CREATE TABLE contract (id TEXT PRIMARY KEY, n INTEGER NOT NULL UNIQUE)')
-  db.run('INSERT INTO contract (id, n) VALUES (?, ?)', 'a', 1)
-  assert.equal(db.get<{ n: number }>('SELECT n FROM contract WHERE id = ?', 'a')?.n, 1)
-  assert.equal(db.all('SELECT id FROM contract').length, 1)
-  db.run('UPDATE contract SET n = ? WHERE id = ?', 2, 'a')
-  assert.equal(db.get<{ n: number }>('SELECT n FROM contract WHERE id = ?', 'a')?.n, 2)
-  db.run('DELETE FROM contract WHERE id = ?', 'a')
-  assert.equal(db.all('SELECT id FROM contract').length, 0)
+// #1648: the same case runs through a synchronous surface (SQLite) and an
+// asynchronous one (PostgreSQL), so every statement is awaited and each call may
+// return either shape.
+async function crudCase(db: CrudSurface): Promise<void> {
+  await db.exec('CREATE TABLE contract (id TEXT PRIMARY KEY, n INTEGER NOT NULL UNIQUE)')
+  await db.run('INSERT INTO contract (id, n) VALUES (?, ?)', 'a', 1)
+  assert.equal((await db.get<{ n: number }>('SELECT n FROM contract WHERE id = ?', 'a'))?.n, 1)
+  assert.equal((await db.all('SELECT id FROM contract')).length, 1)
+  await db.run('UPDATE contract SET n = ? WHERE id = ?', 2, 'a')
+  assert.equal((await db.get<{ n: number }>('SELECT n FROM contract WHERE id = ?', 'a'))?.n, 2)
+  await db.run('DELETE FROM contract WHERE id = ?', 'a')
+  assert.equal((await db.all('SELECT id FROM contract')).length, 0)
 }
 
 function storeSurface(store: Store): CrudSurface {
@@ -41,16 +47,16 @@ function storeSurface(store: Store): CrudSurface {
   }
 }
 
-test('the CRUD contract case passes through the port and through Store', () => {
+test('the CRUD contract case passes through the port and through Store', async () => {
   const dialect = new SqliteDialect(':memory:')
   try {
-    crudCase(dialect)
+    await crudCase(dialect)
   } finally {
     dialect.close()
   }
   const store = new Store(':memory:')
   try {
-    crudCase(storeSurface(store))
+    await crudCase(storeSurface(store))
   } finally {
     store.close()
   }
@@ -272,4 +278,111 @@ test('#1640: the dialect spellings live in the adapter, with one named exception
   scan(join(root, 'src/db.ts'))
   walk(join(root, 'src/db'))
   assert.deepEqual(found.sort(), [...exception].sort(), 'only the named introspection site keeps a dialect spelling outside the adapter')
+})
+
+// --- through a real PostgreSQL server ---------------------------------------
+//
+// Skipped in the unit job (no database there); `npm run test:postgres` — the
+// `postgres-migrations` job — sets both variables and runs it, and a skip in
+// that job is a broken run rather than a green one.
+
+const PG_URL = process.env.FLEDGE_TEST_PG_URL
+const PG_ALLOW_DROP = process.env.FLEDGE_TEST_PG_ALLOW_DROP === '1'
+const postgres = {
+  skip: PG_URL === undefined
+    ? 'FLEDGE_TEST_PG_URL is not set'
+    : PG_ALLOW_DROP ? false : 'FLEDGE_TEST_PG_ALLOW_DROP is not 1, so the destructive reset is refused',
+}
+
+async function withPostgres(run: (dialect: PostgresDialect) => Promise<void>): Promise<void> {
+  const dialect = new PostgresDialect(String(PG_URL))
+  try {
+    await run(dialect)
+  } finally {
+    await dialect.close()
+  }
+}
+
+test('#1648 acceptance 2: the CRUD contract case passes through the Postgres adapter', postgres, async () => {
+  await withPostgres(async (dialect) => {
+    await dialect.exec('DROP TABLE IF EXISTS contract CASCADE')
+    await crudCase(dialect)
+    await dialect.exec('DROP TABLE IF EXISTS contract CASCADE')
+  })
+})
+
+test('#1648 acceptance 3: a throw inside transaction() leaves no row and returns the client', postgres, async () => {
+  await withPostgres(async (dialect) => {
+    await dialect.exec('DROP TABLE IF EXISTS pg_contract_tx CASCADE; CREATE TABLE pg_contract_tx (id TEXT PRIMARY KEY, v TEXT NOT NULL)')
+    await dialect.ping()
+    const idleBefore = dialect.pool.idleCount
+    let visibleInside = -1
+    await assert.rejects(dialect.transaction(async () => {
+      await dialect.run('INSERT INTO pg_contract_tx (id, v) VALUES (?, ?)', 'tx', 'rolled back')
+      visibleInside = (await dialect.all('SELECT id FROM pg_contract_tx')).length
+      throw new Error('rollback')
+    }), /rollback/)
+    assert.equal(visibleInside, 1, 'the write went through the transaction\'s client')
+    assert.equal((await dialect.all('SELECT id FROM pg_contract_tx')).length, 0, 'the throw rolled it back')
+    assert.equal(dialect.pool.idleCount, idleBefore, 'the client went back to the pool, not stranded')
+    await dialect.exec('DROP TABLE pg_contract_tx')
+  })
+})
+
+test('#1648 acceptance 4 and 7: the schema version reads the newest migration; the write and the startup both refuse', postgres, async () => {
+  await withPostgres(async (dialect) => {
+    await applyMigrations(dialect.pool)
+    const newest = loadMigrations().at(-1)?.version ?? 0
+    assert.ok(newest > 0, 'the checkout carries migrations to read')
+    assert.equal(await dialect.schemaVersion(), newest)
+    assert.throws(() => dialect.setSchemaVersion(newest + 1), SchemaVersionWriteRefusedError)
+    await assert.rejects(guardPostgresStartup(dialect.pool), PostgresAdapterMissingError, 'a current schema still refuses: this card must not half-start a platform')
+  })
+})
+
+test('#1648 acceptance 5: the column list is ordinal_position order, and a missing table is []', postgres, async () => {
+  await withPostgres(async (dialect) => {
+    await dialect.exec('DROP TABLE IF EXISTS pg_contract_columns CASCADE; CREATE TABLE pg_contract_columns (id TEXT PRIMARY KEY, second INTEGER NOT NULL, third TEXT)')
+    assert.deepEqual(await dialect.columns('pg_contract_columns'), ['id', 'second', 'third'])
+    assert.deepEqual(await dialect.columns('pg_contract_absent'), [])
+    await dialect.exec('DROP TABLE pg_contract_columns')
+  })
+})
+
+test('#1648 acceptance 6: insert-or-replace keeps the second value without raising on the conflict', postgres, async () => {
+  await withPostgres(async (dialect) => {
+    await dialect.exec('DROP TABLE IF EXISTS pg_contract_keys CASCADE; CREATE TABLE pg_contract_keys (id TEXT PRIMARY KEY, n INTEGER NOT NULL)')
+    const spelled = dialect.insertOrReplace()
+    await dialect.run(`${spelled} INTO pg_contract_keys (id, n) VALUES (?, ?)`, 'a', 1)
+    await dialect.run(`${spelled} INTO pg_contract_keys (id, n) VALUES (?, ?)`, 'a', 2)
+    assert.equal((await dialect.all('SELECT id FROM pg_contract_keys')).length, 1, 'one row for one key')
+    assert.equal((await dialect.get<{ n: number }>('SELECT n FROM pg_contract_keys WHERE id = ?', 'a'))?.n, 2, 'and the second value')
+    await dialect.exec('DROP TABLE IF EXISTS pg_contract_nopk CASCADE; CREATE TABLE pg_contract_nopk (a TEXT, b TEXT)')
+    await assert.rejects(
+      dialect.run(`${spelled} INTO pg_contract_nopk (a, b) VALUES (?, ?)`, 'x', 'y'),
+      ReplaceWithoutPrimaryKeyError,
+      'a table with no primary key fails loudly instead of emitting SQL Postgres rejects',
+    )
+    await dialect.exec('DROP TABLE pg_contract_nopk; DROP TABLE pg_contract_keys')
+  })
+})
+
+test('#1648 acceptance 8: only the startup guard and the Postgres adapter import pg under src/', () => {
+  const root = process.cwd()
+  // Named, not counted: a third importer means editing this set and the
+  // architecture paragraph together, the way the node:sqlite pin above works.
+  const allowed = new Set(['src/index.ts', 'src/db/postgres.ts'])
+  const importsPg = (line: string): boolean => /(?:from\s+['"]pg['"]|import\s+['"]pg['"]|require\(\s*['"]pg['"]\s*\))/.test(line)
+  const found: string[] = []
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const absolute = join(dir, entry.name)
+      if (entry.isDirectory()) walk(absolute)
+      else if (entry.isFile() && entry.name.endsWith('.ts') && readFileSync(absolute, 'utf8').split('\n').some(importsPg)) {
+        found.push(relative(root, absolute).replaceAll('\\', '/'))
+      }
+    }
+  }
+  walk(join(root, 'src'))
+  assert.deepEqual(found.sort(), [...allowed].sort(), 'only the startup guard and the adapter import pg')
 })
