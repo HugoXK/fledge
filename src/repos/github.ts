@@ -751,7 +751,11 @@ export class GithubClient implements SourceProvider {
     const pulls: Array<{ number: number; url: string; title: string; body: string; head: string; base: string }> = []
     let path: string | null = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=open&per_page=100`
     let pages = 0
-    while (path !== null) {
+    // The first entry is the literal above and every later one comes from the
+    // assignment below, which is followed by the null check and the cap return —
+    // so this condition has no false branch. Keep `true` and let the two breaks
+    // be the exits; the comparison it replaces was dead code.
+    while (true) {
       const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string } }>>('GET', path)
       pages += 1
       const batch = Array.isArray(page.data) ? page.data : []
