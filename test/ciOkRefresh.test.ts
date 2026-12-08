@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { closurePolicyIdentity, jobsOf, policyIdentity, parsePolicyIdentity, refreshDecision, verdictJudged, verdictStartedAt } from '../scripts/lib/ci-ok-refresh.mjs'
-import { moduleClosure } from '../scripts/lib/module-closure.mjs'
+import { importSpecifiers, moduleClosure } from '../scripts/lib/module-closure.mjs'
 import { freshnessRefusal } from '../scripts/lib/ci-freshness.mjs'
 import { REQUIRED_JOBS } from '../scripts/ci-ok.mjs'
 import { checkRunPayload } from '../scripts/lib/ci-ok-run.mjs'
@@ -400,7 +400,9 @@ test('#1767: the gate closure reaches every module a verdict is produced by, and
     'scripts/lib/gate-compare.mjs',
     'scripts/lib/ci-freshness.mjs',
     'scripts/lib/ciChanges.mjs',
+    'scripts/lib/ci-ok-run.mjs',
     'scripts/ci-changes.mjs',
+    'scripts/lib/module-closure.mjs',
   ]) {
     assert.ok(closure.includes(path), `${path} produces or decides a verdict and must be in the closure`)
   }
@@ -409,11 +411,29 @@ test('#1767: the gate closure reaches every module a verdict is produced by, and
   assert.deepEqual(closure, [...closure].sort(), 'the walk is reported in one order')
 })
 
+// The named import across lines is the shape the first version of the walk
+// missed: `STATIC_FROM` refuses a newline between `import` and `from`, and
+// `scripts/ci-ok-run.mjs:66` writes eight names that way. The second half is the
+// guard against the tempting fix — widening the whole pattern to `[\s\S]` — which
+// would join an unrelated `} from` to an earlier statement.
+test('#1767: a named import across lines is an edge, and a stray `} from` is not', () => {
+  assert.deepEqual(importSpecifiers("import {\n  a,\n  b,\n} from './a.mjs'\n"), ['./a.mjs'])
+  assert.deepEqual(importSpecifiers("import def, { a } from './b.mjs'\n"), ['./b.mjs'])
+  assert.deepEqual(importSpecifiers("import type { T } from './t.mjs'\n"), ['./t.mjs'])
+  assert.deepEqual(importSpecifiers("import x from 'pkg'\nconst y = 1\n} from './stray.mjs'\n"), [], 'a later brace does not reach back across a specifier')
+})
+
 test('#1767: a change to verdict-producing code changes the policy identity, and a doc change does not', () => {
   const baseline = treeRead()
   const before = closurePolicyIdentity({ read: baseline.read }).gateSha
 
-  for (const path of ['scripts/lib/gate-compare.mjs', 'scripts/lib/ciChanges.mjs', 'scripts/lib/ci-freshness.mjs', 'scripts/ci-changes.mjs']) {
+  for (const path of [
+    'scripts/lib/gate-compare.mjs',
+    'scripts/lib/ciChanges.mjs',
+    'scripts/lib/ci-freshness.mjs',
+    'scripts/ci-changes.mjs',
+    'scripts/lib/ci-ok-run.mjs',
+  ]) {
     const tree = treeRead()
     const original = tree.read(path)
     tree.cache.set(path, `${original}\n// a change to verdict-producing code\n`)

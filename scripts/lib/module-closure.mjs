@@ -26,6 +26,16 @@ export const GATE_ENTRYPOINTS = ['scripts/ci-ok-run.mjs', 'scripts/ci-ok-refresh
 // relative; `node:` and a bare package name are not part of the closure because
 // the gate cannot load them from this tree.
 const STATIC_FROM = /(?:^|\n)\s*(?:import|export)\b[^'"\n]*?\bfrom\s*['"](\.\.?\/[^'"]+)['"]/g
+// The named form across lines — `import {` / one name per line / `} from '…'` —
+// which `STATIC_FROM` cannot span because it refuses a newline between `import`
+// and `from`. `scripts/ci-ok-run.mjs:66` is written that way, and the module it
+// names defines `verdict()` and `checkRunPayload()`: the text and the publish
+// decision. A walk that misses it leaves the identity still blind to a change in
+// what a verdict means, which is the defect this file exists to close (#1767).
+// The braces are the only part allowed to cross a newline, and the binding before
+// them may not contain a quote, brace or semicolon, so a `} from` belonging to a
+// later statement is not joined to this one.
+const NAMED_FROM = /(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?[^'"{};]*?\{[^}]*\}\s*from\s*['"](\.\.?\/[^'"]+)['"]/g
 const SIDE_EFFECT = /(?:^|\n)\s*import\s*['"](\.\.?\/[^'"]+)['"]/g
 const DYNAMIC = /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g
 // Not an import at all: `ci-ok-run.mjs:204` runs the classifier as a child
@@ -59,7 +69,7 @@ export function stripComments(source) {
 export function importSpecifiers(source) {
   const found = []
   const code = stripComments(source)
-  for (const pattern of [STATIC_FROM, SIDE_EFFECT, DYNAMIC, URL_REFERENCE]) {
+  for (const pattern of [STATIC_FROM, NAMED_FROM, SIDE_EFFECT, DYNAMIC, URL_REFERENCE]) {
     for (const match of code.matchAll(pattern)) {
       if (!found.includes(match[1])) found.push(match[1])
     }

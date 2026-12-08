@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto'
 
 import { REQUIRED_JOBS } from '../ci-ok.mjs'
+import { closureSha } from './module-closure.mjs'
 
 /** The check run the scanner answers for. */
 export const REFRESH_CHECK = 'ci-ok'
@@ -52,8 +53,6 @@ const POLICY_LINE = /^policy: required=([0-9a-f]{12}) gate=([0-9a-f]{40})$/m
 const JOB_LINE = /^([a-z0-9][a-z0-9-]*): (?:success|failure|cancelled|skipped|missing)$/m
 
 const SHA = /^[0-9a-f]{40}$/
-
-import { closureSha } from './module-closure.mjs'
 
 function hashOf(text) {
   return createHash('sha256').update(text).digest('hex').slice(0, 12)
