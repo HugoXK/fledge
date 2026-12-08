@@ -74,6 +74,10 @@ free allowance. A stream that fails mid-flight is still one attempt the user con
 writes one of those rows rather than none: the provider's `x-litellm-response-cost`
 figure as a known USD row when the response carried one, and a `cost_known = 0`
 row with reason `no_usage`, its audit entry and its job event when it did not.
+A non-stream answer cut mid-body is the same attempt seen through the other
+branch (#1721): one `cost_known = 0` row whose `meta` names `body_truncated`, its
+audit entry and its job event, one ERROR `chat` span, and a `502` with
+`provider_error` to the client — never the socket's own `ECONNRESET` text.
 
 An attempt that never reached a model is not billed: a `404` whose body says the
 model does not exist writes no ledger row, so a model its provider has retired

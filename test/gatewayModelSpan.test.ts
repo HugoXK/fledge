@@ -172,6 +172,42 @@ test('a call with no usage ends OK and invents no token counts', async () => {
   })
 })
 
+// #1721: the non-stream body read was a bare loop, so a socket reset mid-body
+// threw out of the handler: `finishCost` never ran, no `chat` span was exported,
+// and the generic error handler answered `500` carrying the socket's own code.
+// The stream branch already obeys "one attempt, one row" (#701); this case pins
+// the non-stream branch to the same rule.
+test('a non-stream answer cut mid-body is one attempt: a row, an ERROR span and a 502', async () => {
+  await withGateway(async (request, response) => {
+    await readBody(request)
+    response.writeHead(200, { 'content-type': 'application/json' })
+    // Write a partial 200 and drop the socket in the write callback, so the
+    // client sees a truncated body rather than a refusal or a clean end.
+    response.write('{"id":"cut","choices":[{"message":', () => { response.socket?.destroy() })
+  }, async (context) => {
+    const rows = (): Array<{ cost_usd: number; cost_known: number; meta: string }> =>
+      context.store.all<{ cost_usd: number; cost_known: number; meta: string }>('SELECT cost_usd, cost_known, meta FROM quota_ledger ORDER BY at ASC, rowid ASC')
+    assert.equal(rows().length, 0, 'no row before the call')
+
+    const response = await chat(context, [{ role: 'user', content: 'hi' }])
+
+    assert.equal(response.statusCode, 502, 'a cut answer is a provider failure, not a 500 from the generic handler')
+    const body = JSON.parse(response.body) as { error: { type: string; message: string } }
+    assert.equal(body.error.type, 'provider_error')
+    assert.doesNotMatch(response.body, /ECONNRESET|aborted/, 'the socket code and message stay out of the answer')
+
+    const ledger = rows()
+    assert.equal(ledger.length, 1, 'the attempt is one row, not a gap in spend')
+    assert.equal(Number(ledger[0]!.cost_known), 0, 'a truncated answer cannot be priced as a normal call')
+    assert.match(ledger[0]!.meta, /body_truncated/, 'the row names why the cost is unknown')
+
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined, `a cut answer is still a span, saw ${context.spans.map((span) => span.name).join(', ')}`)
+    assert.equal(model.status.code, 2, 'ERROR: the attempt happened, and an open span would never be exported')
+    assert.equal(attributes(model)['fledge.cost.known'], false)
+  })
+})
+
 test('a throwing upstream ends the span ERROR and keeps the existing HTTP failure', async () => {
   await withGateway(async (request) => {
     request.socket.destroy()
