@@ -401,7 +401,7 @@ function stepUses(step) {
  * the ordinary refusal is written; an unreadable allowlist refuses rather than
  * allows.
  */
-function pinBump(baseStep, headStep, position, jobId, allow) {
+function pinBump(baseStep, headStep, position, jobId, allow, tail = 'every other byte of the step unchanged') {
   const base = stepUses(baseStep)
   const head = stepUses(headStep)
   if (base === null || head === null) return null
@@ -433,7 +433,7 @@ function pinBump(baseStep, headStep, position, jobId, allow) {
   const from = base.reference.slice(baseAt + 1)
   const to = head.reference.slice(headAt + 1)
   if (from === to) return null
-  return `accepts \`uses:\` on step ${String(position)} of required job \`${jobId}\`: ${baseRepo} ${from} -> ${to} (allowlisted action, the same action path, both sides a full-sha pin, the tag comment moves with it, every other byte of the step unchanged)`
+  return `accepts \`uses:\` on step ${String(position)} of required job \`${jobId}\`: ${baseRepo} ${from} -> ${to} (allowlisted action, the same action path, both sides a full-sha pin, the tag comment moves with it, ${tail})`
 }
 
 /** The reviewed allowlist as a lower-cased set, or null when it cannot be read. */
@@ -483,25 +483,54 @@ function differingStepKey(baseStep, headStep) {
 }
 
 /**
+ * The `shell:` half of a step comparison, decided before the pin allowance looks
+ * at the rest of the step. Two allowances exist and they are independent: the
+ * strengthening list (#1323) and the pin bump (#1764). `splitShell` removes the
+ * key from both sides, so leaving this decision to the `rest` comparison would
+ * let a moved pin hide a `shell:` the list refuses — the accepted line then says
+ * "every other byte of the step unchanged" in the same diff that falsifies it
+ * (#1773). Returns null when the head's shell is an accepted value or unchanged.
+ */
+function shellProblem(baseShell, headShell, position) {
+  if (baseShell === headShell) return null
+  const strengthened =
+    headShell !== null &&
+    GATE_COMPARE_STRENGTHENING_SHELLS.some((value) => headShell === ` ${value}`)
+  if (strengthened) return null
+  const accepted = `(${GATE_COMPARE_STRENGTHENING_SHELLS.join(', ')})`
+  const to = headShell === null ? 'none' : `\`${headShell.trim()}\``
+  if (baseShell === null) {
+    return `changes \`shell:\` on step ${String(position)} to ${to}, a value outside the accepted strengthenings ${accepted}`
+  }
+  return `changes \`shell:\` on step ${String(position)} from \`${baseShell.trim()}\` to ${to}, a value outside the accepted strengthenings ${accepted}`
+}
+
+/**
  * One base step against the head step in its place. Identical text is the only
  * unchanged shape; otherwise the head may gain or change `shell:` to one of the
  * accepted strengthening values, and only when every other byte of the step
  * stays identical (#1323). The accepted value is compared byte for byte, so a
- * template with a command appended is refused. Everything else is refused with
- * the key that differs, because the refusal is written from the head's file.
+ * template with a command appended is refused. A pin bump is the other accepted
+ * shape (#1764), and it must still hold when the shell moved to an accepted
+ * value: the two allowances are independent, not alternatives (#1773).
+ * Everything else is refused with the key that differs, because the refusal is
+ * written from the head's file.
  */
 function stepProblem(baseStep, headStep, position, jobId, allow, accepted) {
   if (baseStep === headStep) return null
   const base = splitShell(baseStep)
   const head = splitShell(headStep)
-  if (base.rest === head.rest) {
-    const strengthened =
-      head.shell !== null &&
-      GATE_COMPARE_STRENGTHENING_SHELLS.some((value) => head.shell === ` ${value}`)
-    if (strengthened) return null
-    return `changes \`shell:\` on step ${String(position)} to a value outside the accepted strengthenings (${GATE_COMPARE_STRENGTHENING_SHELLS.join(', ')})`
-  }
-  const bump = pinBump(base.rest, head.rest, position, jobId, allow)
+  const shell = shellProblem(base.shell, head.shell, position)
+  if (shell !== null) return shell
+  if (base.rest === head.rest) return null
+  // The accepted sentence must describe only what was compared: `rest` excludes
+  // the `shell:` line, so a shell that moved within the accepted values is named
+  // instead of being folded into "every other byte" (#1773).
+  const tail =
+    base.shell === head.shell
+      ? 'every other byte of the step unchanged'
+      : `\`shell:\` also moved from \`${String(base.shell).trim()}\` to \`${String(head.shell).trim()}\` within the accepted strengthenings`
+  const bump = pinBump(base.rest, head.rest, position, jobId, allow, tail)
   if (bump !== null) {
     if (!accepted.includes(bump)) accepted.push(bump)
     return null
