@@ -27,7 +27,7 @@ const OLD_HEAD = '1'.repeat(40)
 const NEW_HEAD = '2'.repeat(40)
 const GATE_CHANGE = { commit: GATE, at: '2026-11-24T14:45:35Z', path: 'test/archBoundaries.test.ts' }
 const REFUSAL =
-  'freshness: ci-ok started 2026-11-23T08:34:56Z, before 93307f5b added test/archBoundaries.test.ts on 2026-11-24T14:45:35Z'
+  'freshness: ci-ok started 2026-11-23T08:34:56Z, before 93307f5b changed test/archBoundaries.test.ts on 2026-11-24T14:45:35Z'
 
 /** The three paths the summary and the policy paragraph must both name. */
 const PATHS = ['a push to a new head', 'a close/reopen', 'an empty commit']

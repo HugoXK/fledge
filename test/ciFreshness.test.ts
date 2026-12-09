@@ -18,7 +18,7 @@ test('a check that started before the base gate change is refused with the three
   const refusal = freshnessRefusal(STALE)
   assert.equal(
     refusal,
-    'freshness: ci-ok started 2026-11-23T08:34:56Z, before 93307f5b added test/archBoundaries.test.ts on 2026-11-24T14:45:35Z',
+    'freshness: ci-ok started 2026-11-23T08:34:56Z, before 93307f5b changed test/archBoundaries.test.ts on 2026-11-24T14:45:35Z',
   )
 })
 
@@ -29,7 +29,7 @@ test('a check that started after the base gate change is not refused', () => {
 
 test('#1249 with no push to the head is refused: the ci-ok aggregate started 2026-11-23T08:38:07Z', () => {
   const refusal = freshnessRefusal({ ...STALE, startedAt: '2026-11-23T08:38:07Z' })
-  assert.match(refusal ?? '', /^freshness: ci-ok started 2026-11-23T08:38:07Z, before 93307f5b added test\/archBoundaries\.test\.ts on 2026-11-24T14:45:35Z$/)
+  assert.match(refusal ?? '', /^freshness: ci-ok started 2026-11-23T08:38:07Z, before 93307f5b changed test\/archBoundaries\.test\.ts on 2026-11-24T14:45:35Z$/)
 })
 
 test('a check with no started_at is refused instead of assumed fresh', () => {
@@ -57,6 +57,24 @@ test('the git log line of the gate change resolves to its commit, instant and fi
     path: 'test/archBoundaries.test.ts',
   })
   assert.equal(parseGateChange(''), null)
+})
+
+test('the status letter of the gate change decides the verb: #1772 modified the comparator', () => {
+  const log = '3436f0dc029f643ebd5c363fd14beb39727a8cbf\n2026-12-09T06:21:19Z\nfix(ci): keep the pin-bump allowance honest (#1772)\n\nM\tscripts/lib/gate-compare.mjs\n'
+  assert.deepEqual(parseGateChange(log), {
+    commit: '3436f0dc029f643ebd5c363fd14beb39727a8cbf',
+    at: '2026-12-09T06:21:19Z',
+    path: 'scripts/lib/gate-compare.mjs',
+    change: 'M',
+  })
+  const refusal = freshnessRefusal({
+    checkName: 'ci-ok',
+    startedAt: '2026-12-09T05:00:00Z',
+    base: { commit: '3436f0dc029f643ebd5c363fd14beb39727a8cbf', at: '2026-12-09T06:21:19Z', path: 'scripts/lib/gate-compare.mjs', change: 'M' },
+    judgedBase: 'f'.repeat(40),
+    contains: () => true,
+  })
+  assert.match(refusal ?? '', /modified scripts\/lib\/gate-compare\.mjs on 2026-12-09T06:21:19Z$/, 'a modification is not called an addition')
 })
 
 test('the published payload carries the exact refusal line under the current policy', async () => {
