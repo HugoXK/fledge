@@ -277,6 +277,10 @@ interface LockWaitOptions {
   tickMs?: number
   now?: () => number
   probe?: (lock: string) => number
+  // One call per poll with the running count (#1778). The slow-holder case
+  // releases its holder on a poll the wait has already counted, so readiness
+  // never depends on how many timers a loaded runner delivers inside a sleep.
+  onPoll?: (polls: number) => void
 }
 
 // The only probe on the readiness path, and only after the deadline: `flock -n`
@@ -318,6 +322,7 @@ function waitForLockReady(
     holder.on('error', (error: Error) => finish(() => reject(error)))
     timer = setInterval(() => {
       polls += 1
+      options.onPoll?.(polls)
       if (holder.exitCode !== null) {
         finish(() => reject(new Error(`the lock holder exited ${String(holder.exitCode)} without taking the lock`)))
         return
@@ -389,21 +394,35 @@ test('the deploy lock wait reads the holder instead of probing it, and names wha
   const h = host()
   const lock = String(h.env.FLEDGE_DEPLOY_LOCK)
 
-  // 1. A slow holder still passes. It announces readiness only once `flock`
-  //    owns the lock, and the injected clock moves 500 ms per read, so the wait
-  //    sees far more than the old 5 s budget pass and still ends on readiness
-  //    rather than on a timeout.
-  const slow = spawn('flock', ['-n', lock, 'sh', '-c', 'sleep 0.15; printf "ready\n"; exec sleep 30'], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
+  // 1. A slow holder still passes. Readiness is gated on the wait's own poll
+  //    count, not on how many timers a loaded runner delivers inside a sleep:
+  //    the holder announces `ready` only after the test has watched the
+  //    eleventh poll (#1778). The injected clock moves 500 ms per read, so
+  //    eleven polls are already 6 s of budget and the strict `>` below measures
+  //    the budget, never timer delivery. Before this, the holder printed
+  //    `ready` on a bare `sleep 0.15` and a loaded machine could deliver ten
+  //    ticks, leaving `elapsedMs` at exactly 5000 and reporting one millisecond
+  //    short of a strict inequality.
+  const release = join(dirname(lock), 'lock-ready-release')
+  const slow = spawn(
+    'flock',
+    ['-n', lock, 'sh', '-c', `while [ ! -f "${release}" ]; do sleep 0.01; done; printf "ready\\n"; exec sleep 30`],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
   try {
     let fake = 0
     const waited = await waitForLockReady(slow, lock, {
       now: () => (fake += 500),
+      onPoll: (polls) => {
+        if (polls === 11) writeFileSync(release, '')
+      },
       probe: () => {
         throw new Error('a holder that becomes ready must not be probed')
       },
     })
+    assert.ok(waited.polls >= 11, `the holder is released on the eleventh poll, got ${waited.polls}`)
     assert.ok(waited.elapsedMs > 5_000, `the wait must outlast the old 5 s budget, reported ${waited.elapsedMs} ms`)
     const silenced = tick(h)
     assert.equal(silenced.code, 0, 'a tick that cannot take its lock exits 0 without running')
