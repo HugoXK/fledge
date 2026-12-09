@@ -14,12 +14,16 @@ export interface GateCompareInput {
   base?: string
   head?: string
   required?: readonly string[] | string[]
+  /** The reviewed action allowlist; omitted means `readAllowlist()` (#1764). */
+  allowlist?: readonly string[] | string[]
 }
 
 export interface GateCompareResult {
   ok: boolean
   problems: string[]
   lines: string[]
+  /** Allowed changes (#1764): an action pin bump the comparator let through. */
+  accepted: string[]
 }
 
 export declare const GATE_COMPARE_FILE: string
@@ -40,3 +44,4 @@ export declare class GateWorkflowError extends Error {
 export declare function parseWorkflowJobs(text: string): Map<string, WorkflowJob>
 
 export declare function compareGate(input?: GateCompareInput): GateCompareResult
+

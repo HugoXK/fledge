@@ -981,6 +981,17 @@ residual is explicit — a head that renames `name: CI` produces no publisher ru
 so nothing here compares it; `ci-ok-refresh.yml` (#1116) is the out-of-band path
 that closes that trigger, and this comparator adds no second scanner.
 
+One `uses:` change is accepted, and only in one shape (#1764): both sides name the
+same action repository, each reference is a full 40-hex pin carrying its trailing
+tag comment, the two pins differ, that repository is on
+`.github/agent/action-allowlist.json` as read from the base checkout (so a pull
+request cannot widen the list for itself), and every other byte of the step is
+identical. A dependabot bump of an allowlisted action is exactly that shape. The
+comparator reports it in `accepted:` and the publisher logs the line, but `ok`
+still comes only from `problems`, so every other `uses:` change stays refused; an
+unreadable allowlist refuses rather than allows, and a repository that is not on
+it is refused even with a full pin.
+
 The trigger reaches the script as one integer: `ci-ok-publish.yml` passes
 `CI_OK_RUN_ID` from `github.event.workflow_run.id`, and `runIdFrom` accepts
 digits only before the value can enter a request path. Every other fact about the
