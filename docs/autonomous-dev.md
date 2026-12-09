@@ -840,6 +840,16 @@ body has no comment account, so a body line is never an approval regardless of
 who opened the pull request — the matcher does not read the body for the
 approval corpus or for the split-across check.
 
+The instant in the line is checked against the two facts around it (`#1761`): it
+may not be earlier than the tip commit the line names, because a sha cannot be
+approved before it exists, and it may not be more than 60 seconds later than the
+comment that carries it, which is the measured relay delay. A row copied from an
+earlier pull request keeps its old date and refuses as `incoherent-instant`, and
+so does a date typed ahead of the comment; the `(retrospective)` variant is
+exempt from the tip bound only, because such a row is posted after the decision.
+There is still no upper bound on how old an approval may be: the owner may
+approve in the room and the relay may post later.
+
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 
 | Code | Means |
@@ -852,6 +862,7 @@ Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 | `impersonated` | the approving line names an identity other than the comment's author |
 | `not-relay` | the approving identity is not in the base policy relay list |
 | `bad-timestamp` | the line carries no timestamp that parses to a real instant |
+| `incoherent-instant` | the approval instant is earlier than the tip commit or more than 60 s later than the comment carrying it |
 | `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |
 | `api-error` | a GitHub call failed, or a T3 tip has no admitted author, so the evidence could not be read |
 | `truncated-comments` | the comment list was cut short, so the check judged nothing |
@@ -1039,6 +1050,21 @@ a head still warming up — which is how the sweep closes the trigger's own evas
 a head that renames `name: CI` produces no publisher run at all. Intended
 recomputation, not evasion, is why the sweep reads the workflow by *path* rather
 than by name.
+A head whose verdict is red under the current policy is normally never judged
+again — the sweep would republish its own red for ever — but that rule has one
+gap and one door (`#1769`): the judged `CI` run can be rerun and go green, or it
+can be unrerunnable (`gh run rerun … --failed` answers `cannot be rerun`), and
+then the head's only escape is a new commit, which voids every review PASS and
+every Owner approval row bound to that sha. `ci-ok-publish.yml` therefore also
+takes `workflow_dispatch` with a required `head` input. The dispatch is gated on
+the actor's collaborator permission (`admin`, `maintain` or `write`) before it
+reads anything, and it refuses a head that is not an open pull request tip, a
+head from a fork, and a head with no completed, non-cancelled `CI` run of its own.
+It then asks the same `refreshDecision` the sweep asks, with the request flag: a
+red under the current policy answers `recompute-requested` where it previously
+answered `already-refreshed`, a green stays `current-policy` and writes nothing,
+and the publication is the same `scripts/ci-ok-run.mjs` — a new check run, no
+history rewritten, and no second definition of green.
 
 The same sweep also asks a second question about the green it finds (#1338): when
 did it start, and when did the base last change a gate input? A `ci-ok` that

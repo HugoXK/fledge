@@ -108,6 +108,11 @@ try {
   const detail = error instanceof Error ? error.message : String(error)
   fail('api-error', `could not read the tip commit ${headSha}: ${detail}`)
 }
+// #1761: the instant in the approval line has to fit around the tip commit, so
+// the check reads when that commit was made (`committer.date`, the moment the
+// sha came into being). A commit without a date is evidence nobody can read.
+const tipCommittedAt = typeof commit?.commit?.committer?.date === 'string' ? commit.commit.committer.date : ''
+if (tipCommittedAt === '') fail('api-error', `the tip commit ${headSha} carries no committer date; refusing to date the approval`)
 // Only a linked login or a curated author seat is an identity; every address is
 // pusher-controlled, and the policy no longer carries a reviewer mailbox at all
 // (#1555 B1, #1633).
@@ -136,6 +141,7 @@ const outcome = await evaluateApprovalFromClient({
   tier,
   relay: relay.relay,
   tipAuthor,
+  tipCommittedAt,
 })
 
 if (outcome.ok) {

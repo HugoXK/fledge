@@ -8,6 +8,7 @@ export type ApprovalRefusal =
   | 'pr-author'
   | 'not-relay'
   | 'bad-timestamp'
+  | 'incoherent-instant'
   | 'split-across-comments'
   | 'api-error'
   | 'truncated-comments'
@@ -48,6 +49,8 @@ export interface ApprovalInput {
   comments: ApprovalComment[]
   relay: string[]
   tipAuthor: string
+  /** When the tip commit was made; the approval instant may not predate it (#1761). */
+  tipCommittedAt?: string
 }
 
 export type ApprovalOutcome =
@@ -87,4 +90,6 @@ export declare function evaluateApprovalFromClient(options: {
   tier: string
   relay: string[]
   tipAuthor: string
+  /** When the tip commit was made; the approval instant may not predate it (#1761). */
+  tipCommittedAt?: string
 }): Promise<ApprovalOutcome>

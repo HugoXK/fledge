@@ -291,3 +291,45 @@ test('an inline code span is not a bundle or a closing set', () => {
   assert.deepEqual(parseBundle(body), { present: false, refs: [], errors: [] })
   assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
 })
+
+// --- #1768: `Closes` and `Resolves` close a card exactly like `Fixes` -------
+// GitHub closes on all three keywords, so `pr-lint` used to accept a body that
+// closed a card the gate never counted: `Fixes #1\nCloses #2` read as `refs:[1]`
+// and merged with #2 closed and unpoliced.
+
+test('#1768: a Closes line closes a card, exactly like Fixes', () => {
+  assert.deepEqual(parseClosingRefs('Closes #12'), { refs: [12], errors: [], present: true })
+  assert.deepEqual(parseClosingRefs('Resolves #12'), { refs: [12], errors: [], present: true })
+})
+
+test('#1768: Fixes and Closes lines contribute in body order', () => {
+  const parsed = parseClosingRefs('Fixes #1\nCloses #2')
+  assert.deepEqual(parsed.refs, [1, 2])
+  assert.deepEqual(parsed.errors, [])
+  assert.equal(parsed.present, true)
+})
+
+test('#1768: every closing keyword is case-insensitive', () => {
+  for (const body of ['fixes #7', 'FIXES #7', 'closes #7', 'Closes #7', 'resolves #7', 'RESOLVES #7']) {
+    assert.deepEqual(parseClosingRefs(body).refs, [7], body)
+  }
+})
+
+test('#1768: Refs and Part of stay non-closing', () => {
+  for (const body of ['Refs #7', 'Part of #7', 'refs #7']) {
+    const parsed = parseClosingRefs(body)
+    assert.deepEqual(parsed.refs, [], body)
+    assert.equal(parsed.present, false, body)
+  }
+})
+
+test('#1768: a card named twice across two keywords is still refused', () => {
+  const parsed = parseClosingRefs('Closes #1\nFixes #1')
+  assert.deepEqual(parsed.refs, [1])
+  assert.match(parsed.errors.join(' '), /more than once/)
+})
+
+test('#1768: a refusal names the keyword the body used', () => {
+  assert.match(parseClosingRefs('Closes #01').errors.join(' '), /a "Closes" ref cannot carry a leading zero/)
+  assert.match(parseClosingRefs('Resolves #').errors.join(' '), /a "Resolves" line names no card/)
+})

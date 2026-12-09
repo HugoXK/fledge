@@ -134,6 +134,10 @@ function newestOf(candidates) {
  * change. That distinction is what closes #1108 hole 2: a finished CI workflow
  * with no published verdict is a missing verdict, not a head still warming up.
  *
+ * `recomputeRequested` is whether a maintainer ran the dispatch entry for this
+ * head (`#1769`): it is the one way a red under the current policy is judged
+ * again, and it publishes a new check run rather than editing the old one.
+ *
  * `publisherPending` is whether a `ci-ok-publish.yml` run for this head is queued
  * or in progress. While it is, the only `ci-ok` on the head is the in-run
  * aggregate and the verdict is imminent, so the decision is to skip; publishing
@@ -146,7 +150,7 @@ function newestOf(candidates) {
  * module lands from reddening heads whose verdict predates the line but is still
  * correct — the release pull request holding a 20-of-20 green is the live case.
  */
-export function refreshDecision({ headSha, policy, checks, ciCompleted, publisherPending = false }) {
+export function refreshDecision({ headSha, policy, checks, ciCompleted, publisherPending = false, recomputeRequested = false }) {
   if (typeof headSha !== 'string' || !SHA.test(headSha)) throw new Error('the head must be a 40-character lowercase hex sha')
   if (policy === null || typeof policy !== 'object' || typeof policy.requiredHash !== 'string' || typeof policy.gateSha !== 'string') {
     throw new Error('the current policy identity is required')
@@ -204,9 +208,24 @@ export function refreshDecision({ headSha, policy, checks, ciCompleted, publishe
   }
   const samePolicy = published.requiredHash === policy.requiredHash && published.gateSha === policy.gateSha
   if (samePolicy) {
-    return verdict.conclusion === 'success'
-      ? { publish: false, reason: 'current-policy', detail: `the newest ci-ok was computed under the current policy (required=${policy.requiredHash})` }
-      : { publish: false, reason: 'already-refreshed', detail: `the newest ci-ok is already red under the current policy (required=${policy.requiredHash})` }
+    if (verdict.conclusion === 'success') {
+      return { publish: false, reason: 'current-policy', detail: `the newest ci-ok was computed under the current policy (required=${policy.requiredHash})` }
+    }
+    // #1769: a red under the current policy is normally never re-examined — the
+    // scanner's own red would republish itself for ever. That rule has one gap:
+    // the judged CI run can be rerun and go green, or cannot be rerun at all, and
+    // then the head's only escape is a new commit, which voids every review PASS
+    // and every Owner row bound to the sha. A maintainer-triggered dispatch asks
+    // for one recomputation at that head, and this is the branch that honours it;
+    // the default stays `already-refreshed`.
+    if (recomputeRequested) {
+      return {
+        publish: true,
+        reason: 'recompute-requested',
+        detail: `a dispatch asked for one recomputation of the newest ci-ok, which is red under the current policy (required=${policy.requiredHash}); this publishes a new check run and rewrites no history`,
+      }
+    }
+    return { publish: false, reason: 'already-refreshed', detail: `the newest ci-ok is already red under the current policy (required=${policy.requiredHash})` }
   }
   return {
     publish: true,
