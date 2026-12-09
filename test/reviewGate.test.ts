@@ -1209,17 +1209,22 @@ test('a PASS is not blocked by a failure its re-run already superseded', async (
   })
 })
 
-test('a gate that cannot decide re-runs nothing', async () => {
+test('#1780: a gate that cannot decide re-runs nothing and fails the repair step', async () => {
   const state = initialState()
   // The gate cannot read the verdicts at all: re-running any run would only
-  // reproduce that, so the repair step must leave the SHA alone.
+  // reproduce that, so the repair step must leave the SHA alone. It must not
+  // report that silence as green either — `skipped` at exit 0 put
+  // `gate-repair: ok` over a head whose gate never decided, and nothing later in
+  // the run was guaranteed to probe it again.
   state.failPaths = ['/repos/o/r/issues/7/comments']
   state.checkRuns = [{ name: 'review-gate', status: 'completed', conclusion: 'success' }]
   state.runs = [greenRun(1)]
   await withFakeGitHub(state, async (env) => {
     const result = await runScript(repairScript, ['--pr', '7'], env)
-    assert.equal(result.code, 0, result.stderr)
-    assert.match(result.stdout, /gate-repair: skipped/)
+    assert.equal(result.code, 1, 'an undecided gate is a failure of the repair step, not a skip')
+    assert.match(result.stderr, /gate-repair: failed/)
+    assert.match(result.stderr, /gate-repair: failed — GitHub 500 \/repos\/o\/r\/issues\/7\/comments/)
+    assert.doesNotMatch(result.stdout, /gate-repair: skipped/)
     assert.deepEqual(state.posts, [], 'a gate that could not decide must not trigger a re-run')
   })
 })
