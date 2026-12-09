@@ -25,8 +25,16 @@ import { pathToFileURL } from 'node:url'
 import { REQUIRED_JOBS } from './ci-ok.mjs'
 import { closurePolicyIdentity, refreshDecision, verdictJudged } from './lib/ci-ok-refresh.mjs'
 import { freshnessPayload, freshnessRefusal, GATE_PATHS, parseGateChange } from './lib/ci-freshness.mjs'
-import { allGateChanges } from './lib/ciChanges.mjs'
-import { checkRunPayload, pendingRequired, verdict } from './lib/ci-ok-run.mjs'
+import { classifyChanges } from './lib/ciChanges.mjs'
+import {
+  baseShas,
+  checkRunPayload,
+  lostItsBase,
+  mergedPullRequestOf,
+  pendingRequired,
+  skipReason,
+  verdict,
+} from './lib/ci-ok-run.mjs'
 import { GATE_COMPARE_FILE, compareGate } from './lib/gate-compare.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
@@ -207,13 +215,24 @@ export function judgedRefusal({ summary, gate, contains }) {
 // change is *recomputed*, not reddened: its newest completed `pull_request` run is
 // re-judged under the default branch's current `ci.yml`, through the same helpers
 // the publisher uses, and the conclusion is published. Only facts the caller
-// fetched are read here (the run, its jobs, both workflow texts), which is what
-// lets the entry-level test drive the real step: a lib-only test cannot see a
-// missing import in the entry (#1108).
-export function recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy }) {
+// fetched are read here (the run, its jobs, both workflow texts, the classified
+// diff), which is what lets the entry-level test drive the real step: a lib-only
+// test cannot see a missing import in the entry (#1108).
+//
+// The diff is a required input on purpose. `allGateChanges()` reports every
+// category as present, and `scripts/ci-ok.mjs` forgives a skipped conditional job
+// only when its category flag is false — so feeding it made every legitimately
+// skipped gate job read as `required job did not succeed: … (skipped)`, and the
+// green branch was unreachable for any diff that did not touch every category.
+// That is the same false-red class this step exists to remove, so the caller must
+// classify the real diff and an unclassifiable diff refuses.
+export function recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy, changes }) {
   if (run === null || typeof run !== 'object') return { payload: null, refusal: 'the newest pull request run cannot be read' }
   const headSha = String(run.head_sha ?? '')
   if (!/^[0-9a-f]{40}$/.test(headSha)) return { payload: null, refusal: 'the newest pull request run names no head sha' }
+  if (changes === null || typeof changes !== 'object' || Array.isArray(changes)) {
+    return { payload: null, refusal: 'the changed paths could not be classified, so a skipped gate job cannot be told from a missing one' }
+  }
   const bases = new Set()
   for (const pull of Array.isArray(run.pull_requests) ? run.pull_requests : []) {
     const sha = pull?.base?.sha
@@ -225,7 +244,7 @@ export function recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy
   const [judgedBase] = [...bases]
   let result
   try {
-    const judged = verdict({ jobs, eventName: 'pull_request', changes: allGateChanges() })
+    const judged = verdict({ jobs, eventName: 'pull_request', changes })
     const pending = pendingRequired(judged.needs)
     if (pending.length > 0) return { payload: null, refusal: `run ${String(run.id)} has unsettled required job(s): ${pending.join(', ')}` }
     // #1108: the job list proves a job with a required name succeeded; the two
@@ -264,25 +283,59 @@ export function recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy
 
 const MAX_RUN_PAGES = 10
 
-// The newest completed `pull_request` run of the CI workflow at this head, by
+// The merged pull request behind a run that lost its base, or `null`. Only the
+// lost-base shape asks: a run that can still be ranged is always judged, and an
+// unreadable lookup leaves the run a red rather than resolving it to a skip
+// (#1117). Mirrors `mergedHead` in `scripts/ci-ok-run.mjs`.
+async function mergedPullRequestForRun(run) {
+  const headSha = String(run?.head_sha ?? '')
+  if (!/^[0-9a-f]{40}$/.test(headSha)) return null
+  try {
+    const pulls = await api(`/repos/${REPO}/commits/${headSha}/pulls?per_page=100`)
+    for (const pull of Array.isArray(pulls) ? pulls : []) {
+      if (mergedPullRequestOf(pull) !== null) return pull
+    }
+  } catch (error) {
+    console.error(`ci-ok-refresh: could not read the pull requests of ${headSha} (${String(error?.message ?? error).slice(0, 120)})`)
+  }
+  return null
+}
+
+// The candidate runs worth re-judging, newest first, with the publisher's own
+// skip rules applied (`skipReason` in `scripts/lib/ci-ok-run.mjs`): a cancelled
+// run is superseded by a newer run for the same head, and a pull-request run
+// whose base the merge removed has no candidate left to judge (#1117). Without
+// the filter a cancelled run would be recomputed into a verdict about a run the
+// platform threw away. `mergedFor` is a parameter so the entry-level test drives
+// the decision without an API stub.
+export async function judgeableRuns(runs, mergedFor = mergedPullRequestForRun) {
+  const list = (Array.isArray(runs) ? runs : [])
+    .filter((run) => run?.path === CI_WORKFLOW_PATH && run?.event === 'pull_request' && run?.status === 'completed')
+    .filter((run) => Number.isFinite(Date.parse(String(run.created_at ?? ''))))
+    .sort((left, right) => Date.parse(String(right.created_at)) - Date.parse(String(left.created_at)))
+  const judgeable = []
+  for (const run of list) {
+    const merged = lostItsBase(run) ? await mergedFor(run) : null
+    if (skipReason(run, merged) !== null) continue
+    judgeable.push(run)
+  }
+  return judgeable
+}
+
+// The newest judgeable `pull_request` run of the CI workflow at this head, by
 // `created_at`. Paginated on purpose: on a busy head the newest run can be off
 // page 1, and a single-page read would push every stale head into the refusal
 // fallback — repainting the permanent red this step exists to remove.
 async function newestCompletedPullRequestRun(headSha) {
-  let newest = null
+  const runs = []
   for (let page = 1; page <= MAX_RUN_PAGES; page += 1) {
     const body = await api(`/repos/${REPO}/actions/runs?head_sha=${headSha}&event=pull_request&status=completed&per_page=100&page=${String(page)}`)
-    const runs = Array.isArray(body?.workflow_runs) ? body.workflow_runs : []
-    for (const run of runs) {
-      if (run?.path !== CI_WORKFLOW_PATH || run?.event !== 'pull_request' || run?.status !== 'completed') continue
-      const after = Date.parse(String(run.created_at ?? ''))
-      if (!Number.isFinite(after)) continue
-      const before = newest === null ? Number.NaN : Date.parse(String(newest.created_at ?? ''))
-      if (newest === null || !Number.isFinite(before) || after > before) newest = run
-    }
-    if (runs.length < 100) break
+    const batch = Array.isArray(body?.workflow_runs) ? body.workflow_runs : []
+    runs.push(...batch)
+    if (batch.length < 100) break
   }
-  return newest
+  const judgeable = await judgeableRuns(runs)
+  return judgeable.length === 0 ? null : judgeable[0]
 }
 
 let cachedBranch = null
@@ -319,6 +372,58 @@ async function loadJobs(runId) {
   return jobs
 }
 
+// GitHub's compare API serves at most 300 files. A list that long may be cut,
+// and a cut list would classify a diff as narrower than it is — the direction
+// that turns a gate off — so a full page is treated as unreadable, not used.
+const COMPARE_FILE_LIMIT = 300
+
+// The gate categories of the diff, from the compare API's file list, classified
+// by the same `classifyChanges` the shipped CI job uses. Returned as a refusal
+// rather than an exception because a diff the sweep cannot classify must leave
+// the head with today's fail-closed red, never with a verdict computed from a
+// guess. The sweep has no checkout, so this API read is the only diff it has.
+export function changesFromCompare(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return { changes: null, refusal: 'the compare API served no diff, so the changed paths cannot be classified' }
+  }
+  const files = body.files
+  if (!Array.isArray(files)) {
+    return { changes: null, refusal: 'the compare API served no file list, so the changed paths cannot be classified' }
+  }
+  if (files.length >= COMPARE_FILE_LIMIT) {
+    return { changes: null, refusal: `the compare API list is ${String(files.length)} files, which GitHub truncates at ${String(COMPARE_FILE_LIMIT)}; the changed paths are incomplete` }
+  }
+  const paths = []
+  for (const file of files) {
+    if (typeof file?.filename !== 'string' || file.filename === '') {
+      return { changes: null, refusal: 'the compare API served a file without a path, so the changed paths cannot be classified' }
+    }
+    paths.push(file.filename)
+  }
+  if (paths.length === 0) {
+    return { changes: null, refusal: 'the compare API served an empty file list, so the changed paths cannot be classified' }
+  }
+  return { changes: classifyChanges(paths), refusal: null }
+}
+
+async function diffChanges(run) {
+  const shas = baseShas(run)
+  if (shas.length !== 1) {
+    return { changes: null, refusal: `the run names ${String(shas.length)} base shas, so its diff cannot be ranged` }
+  }
+  const headSha = String(run.head_sha ?? '')
+  if (!/^[0-9a-f]{40}$/.test(headSha) || !/^[0-9a-f]{40}$/.test(shas[0])) {
+    return { changes: null, refusal: 'the run names a base or head that is not a 40-character sha, so its diff cannot be read' }
+  }
+  let body
+  try {
+    body = await api(`/repos/${REPO}/compare/${shas[0]}...${headSha}`)
+  } catch (error) {
+    return { changes: null, refusal: `the compare API could not be read (${String(error?.message ?? error).slice(0, 120)})` }
+  }
+  return changesFromCompare(body)
+}
+
 async function recomputeStale(headSha, policy) {
   let run
   try {
@@ -328,10 +433,12 @@ async function recomputeStale(headSha, policy) {
   }
   if (run === null) return { payload: null, refusal: 'no completed pull request CI run exists for this head, so there is nothing to recompute' }
   if (!Number.isSafeInteger(run.id) || run.id <= 0) return { payload: null, refusal: 'the newest pull request run names no run id' }
+  const diff = await diffChanges(run)
+  if (diff.changes === null) return { payload: null, refusal: diff.refusal }
   try {
     const [jobs, branch] = await Promise.all([loadJobs(run.id), branchName()])
     const [baseWorkflow, headWorkflow] = await Promise.all([workflowTextAt(branch), workflowTextAt(headSha)])
-    return recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy })
+    return recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy, changes: diff.changes })
   } catch (error) {
     return { payload: null, refusal: `the run facts cannot be read (${String(error?.message ?? error).slice(0, 120)})` }
   }

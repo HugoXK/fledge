@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 
 import { readFileSync } from 'node:fs'
 
-import { judgedRefusal, recomputeVerdict } from '../scripts/ci-ok-refresh.mjs'
+import { judgedRefusal, recomputeVerdict, changesFromCompare, judgeableRuns } from '../scripts/ci-ok-refresh.mjs'
 import { checkRunPayload } from '../scripts/lib/ci-ok-run.mjs'
 import { policyIdentity, refreshDecision } from '../scripts/lib/ci-ok-refresh.mjs'
+import { allGateChanges, classifyChanges } from '../scripts/lib/ciChanges.mjs'
 import { REQUIRED_JOBS } from '../scripts/ci-ok.mjs'
 
 // The class this pins: an entrypoint that calls something it never imported.
@@ -54,9 +55,27 @@ function jobsAll(): Array<Record<string, unknown>> {
   }))
 }
 
+// The job set a real `pull_request` run produces: every conditional job the diff
+// does not reach comes back `skipped`. `jobsAll()` is a shape no run ever
+// produces, and it is exactly why the all-true classifier bug stayed invisible.
+function jobsSkipping(skipped: readonly string[]): Array<Record<string, unknown>> {
+  const skip = new Set(skipped)
+  return jobsAll().map((job) => (skip.has(String(job.name)) ? { ...job, conclusion: 'skipped' } : job))
+}
+
+// A src-only diff: `docker` still runs, because the image copies `src/`, so only
+// the seven category jobs are skipped. A docs-only diff skips the three jobs
+// bound to `source`, `docker`, and CodeQL as well.
+const SOURCE_SKIPPED = ['visual', 'audit', 'restore-drill', 'action-pins', 'workflow-lint', 'reserved-contexts', 'deploy-check'] as const
+const DOCS_SKIPPED = ['lint', 'typecheck', 'build', 'codeql-required', 'visual', 'docker', 'audit', 'restore-drill', 'action-pins', 'workflow-lint', 'reserved-contexts', 'deploy-check'] as const
+
+const SOURCE_ONLY = classifyChanges(['src/jobs/enqueue.ts'])
+const DOCS_ONLY = classifyChanges(['docs/api.md'])
+
 function runOf(): Record<string, unknown> {
   return {
     id: 42,
+    path: '.github/workflows/ci.yml',
     head_sha: HEAD,
     event: 'pull_request',
     status: 'completed',
@@ -68,7 +87,7 @@ function runOf(): Record<string, unknown> {
 }
 
 test('a stale head is recomputed under the current gate rather than reddened', () => {
-  const out = recomputeVerdict({ run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY })
+  const out = recomputeVerdict({ run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: SOURCE_ONLY })
   assert.equal(out.refusal, null)
   assert.equal(out.payload?.conclusion, 'success', 'the recompute publishes the conclusion it computed, not a red')
   const summary = String(out.payload?.output.summary ?? '')
@@ -76,9 +95,59 @@ test('a stale head is recomputed under the current gate rather than reddened', (
   assert.ok(summary.includes(POLICY.text), 'the recomputed verdict names the current policy')
 })
 
+// Review Lead's blocker: `allGateChanges()` reports every category as present,
+// and the evaluator forgives a skipped conditional job only when its flag is
+// false. On a real src-only run that turned eight skipped jobs into eight
+// problems and made the green branch unreachable — the false-red class this step
+// exists to remove. Both halves are pinned here so neither can regress quietly.
+test('a src-only diff excuses the skipped conditional jobs and publishes green', () => {
+  const out = recomputeVerdict({
+    run: runOf(),
+    jobs: jobsSkipping(SOURCE_SKIPPED),
+    baseWorkflow: WORKFLOW,
+    headWorkflow: WORKFLOW,
+    policy: POLICY,
+    changes: SOURCE_ONLY,
+  })
+  assert.equal(out.refusal, null)
+  assert.equal(out.payload?.conclusion, 'success', 'the skipped jobs are inapplicable, not failed')
+  const summary = String(out.payload?.output.summary ?? '')
+  assert.ok(!summary.includes('required job did not succeed'), 'no skipped job is written as a failure')
+
+  const guessed = recomputeVerdict({
+    run: runOf(),
+    jobs: jobsSkipping(SOURCE_SKIPPED),
+    baseWorkflow: WORKFLOW,
+    headWorkflow: WORKFLOW,
+    policy: POLICY,
+    changes: allGateChanges(),
+  })
+  assert.equal(guessed.payload?.conclusion, 'failure', 'the all-true guess is the red this fix removes')
+  const guessedSummary = String(guessed.payload?.output.summary ?? '')
+  assert.equal(
+    (guessedSummary.match(/required job did not succeed/g) ?? []).length,
+    SOURCE_SKIPPED.length,
+    'every skipped job is written as a problem under the all-true classifier',
+  )
+})
+
+test('a docs-only diff excuses the skipped source jobs too', () => {
+  const out = recomputeVerdict({
+    run: runOf(),
+    jobs: jobsSkipping(DOCS_SKIPPED),
+    baseWorkflow: WORKFLOW,
+    headWorkflow: WORKFLOW,
+    policy: POLICY,
+    changes: DOCS_ONLY,
+  })
+  assert.equal(out.refusal, null)
+  assert.equal(out.payload?.conclusion, 'success', 'a docs-only diff runs no source gate and that is not a red')
+  assert.ok(!String(out.payload?.output.summary ?? '').includes('required job did not succeed'))
+})
+
 test('a run whose required jobs are unsettled keeps the refusal instead of inventing a verdict', () => {
   const jobs = jobsAll().map((job) => (job.name === 'test' ? { ...job, status: 'in_progress', conclusion: '' } : job))
-  const out = recomputeVerdict({ run: runOf(), jobs, baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY })
+  const out = recomputeVerdict({ run: runOf(), jobs, baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: SOURCE_ONLY })
   assert.equal(out.payload, null, 'no payload is built for an unsettled run')
   assert.match(out.refusal ?? '', /unsettled required job\(s\): test/)
 })
@@ -94,4 +163,42 @@ test('stale-policy still publishes its red: the #1116 guard is not weakened', ()
   const decision = refreshDecision({ headSha: HEAD, policy: POLICY, checks: [oldPolicyVerdict], ciCompleted: true, publisherPending: false })
   assert.equal(decision.reason, 'stale-policy')
   assert.equal(decision.publish, true)
+})
+
+// The sweep has no checkout, so the diff comes from the compare API. If that read
+// is missing, malformed or truncated, the categories are unknown — and a guess in
+// either direction is wrong (all-true reddens skipped jobs, all-false turns gates
+// off). The head keeps today's fail-closed refusal instead.
+test('an unreadable compare keeps the refusal rather than guessing the categories', () => {
+  assert.match(changesFromCompare(null).refusal ?? '', /served no diff/)
+  assert.match(changesFromCompare({ files: 'nope' }).refusal ?? '', /served no file list/)
+  assert.match(changesFromCompare({ files: [] }).refusal ?? '', /empty file list/)
+  assert.match(changesFromCompare({ files: [{ filename: '' }] }).refusal ?? '', /without a path/)
+  const truncated = { files: Array.from({ length: 300 }, (_, index) => ({ filename: `src/file-${String(index)}.ts` })) }
+  assert.match(changesFromCompare(truncated).refusal ?? '', /truncates at 300/)
+
+  const readable = changesFromCompare({ files: [{ filename: 'src/jobs/enqueue.ts' }] })
+  assert.equal(readable.refusal, null)
+  assert.deepEqual(readable.changes, SOURCE_ONLY, 'the compare list is classified by the shipped classifier')
+
+  const noChanges = recomputeVerdict({ run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: null })
+  assert.equal(noChanges.payload, null, 'no verdict is published without a classified diff')
+  assert.match(noChanges.refusal ?? '', /changed paths could not be classified/)
+})
+
+// #1117: the publisher never judges a run GitHub cancelled. The sweep must not
+// either — a recomputed verdict about a superseded run is a verdict about work the
+// platform threw away, and on a busy head the cancelled run is often the newest.
+test('a cancelled run is skipped rather than recomputed into a verdict', async () => {
+  const older = { ...runOf(), id: 41, conclusion: 'success', created_at: '2026-12-09T05:00:00Z' }
+  const newer = { ...runOf(), id: 43, conclusion: 'cancelled', created_at: '2026-12-09T07:00:00Z' }
+  const picked = await judgeableRuns([older, newer])
+  assert.deepEqual(picked.map((run) => run.id), [41], 'the cancelled run is superseded, not re-judged')
+
+  const onlyCancelled = await judgeableRuns([newer])
+  assert.equal(onlyCancelled.length, 0, 'with no judgeable run left the sweep refuses instead of publishing')
+
+  const merged = { ...runOf(), id: 44, pull_requests: [], created_at: '2026-12-09T08:00:00Z' }
+  const withMerged = await judgeableRuns([merged], async () => ({ number: 7, merged_at: '2026-12-09T08:01:00Z' }))
+  assert.equal(withMerged.length, 0, 'a run whose base the merge removed has no candidate to judge')
 })
