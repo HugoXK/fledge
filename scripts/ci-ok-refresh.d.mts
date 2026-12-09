@@ -9,7 +9,25 @@ export function judgedRefusal(input: {
   contains?: (ancestor: string, descendant: string) => boolean
 }): string | null
 
-/** Owner item 6: the deferral line when the publisher owns this head, else null.
- *  A head with a finished `CI` run is the publisher's to answer, and the sweep's
- *  red would be permanent there (#1763). */
-export function sweepDeferral(input?: { ciCompleted?: boolean; publisherPending?: boolean }): string | null
+/** Owner item 6: recompute a stale head's verdict under the default branch's
+ *  current gate. Pure over the facts the caller fetched, and exported so an
+ *  entry-level test drives the real step (a lib-only test cannot see a missing
+ *  import in the entry). `payload` is the check-run body to publish; `refusal`
+ *  names why none could be built, and the sweep then keeps today's refusal. */
+export function recomputeVerdict(input: {
+  run: Record<string, unknown> | null
+  jobs: unknown[]
+  baseWorkflow: string
+  headWorkflow: string
+  policy: { requiredHash: string; gateSha: string; text: string }
+}): {
+  payload: {
+    name: string
+    head_sha: string
+    status: string
+    conclusion: string
+    started_at: string
+    output: { title: string; summary: string }
+  } | null
+  refusal: string | null
+}

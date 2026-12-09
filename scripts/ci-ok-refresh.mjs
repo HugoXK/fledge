@@ -25,6 +25,9 @@ import { pathToFileURL } from 'node:url'
 import { REQUIRED_JOBS } from './ci-ok.mjs'
 import { closurePolicyIdentity, refreshDecision, verdictJudged } from './lib/ci-ok-refresh.mjs'
 import { freshnessPayload, freshnessRefusal, GATE_PATHS, parseGateChange } from './lib/ci-freshness.mjs'
+import { allGateChanges } from './lib/ciChanges.mjs'
+import { checkRunPayload, pendingRequired, verdict } from './lib/ci-ok-run.mjs'
+import { GATE_COMPARE_FILE, compareGate } from './lib/gate-compare.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const REPO = process.env.GITHUB_REPOSITORY ?? ''
@@ -110,7 +113,7 @@ async function checkRuns(headSha) {
 // carries full history for this read (`fetch-depth: 0` in the workflow); a
 // checkout without it fails closed rather than assuming the head is fresh.
 function baseGateChange() {
-  const result = spawnSync('git', ['-C', CHECKOUT, 'log', '-1', '--format=%H%n%cI%n%s', '--name-only', '--', ...GATE_PATHS], { encoding: 'utf8' })
+  const result = spawnSync('git', ['-C', CHECKOUT, 'log', '-1', '--format=%H%n%cI%n%s', '--name-status', '--', ...GATE_PATHS], { encoding: 'utf8' })
   if (result.status !== 0) return { error: `git log exited ${String(result.status ?? 'null')}` }
   return parseGateChange(result.stdout) ?? { error: 'the gate history did not resolve' }
 }
@@ -197,15 +200,141 @@ export function judgedRefusal({ summary, gate, contains }) {
   }
 }
 
-// Owner item 6 (2026-12-09): the sweep is the only fast producer and it can write
-// reds only, while a red at an unchanged head is permanent (every check run at the
-// head sha counts, so the publisher's later green cannot retire it — #1763 carries
-// both). A finished `CI` run means the publisher has been asked for this head and
-// will answer, late when runners are starved (~2h measured), so the sweep defers
-// instead of reddening it. Only a head whose CI run never finished has no producer
-// that can ever answer, and there the red stays.
-export function sweepDeferral({ ciCompleted } = {}) {
-  return ciCompleted === true ? 'deferred: the publisher owns this head' : null
+// Owner item 6 (2026-12-09): the sweep is the only fast producer of a verdict and
+// it could write only reds. A red at an unchanged head is permanent — every check
+// run at the head sha counts, so the publisher's later green cannot retire it
+// (#1763 carries both) — so a head whose published verdict predates the base gate
+// change is *recomputed*, not reddened: its newest completed `pull_request` run is
+// re-judged under the default branch's current `ci.yml`, through the same helpers
+// the publisher uses, and the conclusion is published. Only facts the caller
+// fetched are read here (the run, its jobs, both workflow texts), which is what
+// lets the entry-level test drive the real step: a lib-only test cannot see a
+// missing import in the entry (#1108).
+export function recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy }) {
+  if (run === null || typeof run !== 'object') return { payload: null, refusal: 'the newest pull request run cannot be read' }
+  const headSha = String(run.head_sha ?? '')
+  if (!/^[0-9a-f]{40}$/.test(headSha)) return { payload: null, refusal: 'the newest pull request run names no head sha' }
+  const bases = new Set()
+  for (const pull of Array.isArray(run.pull_requests) ? run.pull_requests : []) {
+    const sha = pull?.base?.sha
+    if (typeof sha === 'string' && sha !== '') bases.add(sha)
+  }
+  if (bases.size !== 1) {
+    return { payload: null, refusal: `the newest pull request run names ${String(bases.size)} base shas, so the recomputed verdict could not name its judged base` }
+  }
+  const [judgedBase] = [...bases]
+  let result
+  try {
+    const judged = verdict({ jobs, eventName: 'pull_request', changes: allGateChanges() })
+    const pending = pendingRequired(judged.needs)
+    if (pending.length > 0) return { payload: null, refusal: `run ${String(run.id)} has unsettled required job(s): ${pending.join(', ')}` }
+    // #1108: the job list proves a job with a required name succeeded; the two
+    // workflow texts prove it still does the required thing. Both are read at the
+    // head sha and the default branch through the contents API, exactly as the
+    // publisher does, so the head cannot weaken its own gate.
+    const comparison = compareGate({ base: String(baseWorkflow ?? ''), head: String(headWorkflow ?? ''), required: REQUIRED_JOBS })
+    result = {
+      needs: judged.needs,
+      lines: [...judged.lines, ...comparison.lines],
+      problems: [...judged.problems, ...comparison.problems],
+      ok: judged.ok && comparison.ok,
+      seen: judged.seen,
+    }
+  } catch (error) {
+    return { payload: null, refusal: `the run could not be recomputed (${String(error?.message ?? error).slice(0, 160)})` }
+  }
+  try {
+    return {
+      payload: checkRunPayload({
+        headSha,
+        result,
+        runId: run.id,
+        runUrl: typeof run.html_url === 'string' ? run.html_url : undefined,
+        runStartedAt: String(run.run_started_at ?? ''),
+        judgedBase,
+        required: REQUIRED_JOBS,
+        policy,
+      }),
+      refusal: null,
+    }
+  } catch (error) {
+    return { payload: null, refusal: `the recomputed payload could not be built (${String(error?.message ?? error).slice(0, 160)})` }
+  }
+}
+
+const MAX_RUN_PAGES = 10
+
+// The newest completed `pull_request` run of the CI workflow at this head, by
+// `created_at`. Paginated on purpose: on a busy head the newest run can be off
+// page 1, and a single-page read would push every stale head into the refusal
+// fallback — repainting the permanent red this step exists to remove.
+async function newestCompletedPullRequestRun(headSha) {
+  let newest = null
+  for (let page = 1; page <= MAX_RUN_PAGES; page += 1) {
+    const body = await api(`/repos/${REPO}/actions/runs?head_sha=${headSha}&event=pull_request&status=completed&per_page=100&page=${String(page)}`)
+    const runs = Array.isArray(body?.workflow_runs) ? body.workflow_runs : []
+    for (const run of runs) {
+      if (run?.path !== CI_WORKFLOW_PATH || run?.event !== 'pull_request' || run?.status !== 'completed') continue
+      const after = Date.parse(String(run.created_at ?? ''))
+      if (!Number.isFinite(after)) continue
+      const before = newest === null ? Number.NaN : Date.parse(String(newest.created_at ?? ''))
+      if (newest === null || !Number.isFinite(before) || after > before) newest = run
+    }
+    if (runs.length < 100) break
+  }
+  return newest
+}
+
+let cachedBranch = null
+
+async function branchName() {
+  if (cachedBranch !== null) return cachedBranch
+  const repository = await api(`/repos/${REPO}`)
+  const branch = repository?.default_branch
+  if (typeof branch !== 'string' || branch === '') throw new Error('the repository API names no default branch, so the current gate is unknown')
+  cachedBranch = branch
+  return branch
+}
+
+// The workflow text at a ref, as bytes the contents API serves — the same read
+// the publisher makes, so the sweep judges the head against the default branch's
+// gate rather than against a checkout it does not have. Anything but file content
+// is a refusal, never an assumption that the gate is intact.
+async function workflowTextAt(ref) {
+  const body = await api(`/repos/${REPO}/contents/${GATE_COMPARE_FILE}?ref=${encodeURIComponent(ref)}`)
+  if (body === null || body.encoding !== 'base64' || typeof body.content !== 'string') {
+    throw new Error(`${GATE_COMPARE_FILE} at ${ref} is not served as file content, so the gate cannot be compared`)
+  }
+  return Buffer.from(body.content, 'base64').toString('utf8')
+}
+
+async function loadJobs(runId) {
+  const jobs = []
+  for (let page = 1; page <= MAX_PAGES * 5; page += 1) {
+    const body = await api(`/repos/${REPO}/actions/runs/${String(runId)}/jobs?filter=latest&per_page=100&page=${String(page)}`)
+    const batch = Array.isArray(body?.jobs) ? body.jobs : []
+    jobs.push(...batch)
+    if (batch.length < 100) break
+  }
+  return jobs
+}
+
+async function recomputeStale(headSha, policy) {
+  let run
+  try {
+    run = await newestCompletedPullRequestRun(headSha)
+  } catch (error) {
+    return { payload: null, refusal: `the pull request runs cannot be read (${String(error?.message ?? error).slice(0, 120)})` }
+  }
+  if (run === null) return { payload: null, refusal: 'no completed pull request CI run exists for this head, so there is nothing to recompute' }
+  if (!Number.isSafeInteger(run.id) || run.id <= 0) return { payload: null, refusal: 'the newest pull request run names no run id' }
+  try {
+    const [jobs, branch] = await Promise.all([loadJobs(run.id), branchName()])
+    const [baseWorkflow, headWorkflow] = await Promise.all([workflowTextAt(branch), workflowTextAt(headSha)])
+    return recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy })
+  } catch (error) {
+    return { payload: null, refusal: `the run facts cannot be read (${String(error?.message ?? error).slice(0, 120)})` }
+  }
 }
 
 async function main() {
@@ -227,12 +356,6 @@ async function main() {
       continue
     }
     const runs = await runsState(headSha)
-    const deferral = sweepDeferral(runs)
-    if (deferral !== null) {
-      skipped += 1
-      console.log(`#${String(pull.number)} ${headSha.slice(0, 12)} ${deferral}`)
-      continue
-    }
     let checks
     try {
       checks = await checkRuns(headSha)
@@ -250,9 +373,19 @@ async function main() {
     if (newest !== null && !String(newest?.output?.summary ?? '').includes('reason: stale-freshness')) {
       const refusal = judgedRefusal({ summary: newest?.output?.summary, gate, contains: containsInCheckout })
       if (refusal !== null) {
-        await publish(freshnessPayload({ headSha, policy, refusal }))
-        published += 1
-        console.log(`#${String(pull.number)} ${headSha.slice(0, 12)} red stale-freshness`)
+        const label = `#${String(pull.number)} ${headSha.slice(0, 12)}`
+        const recomputed = await recomputeStale(headSha, policy)
+        if (recomputed.payload !== null) {
+          await publish(recomputed.payload)
+          published += 1
+          console.log(`${label} recomputed ${String(recomputed.payload.conclusion)}`)
+        } else {
+          // Fail closed: a run that cannot be recomputed keeps today's refusal
+          // rather than becoming silently fresh.
+          await publish(freshnessPayload({ headSha, policy, refusal }))
+          published += 1
+          console.log(`${label} red stale-freshness (${String(recomputed.refusal)})`)
+        }
         continue
       }
     }
