@@ -21,6 +21,7 @@ const script = fileURLToPath(new URL('../scripts/ci-ok-recompute.mjs', import.me
 // own suite covers the check run it creates.
 
 const HEAD = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12'
+const BASE = 'cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34'
 
 // The policy identity the script will compute: the default branch's blob of the
 // gate. The suite asks git the same question, so the two cannot drift.
@@ -32,7 +33,7 @@ function gateSha(): string {
 }
 
 function pullRequest(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return { number: 12, state: 'open', head: { sha: HEAD, repo: { full_name: 'o/r' } }, ...over }
+  return { number: 12, state: 'open', head: { sha: HEAD, repo: { full_name: 'o/r' } }, base: { sha: BASE, ref: 'main' }, ...over }
 }
 
 function ciRun(): Record<string, unknown> {
@@ -95,6 +96,20 @@ test('#1769: a fork head is refused, because its run reads its own tree', async 
   const result = await runScript({ pulls: [pullRequest({ head: { sha: HEAD, repo: { full_name: 'someone/fork' } } })] })
   assert.equal(result.code, 1)
   assert.match(result.stderr, /the head is a fork \(someone\/fork\)/)
+})
+
+test('#1782: a pull request that names no base sha is refused, so no base-less verdict is published', async () => {
+  const result = await runScript({ pulls: [pullRequest({ base: undefined })], runs: [ciRun()], checks: [verdict('failure')] })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /names no base sha/)
+  assert.doesNotMatch(result.stdout, /would publish/)
+})
+
+test('#1782: a base sha that is not a 40-hex sha is refused the same way', async () => {
+  const result = await runScript({ pulls: [pullRequest({ base: { sha: 'main', ref: 'main' } })], runs: [ciRun()], checks: [verdict('failure')] })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /names no base sha/)
+  assert.doesNotMatch(result.stdout, /would publish/)
 })
 
 test('#1769: a head with no completed CI run is refused', async () => {

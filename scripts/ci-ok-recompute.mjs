@@ -89,6 +89,19 @@ if (typeof fork === 'string' && fork.toLowerCase() !== REPO.toLowerCase()) {
   fail(`the head is a fork (${fork}); a fork carries its own workflow and its verdict cannot be this repository's`)
 }
 
+// #1782: the recompute must judge this head against the base its pull request
+// will merge into. The judged CI run may be a push or a dispatch run at the same
+// head, whose payload names no base, so the base is read here — from the pull
+// request the head belongs to — and passed to the publisher. Without it the
+// recomputed verdict would have no base-side gate comparison at all: a green
+// that never applied the base's gate. A base that cannot be read is a refusal,
+// not a fallback: publishing nothing is the fail-closed answer.
+const baseSha = pulls[0]?.base?.sha
+if (typeof baseSha !== 'string' || !SHA.test(baseSha)) {
+  fail(`the open pull request at ${head} names no base sha, so the recompute cannot compare the gate with the base it will merge into; no verdict is published`)
+}
+const baseRef = pulls[0]?.base?.ref
+
 // Fact 3: a CI run for the head has completed and is the newest one, judged by
 // the workflow path rather than by `name:` — the name is the head's to change,
 // which is #1108 hole 2, and a run that was rerun replaces its own cancelled
@@ -136,7 +149,14 @@ if (DRY_RUN) {
 // creates the check run.
 const published = spawnSync(process.execPath, [join(CHECKOUT, 'scripts/ci-ok-run.mjs'), '--repo', '.'], {
   stdio: 'inherit',
-  env: { ...process.env, CI_OK_RUN_ID: String(judged.id), GITHUB_REPOSITORY: REPO },
+  env: {
+    ...process.env,
+    CI_OK_RUN_ID: String(judged.id),
+    GITHUB_REPOSITORY: REPO,
+    CI_OK_RECOMPUTE: '1',
+    CI_OK_JUDGED_BASE: baseSha,
+    ...(typeof baseRef === 'string' && baseRef !== '' ? { CI_OK_JUDGED_REF: baseRef } : {}),
+  },
 })
 console.log(`ci-ok-recompute: ${decision.reason} for ${head} from run ${String(judged.id)}; ci-ok-run exit ${String(published.status ?? 1)}`)
 process.exit(published.status ?? 1)

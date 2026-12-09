@@ -104,9 +104,17 @@ const threads = reviewThreadsClient({ token: TOKEN, base: API, userAgent: 'fledg
 const policy = await loadPolicy({ api, repo: REPO, ev, eventPath: EVENT, localPolicy }).catch((error) => stop(1, `cannot read the review policy: ${error.message}`))
 
 const outcome = await evaluateGate({ api, threads, repo: REPO, policy, prNumber, tier: arg(process.argv, '--tier', undefined), sha: arg(process.argv, '--sha', undefined) })
-if (!outcome.ok && (outcome.kind === 'error' || outcome.kind === 'hold')) {
-  // Nothing valid to re-run: an error would only reproduce itself, and a hold is
-  // a maintainer decision rather than a verdict. The recorded conclusion stands.
+// #1780: `error` and `hold` are different facts and only one of them is a
+// reason to exit 0. `error` is review-gate answering "could not read" (a missing
+// thread reader, a rejecting query, a payload that is not a list) — nothing
+// below this job can be re-run from a gate that did not decide, and exiting 0
+// put `gate-repair: ok` in the summary over a head whose gate is red, with no
+// later event guaranteed to probe it again. `hold` is a maintainer decision: it
+// is green here on purpose, and the message says so.
+if (!outcome.ok && outcome.kind === 'error') {
+  stop(1, `failed — ${outcome.message}`)
+}
+if (!outcome.ok && outcome.kind === 'hold') {
   stop(0, `skipped — ${outcome.message}`)
 }
 const expected = outcome.ok ? 'success' : 'failure'
