@@ -733,41 +733,53 @@ test('#1321: the aggregate\u2019s evaluator step still refuses a `shell:` change
 // rule are the ones `scripts/lib/action-pins.mjs` already enforces on the head
 // tree — this allowance reuses that data rather than restating it, so a review
 // of the allowlist still governs what can be bumped.
-const ACTIONLINT_220 = '3d39aea434753780c3b3d4a1a31c854b4dbf49d7'
-const ACTIONLINT_230 = 'b2c081142d48083ced1b35912160cab58b91b816'
+// #1779 (main red at 2319bf41): the pin is read out of the checked-in workflow
+// instead of being frozen here. #1718 moved actionlint v2.2.0 -> v2.3.0 by
+// dependabot and this fixture kept asserting the old sha, so `test (24)` failed
+// on a tree no one had edited. A hardcoded pin turns every wrapper bump into a
+// main red; reading the file keeps the bump shape under test without freezing
+// one release of the wrapper.
+const ACTIONLINT_STEP = /uses: raven-actions\/actionlint@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)/.exec(ci)
+assert.ok(ACTIONLINT_STEP, 'the checked-in workflow pins actionlint to a full sha with its tag comment')
+const ACTIONLINT_PIN = ACTIONLINT_STEP![1]!
+const ACTIONLINT_NEXT = ACTIONLINT_PIN === '3d39aea434753780c3b3d4a1a31c854b4dbf49d7'
+  ? 'b2c081142d48083ced1b35912160cab58b91b816'
+  : '3d39aea434753780c3b3d4a1a31c854b4dbf49d7'
+const ACTIONLINT_TAG_PIN = ACTIONLINT_STEP![2]!
+const ACTIONLINT_TAG_NEXT = ACTIONLINT_TAG_PIN === 'v2.2.0' ? 'v2.3.0' : 'v2.2.0'
 
 test('#1764: an allowlisted action pin bump on a required step is accepted and named', () => {
-  assert.match(ci, new RegExp(ACTIONLINT_220), 'the checked-in workflow pins actionlint at v2.2.0')
-  const head = ci.replace(ACTIONLINT_220, ACTIONLINT_230)
+  assert.match(ci, new RegExp(ACTIONLINT_PIN), 'the checked-in workflow pins actionlint at the sha this fixture read')
+  const head = ci.replace(ACTIONLINT_PIN, ACTIONLINT_NEXT)
   const result = compareGate({ base: ci, head })
   assert.equal(result.ok, true, 'same action, both pins 40-hex, allowlisted, the rest of the step identical')
   assert.equal(result.accepted.length, 1, 'the allowance is reported once, not per comparison pass')
   const line = result.accepted[0]!
   assert.match(line, /workflow-lint/, 'the accepted line names the required job')
   assert.match(line, /step 5/, 'the accepted line names the step position the refusal would have named')
-  assert.match(line, new RegExp(ACTIONLINT_220), 'the accepted line names the old pin')
-  assert.match(line, new RegExp(ACTIONLINT_230), 'the accepted line names the new pin')
+  assert.match(line, new RegExp(ACTIONLINT_PIN), 'the accepted line names the old pin')
+  assert.match(line, new RegExp(ACTIONLINT_NEXT), 'the accepted line names the new pin')
   assert.equal(compareGate({ base: ci, head }).problems.length, 0, 'an accepted change is not also a problem')
 })
 
 test('#1764: the pin-bump allowance refuses every neighbouring shape', () => {
-  const renamed = ci.replace(`raven-actions/actionlint@${ACTIONLINT_220}`, `acme/actionlint@${ACTIONLINT_230}`)
+  const renamed = ci.replace(`raven-actions/actionlint@${ACTIONLINT_PIN}`, `acme/actionlint@${ACTIONLINT_NEXT}`)
   const renamedResult = compareGate({ base: ci, head: renamed })
   assert.equal(renamedResult.ok, false, 'an action repository outside the allowlist is not a pin bump')
   assert.match(renamedResult.problems.join('\n'), /`uses:`/, 'the refusal still names the key that differs')
   assert.equal(renamedResult.accepted.length, 0, 'a refusal carries no accepted line')
 
-  const unpinned = ci.replace(ACTIONLINT_220, 'v2.3.0')
+  const unpinned = ci.replace(ACTIONLINT_PIN, ACTIONLINT_TAG_NEXT)
   const unpinnedResult = compareGate({ base: ci, head: unpinned })
   assert.equal(unpinnedResult.ok, false, 'a tag instead of a full sha is not a pin bump')
 
-  const bareSha = ci.replace(`${ACTIONLINT_220} # v2.2.0`, ACTIONLINT_230)
+  const bareSha = ci.replace(`${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`, ACTIONLINT_NEXT)
   const bareShaResult = compareGate({ base: ci, head: bareSha })
   assert.equal(bareShaResult.ok, false, 'the trailing tag comment is part of the accepted shape')
 
-  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_220} # v2.2.0`
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`
   assert.match(ci, new RegExp(pinnedLine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the fixture pins the actionlint step at eight spaces')
-  const extraKey = ci.replace(pinnedLine, `${pinnedLine.replace(ACTIONLINT_220, ACTIONLINT_230)}\n        if: false`)
+  const extraKey = ci.replace(pinnedLine, `${pinnedLine.replace(ACTIONLINT_PIN, ACTIONLINT_NEXT)}\n        if: false`)
   const extraKeyResult = compareGate({ base: ci, head: extraKey })
   assert.equal(extraKeyResult.ok, false, 'every other byte of the step still has to match')
   assert.equal(extraKeyResult.accepted.length, 0, 'a step that gains a key is not a pin bump')
@@ -784,7 +796,7 @@ test('#1764: a subpath change inside an allowlisted repository is not a pin bump
   // reads as a bump of `actions/cache` and swaps one entry point for another.
   const CACHE_A = 'a'.repeat(40)
   const CACHE_B = 'b'.repeat(40)
-  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_220} # v2.2.0`
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`
   const saveLine = `        uses: actions/cache/save@${CACHE_A} # v4`
   const base = ci.replace(pinnedLine, saveLine)
   assert.match(base, /actions\/cache\/save@/, 'the fixture puts an allowlisted action subpath on the required step')
@@ -802,8 +814,8 @@ test('#1764: a subpath change inside an allowlisted repository is not a pin bump
 test('#1764: a bump that also moves the tag comment is the dependabot shape', () => {
   // A real bump changes the pin and the version comment together. The comment is
   // text, so it is excluded from the comparison; the pin move is what is judged.
-  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_220} # v2.2.0`
-  const bumpedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_230} # v2.3.0`
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`
+  const bumpedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_NEXT} # ${ACTIONLINT_TAG_NEXT}`
   const base = ci
   const head = ci.replace(pinnedLine, bumpedLine)
   assert.notEqual(head, base, 'the fixture moved both the pin and the comment')
@@ -812,7 +824,7 @@ test('#1764: a bump that also moves the tag comment is the dependabot shape', ()
   assert.equal(result.accepted.length, 1, 'the accepted line is reported once')
   assert.match(result.accepted[0]!, /the tag comment moves with it/, 'the accepted line does not claim every byte of the line is unchanged')
 
-  const commentOnly = compareGate({ base, head: ci.replace(pinnedLine, pinnedLine.replace('# v2.2.0', '# v9.9.9')) })
+  const commentOnly = compareGate({ base, head: ci.replace(pinnedLine, pinnedLine.replace(`# ${ACTIONLINT_TAG_PIN}`, '# v9.9.9')) })
   assert.equal(commentOnly.ok, false, 'a comment change without a pin move is not a bump')
   assert.equal(commentOnly.accepted.length, 0, 'a comment-only change carries no accepted line')
 })
