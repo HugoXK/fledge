@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 import { readFileSync } from 'node:fs'
 
-import { judgedRefusal, recomputeVerdict, changesFromCompare, judgeableRuns } from '../scripts/ci-ok-refresh.mjs'
+import { judgedRefusal, recomputeVerdict, changesFromCompare, judgeableRuns, gatePathsSince } from '../scripts/ci-ok-refresh.mjs'
 import { checkRunPayload } from '../scripts/lib/ci-ok-run.mjs'
 import { policyIdentity, refreshDecision } from '../scripts/lib/ci-ok-refresh.mjs'
 import { allGateChanges, classifyChanges } from '../scripts/lib/ciChanges.mjs'
@@ -44,6 +44,12 @@ const WORKFLOW = readFileSync(new URL('../.github/workflows/ci.yml', import.meta
 const POLICY = policyIdentity({ required: REQUIRED_JOBS, gateSha: 'e'.repeat(40) })
 const BASE = 'b'.repeat(40)
 const HEAD = 'a'.repeat(40)
+// The gate inputs the sweep can re-apply: `ci.yml` is re-compared at the head sha
+// (`compareGate`), and the rest of `GATE_PATHS` is logic this process runs from
+// its own default-branch checkout. Two entries are not: see the arch test below.
+const CI_WORKFLOW = '.github/workflows/ci.yml'
+const ARCH_TEST = 'test/archBoundaries.test.ts'
+const ARCH_MODULES = 'scripts/lib/arch-boundaries.mjs'
 
 function jobsAll(): Array<Record<string, unknown>> {
   return REQUIRED_JOBS.map((name, index) => ({
@@ -87,7 +93,7 @@ function runOf(): Record<string, unknown> {
 }
 
 test('a stale head is recomputed under the current gate rather than reddened', () => {
-  const out = recomputeVerdict({ run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: SOURCE_ONLY })
+  const out = recomputeVerdict({ run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: SOURCE_ONLY, gatePaths: [CI_WORKFLOW] })
   assert.equal(out.refusal, null)
   assert.equal(out.payload?.conclusion, 'success', 'the recompute publishes the conclusion it computed, not a red')
   const summary = String(out.payload?.output.summary ?? '')
@@ -108,6 +114,7 @@ test('a src-only diff excuses the skipped conditional jobs and publishes green',
     headWorkflow: WORKFLOW,
     policy: POLICY,
     changes: SOURCE_ONLY,
+    gatePaths: [CI_WORKFLOW],
   })
   assert.equal(out.refusal, null)
   assert.equal(out.payload?.conclusion, 'success', 'the skipped jobs are inapplicable, not failed')
@@ -121,6 +128,7 @@ test('a src-only diff excuses the skipped conditional jobs and publishes green',
     headWorkflow: WORKFLOW,
     policy: POLICY,
     changes: allGateChanges(),
+    gatePaths: [CI_WORKFLOW],
   })
   assert.equal(guessed.payload?.conclusion, 'failure', 'the all-true guess is the red this fix removes')
   const guessedSummary = String(guessed.payload?.output.summary ?? '')
@@ -139,6 +147,7 @@ test('a docs-only diff excuses the skipped source jobs too', () => {
     headWorkflow: WORKFLOW,
     policy: POLICY,
     changes: DOCS_ONLY,
+    gatePaths: [CI_WORKFLOW],
   })
   assert.equal(out.refusal, null)
   assert.equal(out.payload?.conclusion, 'success', 'a docs-only diff runs no source gate and that is not a red')
@@ -147,7 +156,7 @@ test('a docs-only diff excuses the skipped source jobs too', () => {
 
 test('a run whose required jobs are unsettled keeps the refusal instead of inventing a verdict', () => {
   const jobs = jobsAll().map((job) => (job.name === 'test' ? { ...job, status: 'in_progress', conclusion: '' } : job))
-  const out = recomputeVerdict({ run: runOf(), jobs, baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: SOURCE_ONLY })
+  const out = recomputeVerdict({ run: runOf(), jobs, baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: SOURCE_ONLY, gatePaths: [CI_WORKFLOW] })
   assert.equal(out.payload, null, 'no payload is built for an unsettled run')
   assert.match(out.refusal ?? '', /unsettled required job\(s\): test/)
 })
@@ -181,9 +190,63 @@ test('an unreadable compare keeps the refusal rather than guessing the categorie
   assert.equal(readable.refusal, null)
   assert.deepEqual(readable.changes, SOURCE_ONLY, 'the compare list is classified by the shipped classifier')
 
-  const noChanges = recomputeVerdict({ run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: null })
+  const noChanges = recomputeVerdict({ run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: null, gatePaths: [CI_WORKFLOW] })
   assert.equal(noChanges.payload, null, 'no verdict is published without a classified diff')
   assert.match(noChanges.refusal ?? '', /changed paths could not be classified/)
+})
+
+// Reviewer 1 at `6ca24f3a`: the arch ratchet is the one staleness cause this
+// sweep cannot re-apply. `compareGate` compares `ci.yml`, and nothing this
+// process runs reads `test/archBoundaries.test.ts` or the boundary list, so a
+// base commit that tightens a boundary and a head whose old run never saw it
+// recomputed to a *green* — a merge admitted by a gate that never ran. Every gate
+// input touched between the run's own judged base and the default branch is
+// therefore asked, and an unreappliable one keeps today's refusal.
+test('a gate input this sweep cannot re-apply keeps the refusal instead of a green', () => {
+  const base = { run: runOf(), jobs: jobsAll(), baseWorkflow: WORKFLOW, headWorkflow: WORKFLOW, policy: POLICY, changes: SOURCE_ONLY }
+
+  for (const path of [ARCH_TEST, ARCH_MODULES]) {
+    const refused = recomputeVerdict({ ...base, gatePaths: [path] })
+    assert.equal(refused.payload, null, `no verdict is published for ${path}`)
+    assert.match(refused.refusal ?? '', new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    assert.match(refused.refusal ?? '', /cannot re-apply/)
+  }
+
+  // The ordering case: the base tightened the boundary first and touched `ci.yml`
+  // afterwards. The newest gate commit names `ci.yml`, so a check of that one path
+  // alone would recompute — the whole range is asked instead.
+  const mixed = recomputeVerdict({ ...base, gatePaths: [ARCH_MODULES, CI_WORKFLOW] })
+  assert.equal(mixed.payload, null, 'an arch change earlier in the range still keeps the refusal')
+
+  // The reviewed half: a base change to the comparator *is* re-applied, because
+  // this process runs `compareGate` from its own checkout, so it still recomputes.
+  const comparator = recomputeVerdict({ ...base, gatePaths: [CI_WORKFLOW, 'scripts/lib/gate-compare.mjs'] })
+  assert.equal(comparator.refusal, null)
+  assert.equal(comparator.payload?.conclusion, 'success')
+
+  const unreadable = recomputeVerdict({ ...base, gatePaths: null })
+  assert.equal(unreadable.payload, null, 'an unread gate range publishes nothing')
+  assert.match(unreadable.refusal ?? '', /gate inputs since the judged base could not be read/)
+})
+
+// The range read is the half that decides both cases above, so its parse is pinned
+// here: every gate path in `<judgedBase>..HEAD`, a rename counts on both sides, a
+// path outside `GATE_PATHS` is ignored, and an unreadable git throws instead of
+// returning an empty list (an empty list would read as "recompute is safe").
+test('the gate range names every gate input and an unreadable range throws', () => {
+  const log = [
+    'M\t.github/workflows/ci.yml',
+    'M\ttest/archBoundaries.test.ts',
+    'R100\tscripts/lib/old-boundaries.mjs\tscripts/lib/arch-boundaries.mjs',
+    'M\tsrc/jobs/enqueue.ts',
+  ].join('\n')
+  const paths = gatePathsSince(BASE, () => ({ status: 0, stdout: log }))
+  assert.deepEqual(
+    paths.sort(),
+    [CI_WORKFLOW, ARCH_TEST, ARCH_MODULES].sort(),
+    'every gate input in the range is named, renames included',
+  )
+  assert.throws(() => gatePathsSince(BASE, () => ({ status: 128, stdout: '' })), /git log exited 128/)
 })
 
 // #1117: the publisher never judges a run GitHub cancelled. The sweep must not

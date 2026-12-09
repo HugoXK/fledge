@@ -226,20 +226,46 @@ export function judgedRefusal({ summary, gate, contains }) {
 // green branch was unreachable for any diff that did not touch every category.
 // That is the same false-red class this step exists to remove, so the caller must
 // classify the real diff and an unclassifiable diff refuses.
-export function recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy, changes }) {
+//
+// `gatePaths` is the second required input and it closes the opposite direction.
+// Every `GATE_PATHS` entry is re-applied by a recompute — `ci.yml` by `compareGate`
+// at the head sha, `ci-ok.mjs`/`gate-compare.mjs`/the two `ci-ok-*.yml` workflows
+// because this process runs them from its own default-branch checkout — except the
+// arch ratchet, which is a test and a module list nothing here executes. A base
+// commit that tightened a boundary therefore left every old verdict "stale" while
+// the recompute saw `ci.yml` unchanged on both sides and published a *green* for a
+// gate that never ran against the head. That is the one shape where a recompute can
+// admit a merge on a gate it did not apply, so an unreappliable input keeps today's
+// refusal (#1116 principle: a green may not be counted when it was produced before
+// the gate that would have failed it).
+const UNREAPPLICABLE_GATE_PATHS = ['test/archBoundaries.test.ts', 'scripts/lib/arch-boundaries.mjs']
+
+function basesOf(run) {
+  const bases = new Set()
+  for (const pull of Array.isArray(run.pull_requests) ? run.pull_requests : []) {
+    const sha = pull?.base?.sha
+    if (typeof sha === 'string' && sha !== '') bases.add(sha)
+  }
+  return bases
+}
+
+export function recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy, changes, gatePaths }) {
   if (run === null || typeof run !== 'object') return { payload: null, refusal: 'the newest pull request run cannot be read' }
   const headSha = String(run.head_sha ?? '')
   if (!/^[0-9a-f]{40}$/.test(headSha)) return { payload: null, refusal: 'the newest pull request run names no head sha' }
   if (changes === null || typeof changes !== 'object' || Array.isArray(changes)) {
     return { payload: null, refusal: 'the changed paths could not be classified, so a skipped gate job cannot be told from a missing one' }
   }
-  const bases = new Set()
-  for (const pull of Array.isArray(run.pull_requests) ? run.pull_requests : []) {
-    const sha = pull?.base?.sha
-    if (typeof sha === 'string' && sha !== '') bases.add(sha)
-  }
+  const bases = basesOf(run)
   if (bases.size !== 1) {
     return { payload: null, refusal: `the newest pull request run names ${String(bases.size)} base shas, so the recomputed verdict could not name its judged base` }
+  }
+  if (!Array.isArray(gatePaths) || gatePaths.some((path) => typeof path !== 'string')) {
+    return { payload: null, refusal: 'the gate inputs since the judged base could not be read, so a recomputed verdict could assert a gate that never ran' }
+  }
+  const unreappliable = [...new Set(gatePaths)].filter((path) => UNREAPPLICABLE_GATE_PATHS.includes(path))
+  if (unreappliable.length > 0) {
+    return { payload: null, refusal: `the base gate change since the judged base touches ${unreappliable.join(', ')}, which this sweep cannot re-apply; refusing` }
   }
   const [judgedBase] = [...bases]
   let result
@@ -424,7 +450,32 @@ async function diffChanges(run) {
   return changesFromCompare(body)
 }
 
-async function recomputeStale(headSha, policy) {
+// The gate inputs touched between a run's own judged base and the default branch
+// the checkout is on. The range form is what holds when several gate commits land
+// between a run and its recompute: asking only the newest one (#1338's
+// `baseGateChange()`) would miss a boundary that was tightened earlier in that
+// window. Unreadable history throws, and the caller turns it into a refusal (fail
+// closed) — never into an assumed-fresh recompute. `read` is a parameter so the
+// entry test pins the parse without needing this checkout's history.
+export function gatePathsSince(judgedBase, read = gitGatePaths) {
+  const result = read(judgedBase)
+  if (result?.status !== 0) throw new Error(`git log exited ${String(result?.status ?? 'null')}`)
+  const paths = new Set()
+  for (const line of String(result?.stdout ?? '').split('\n')) {
+    const match = /^([AMDRCT])\d*\t(.+)$/.exec(line.trim())
+    if (match === null) continue
+    // A rename or copy names both sides; a path that is gone still had a gate
+    // change, so both are counted.
+    for (const path of match[2].split('\t')) if (GATE_PATHS.includes(path)) paths.add(path)
+  }
+  return [...paths]
+}
+
+function gitGatePaths(judgedBase) {
+  return spawnSync('git', ['-C', CHECKOUT, 'log', '--format=', '--name-status', `${judgedBase}..HEAD`, '--', ...GATE_PATHS], { encoding: 'utf8' })
+}
+
+async function recomputeStale(headSha, policy, gate) {
   let run
   try {
     run = await newestCompletedPullRequestRun(headSha)
@@ -435,10 +486,29 @@ async function recomputeStale(headSha, policy) {
   if (!Number.isSafeInteger(run.id) || run.id <= 0) return { payload: null, refusal: 'the newest pull request run names no run id' }
   const diff = await diffChanges(run)
   if (diff.changes === null) return { payload: null, refusal: diff.refusal }
+  // An ambiguous base is refused by `recomputeVerdict` before `gatePaths` matters,
+  // so the git read is only attempted once there is exactly one base to range from.
+  const bases = basesOf(run)
+  let gatePaths = null
+  if (bases.size === 1) {
+    const [judgedBase] = [...bases]
+    if (/^[0-9a-f]{40}$/.test(judgedBase)) {
+      try {
+        gatePaths = gatePathsSince(judgedBase)
+      } catch (error) {
+        return { payload: null, refusal: `the gate inputs since the judged base ${judgedBase.slice(0, 8)} cannot be read (${String(error?.message ?? error).slice(0, 120)}); refusing` }
+      }
+      // The range covers a gate commit merged after this run's base; the cited
+      // change is the one that made the verdict stale, and it belongs to the same
+      // question. Both feed one answer so neither path can be dropped alone.
+      const cited = typeof gate?.path === 'string' ? gate.path : null
+      if (cited !== null) gatePaths = [...new Set([...gatePaths, cited])]
+    }
+  }
   try {
     const [jobs, branch] = await Promise.all([loadJobs(run.id), branchName()])
     const [baseWorkflow, headWorkflow] = await Promise.all([workflowTextAt(branch), workflowTextAt(headSha)])
-    return recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy, changes: diff.changes })
+    return recomputeVerdict({ run, jobs, baseWorkflow, headWorkflow, policy, changes: diff.changes, gatePaths })
   } catch (error) {
     return { payload: null, refusal: `the run facts cannot be read (${String(error?.message ?? error).slice(0, 120)})` }
   }
@@ -481,7 +551,7 @@ async function main() {
       const refusal = judgedRefusal({ summary: newest?.output?.summary, gate, contains: containsInCheckout })
       if (refusal !== null) {
         const label = `#${String(pull.number)} ${headSha.slice(0, 12)}`
-        const recomputed = await recomputeStale(headSha, policy)
+        const recomputed = await recomputeStale(headSha, policy, gate)
         if (recomputed.payload !== null) {
           await publish(recomputed.payload)
           published += 1

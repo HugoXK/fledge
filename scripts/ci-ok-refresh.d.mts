@@ -16,6 +16,11 @@ export function judgedRefusal(input: {
  *  import in the entry). `changes` is the classified diff and is required: the
  *  evaluator forgives a skipped conditional job only when its category flag is
  *  false, so an all-true guess would redden every legitimately skipped job.
+ *  `gatePaths` is the other required fact: the `GATE_PATHS` entries touched
+ *  between the run's judged base and the default branch. The arch ratchet cannot
+ *  be re-applied by this process, so an unreappliable path refuses instead of
+ *  publishing a green for a boundary that never ran against the head; `null`
+ *  means the range could not be read and also refuses.
  *  `payload` is the check-run body to publish; `refusal` names why none could be
  *  built, and the sweep then keeps today's refusal. */
 export function recomputeVerdict(input: {
@@ -25,6 +30,7 @@ export function recomputeVerdict(input: {
   headWorkflow: string
   policy: { requiredHash: string; gateSha: string; text: string }
   changes: GateChanges | null
+  gatePaths: string[] | null
 }): {
   payload: {
     name: string
@@ -44,6 +50,16 @@ export function changesFromCompare(body: unknown): {
   changes: GateChanges | null
   refusal: string | null
 }
+
+/** The `GATE_PATHS` entries touched between a run's judged base and the default
+ *  branch, parsed from `git log --name-status`. `read` is injectable so the entry
+ *  test pins the parse without depending on this checkout's history; an unreadable
+ *  git throws, and the sweep turns that into a refusal rather than an empty list
+ *  (an empty list would read as "recomputing is safe"). */
+export function gatePathsSince(
+  judgedBase: string,
+  read?: (judgedBase: string) => { status: number | null; stdout: string },
+): string[]
 
 /** Candidate runs worth re-judging, newest first, with the publisher's
  *  `skipReason` filter applied (a cancelled run is superseded, a run whose base
