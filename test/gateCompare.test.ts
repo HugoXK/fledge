@@ -835,3 +835,67 @@ test('#1764: accepted comparison lines are logged as ci-ok lines, never as a ver
   const line = 'accepts `uses:` on step 5 of required job `workflow-lint`: a 1 -> 2'
   assert.deepEqual(acceptedLines({ accepted: [line] }), [`ci-ok: ${line}`], 'the log line is prefixed, so a reader can tell it apart from a problem')
 })
+
+// #1773: `splitShell` removes the `shell:` line from both sides before
+// `pinBump` sees them, so a step that moved its pin *and* changed `shell:` to a
+// value the strengthening list refuses looked like a pure bump: two equal `rest`
+// strings, accepted, with a line claiming "every other byte of the step
+// unchanged" in the same diff that falsifies it. The two allowances are
+// separate, so the shell half decides first, whatever else moved.
+//
+// The pin is read from the checked-in workflow rather than frozen in a constant:
+// the constant is what #1779 fixes after a dependabot bump, and this case must
+// not depend on that card landing first.
+const ACTIONLINT_STEP_LINE = /^ {8}uses: raven-actions\/actionlint@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m
+
+function actionlintStep(shell: string | null): string {
+  const pinned = ACTIONLINT_STEP_LINE.exec(ci)?.[0]
+  assert.ok(pinned, 'the checked-in workflow pins actionlint with a tag comment')
+  return ci.replace(pinned, shell === null ? pinned : `${pinned}\n        shell: ${shell}`)
+}
+
+function bumpActionlintStep(): string {
+  const pinned = ACTIONLINT_STEP_LINE.exec(ci)?.[0]
+  assert.ok(pinned, 'the checked-in workflow pins actionlint with a tag comment')
+  return pinned.replace(/@[0-9a-f]{40}/, `@${'a'.repeat(40)}`)
+}
+
+test('#1773: a step that moves its pin and changes `shell:` outside the strengthenings is refused', () => {
+  const base = actionlintStep('bash')
+  const head = base.replace(ACTIONLINT_STEP_LINE, bumpActionlintStep()).replace('        shell: bash', '        shell: zsh')
+  assert.notEqual(head, base, 'the fixture moves both the pin and `shell:`')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, false, 'a pin move must not license a `shell:` the strengthening list refuses')
+  const text = result.problems.join('\n')
+  assert.match(text, /step 5/, 'the refusal names the step the bump would have named')
+  assert.match(text, /`shell:`/, 'the refusal names the key that changed')
+  assert.match(text, /from `bash` to `zsh`/, 'the refusal names the old and the new value')
+  assert.equal(result.accepted.length, 0, 'a refused step carries no accepted line')
+})
+
+test('#1773: the same step with `shell:` unchanged is still the accepted bump', () => {
+  const base = actionlintStep('bash')
+  const head = base.replace(ACTIONLINT_STEP_LINE, bumpActionlintStep())
+  assert.notEqual(head, base, 'the fixture moves only the pin')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, true, '#1764 must not be rolled back by the shell half')
+  assert.equal(result.accepted.length, 1, 'the bump is reported once')
+  assert.match(result.accepted[0]!, /every other byte of the step unchanged/, 'nothing else in this step moved')
+})
+
+test('#1773: a pin bump beside an accepted strengthening names the shell instead of claiming every byte', () => {
+  const base = actionlintStep('bash')
+  const head = base
+    .replace(ACTIONLINT_STEP_LINE, bumpActionlintStep())
+    .replace('        shell: bash', '        shell: bash --noprofile --norc -eo pipefail {0}')
+  assert.notEqual(head, base, 'the fixture moves the pin and strengthens the shell')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, true, 'both allowances are individually accepted, so the step is still allowed')
+  assert.equal(result.accepted.length, 1, 'one accepted line for the step')
+  const line = result.accepted[0]!
+  assert.doesNotMatch(line, /every other byte of the step unchanged/, 'the `shell:` bytes changed: the sentence cannot say every other byte is unchanged')
+  assert.ok(
+    line.includes('`shell:` also moved from `bash` to `bash --noprofile --norc -eo pipefail {0}`'),
+    'the sentence names the other change it did compare',
+  )
+})

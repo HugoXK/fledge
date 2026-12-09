@@ -1013,12 +1013,26 @@ One `uses:` change is accepted, and only in one shape (#1764): both sides name t
 same action repository, each reference is a full 40-hex pin carrying its trailing
 tag comment, the two pins differ, that repository is on
 `.github/agent/action-allowlist.json` as read from the base checkout (so a pull
-request cannot widen the list for itself), and every other byte of the step is
+request cannot widen the list for itself), and everything else in the step is
 identical. A dependabot bump of an allowlisted action is exactly that shape. The
 comparator reports it in `accepted:` and the publisher logs the line, but `ok`
 still comes only from `problems`, so every other `uses:` change stays refused; an
 unreadable allowlist refuses rather than allows, and a repository that is not on
 it is refused even with a full pin.
+
+The `shell:` half is decided before the pin allowance reads the rest of the step
+(#1773). `splitShell` removes the `shell:` line from both sides before the rest
+is compared, so the two allowances would otherwise be alternatives rather than
+independent: a step that moved its pin and changed `shell:` to `sh`, `true {0}`
+or any other refused value produced two equal remainders, was accepted as a bump,
+and the accepted line claimed "every other byte of the step unchanged" in the
+same diff that falsified it. A shell outside the two byte-exact values above is
+now refused whatever else moved, and the refusal names the step and both values.
+A shell that moved within the two accepted values is still accepted beside a
+bump, but the accepted line names the move (`shell:` also moved from `bash` to
+`bash --noprofile --norc -eo pipefail {0}` within the accepted strengthenings)
+instead of claiming every other byte is unchanged, because that remainder never
+contained the `shell:` line.
 
 The trigger reaches the script as one integer: `ci-ok-publish.yml` passes
 `CI_OK_RUN_ID` from `github.event.workflow_run.id`, and `runIdFrom` accepts
