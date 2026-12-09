@@ -8,3 +8,8 @@ export function judgedRefusal(input: {
   gate: GateChange | GateChangeError | null
   contains?: (ancestor: string, descendant: string) => boolean
 }): string | null
+
+/** Owner item 6: the deferral line when the publisher owns this head, else null.
+ *  A head with a finished `CI` run is the publisher's to answer, and the sweep's
+ *  red would be permanent there (#1763). */
+export function sweepDeferral(input?: { ciCompleted?: boolean; publisherPending?: boolean }): string | null

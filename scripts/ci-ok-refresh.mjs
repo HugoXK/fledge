@@ -197,6 +197,17 @@ export function judgedRefusal({ summary, gate, contains }) {
   }
 }
 
+// Owner item 6 (2026-12-09): the sweep is the only fast producer and it can write
+// reds only, while a red at an unchanged head is permanent (every check run at the
+// head sha counts, so the publisher's later green cannot retire it — #1763 carries
+// both). A finished `CI` run means the publisher has been asked for this head and
+// will answer, late when runners are starved (~2h measured), so the sweep defers
+// instead of reddening it. Only a head whose CI run never finished has no producer
+// that can ever answer, and there the red stays.
+export function sweepDeferral({ ciCompleted } = {}) {
+  return ciCompleted === true ? 'deferred: the publisher owns this head' : null
+}
+
 async function main() {
   if (TOKEN === '') fail('GITHUB_TOKEN is empty, and no check run can be created without it')
   if (REPO === '') fail('GITHUB_REPOSITORY is empty')
@@ -216,6 +227,12 @@ async function main() {
       continue
     }
     const runs = await runsState(headSha)
+    const deferral = sweepDeferral(runs)
+    if (deferral !== null) {
+      skipped += 1
+      console.log(`#${String(pull.number)} ${headSha.slice(0, 12)} ${deferral}`)
+      continue
+    }
     let checks
     try {
       checks = await checkRuns(headSha)
