@@ -6,7 +6,9 @@
 //
 // The review of #1770 found five more ways the close path could write a wrong or
 // lossy record; each one has a case below, because none of them made the four
-// original shapes fail.
+// original shapes fail. A second review added the sixth: `end` was printed but
+// never decided whether a close was legal, so a window that had closed days
+// earlier still closed cards.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -27,9 +29,13 @@ function scopeFile(content: unknown): string {
   return path
 }
 
+// The default window ends far in the future: a tick refuses once its injected
+// `now` reaches `end`, so a fixture with a 2026 end would test the refusal under
+// today's clock instead of the close. The cases that care about the window pass
+// their own `end` and `now`.
 const scope = (repos: string[], extra: Record<string, unknown> = {}) => ({
   start: '2026-12-04T01:20:12Z',
-  end: '2026-12-05T01:20:12Z',
+  end: '2099-01-01T00:00:00Z',
   rule: 'no new issues',
   repos,
   ...extra,
@@ -61,11 +67,135 @@ test('a tick closes an in-scope card opened after the freeze began, and says whi
   assert.deepEqual(closed.map((c) => `${c.repo}#${c.number}`), ['fledge#7'], 'the close carries the repo it belongs to')
   assert.match(
     lines.join('\n'),
-    /scope: fledge \(freeze 2026-12-04T01:20:12Z -> 2026-12-05T01:20:12Z\)/,
+    /scope: fledge \(freeze 2026-12-04T01:20:12Z -> 2099-01-01T00:00:00Z\)/,
     'the tick prints the scope it acted on before it closes anything',
   )
   assert.match(closed[0]?.comment ?? '', /scope: fledge \(freeze /, 'the close comment carries the same scope line')
   assert.match(closed[0]?.comment ?? '', /freeze:new-issue/, 'the close comment names the label it applied')
+})
+
+// F1 of review 6266969647: `tick()` read `scope.end` for the scope line and for
+// nothing else, so a window that had already closed still drove closes. The
+// state file on 2026-12-09 named a window that ended on 2026-12-04 and four
+// repositories it still listed; the next tick would have closed every issue
+// opened in them since 2026-12-01, each comment asserting a live freeze.
+test('a tick whose window already ended closes nothing and says so', async () => {
+  const path = scopeFile(scope(['fledge'], { end: '2026-12-05T01:20:12Z' }))
+  const lines: string[] = []
+  const closed: string[] = []
+  let listed = false
+
+  const result = await tick({
+    scopePath: path,
+    writer: WRITER,
+    log: (line: string) => lines.push(line),
+    now: () => new Date('2026-12-06T00:00:00Z'),
+    listIssues: async () => {
+      listed = true
+      return [issue(9, 'fledge', '2026-12-04T02:00:00Z')]
+    },
+    closeIssue: async ({ repo, number }: { repo: string; number: number }) => {
+      closed.push(`${repo}#${number}`)
+    },
+  })
+
+  assert.deepEqual(result.closed, [], 'a card opened after an ended window was not opened under a live freeze')
+  assert.deepEqual(closed, [], 'closeIssue is never called once the window has ended')
+  assert.equal(listed, false, 'the tick does not even query issues for a window that already ended')
+  assert.equal(result.error, null, 'an ended window is a normal state, not a read failure')
+  assert.match(lines.join('\n'), /ended; nothing was closed/, 'and the log says why nothing was closed')
+})
+
+// F1 of the same review: `parseScope` validated `start` and stored `end` as an
+// opaque string, so a file whose `end` was not a date still drove a close.
+test('a scope whose end is not a date closes nothing and reports the unreadable scope', async () => {
+  const path = scopeFile(scope(['fledge'], { end: 'not-a-date' }))
+  const lines: string[] = []
+  const closed: string[] = []
+  let listed = false
+
+  const result = await tick({
+    scopePath: path,
+    writer: WRITER,
+    log: (line: string) => lines.push(line),
+    listIssues: async () => {
+      listed = true
+      return [issue(10, 'fledge', '2026-12-04T02:00:00Z')]
+    },
+    closeIssue: async ({ repo, number }: { repo: string; number: number }) => {
+      closed.push(`${repo}#${number}`)
+    },
+  })
+
+  assert.ok(result.error, 'an `end` that is not a date is a read failure, not "still frozen"')
+  assert.equal(result.scope, null)
+  assert.deepEqual(result.closed, [])
+  assert.deepEqual(closed, [], 'no card is closed from a scope whose window cannot be read')
+  assert.equal(listed, false)
+  assert.match(lines.join('\n'), /scope unreadable: .*has no usable end/)
+})
+
+test('a window that ends before it starts closes nothing', async () => {
+  const path = scopeFile(scope(['fledge'], { end: '2026-12-03T01:20:12Z' }))
+  const lines: string[] = []
+  const closed: string[] = []
+
+  const result = await tick({
+    scopePath: path,
+    writer: WRITER,
+    log: (line: string) => lines.push(line),
+    listIssues: async () => [issue(11, 'fledge', '2026-12-04T02:00:00Z')],
+    closeIssue: async ({ repo, number }: { repo: string; number: number }) => {
+      closed.push(`${repo}#${number}`)
+    },
+  })
+
+  assert.ok(result.error, 'a window that ends before it starts cannot say when the freeze lifted')
+  assert.deepEqual(closed, [])
+  assert.match(lines.join('\n'), /has no usable end/)
+})
+
+// The other half of F1: the fix must not turn the guard off. A window that has
+// not ended still closes the card it was opened to catch.
+test('a window that has not ended still closes an in-scope card', async () => {
+  const path = scopeFile(scope(['fledge'], { end: '2026-12-05T01:20:12Z' }))
+  const closed: string[] = []
+
+  const result = await tick({
+    scopePath: path,
+    writer: WRITER,
+    log: () => {},
+    now: () => new Date('2026-12-04T02:30:00Z'),
+    listIssues: async () => [issue(12, 'fledge', '2026-12-04T02:00:00Z')],
+    closeIssue: async ({ repo, number }: { repo: string; number: number }) => {
+      closed.push(`${repo}#${number}`)
+    },
+  })
+
+  assert.deepEqual(result.closed, ['fledge#12'], 'the guard still closes while the window is live')
+  assert.deepEqual(closed, ['fledge#12'])
+  assert.equal(result.error, null)
+})
+
+// The boundary is the instant the window closes: a tick started exactly then is
+// already outside it, which is the `>=` half of the rule.
+test('the instant a window ends is already outside it', async () => {
+  const path = scopeFile(scope(['fledge'], { end: '2026-12-05T01:20:12Z' }))
+  const closed: string[] = []
+
+  const result = await tick({
+    scopePath: path,
+    writer: WRITER,
+    log: () => {},
+    now: () => new Date('2026-12-05T01:20:12Z'),
+    listIssues: async () => [issue(13, 'fledge', '2026-12-04T02:00:00Z')],
+    closeIssue: async ({ repo, number }: { repo: string; number: number }) => {
+      closed.push(`${repo}#${number}`)
+    },
+  })
+
+  assert.deepEqual(closed, [], 'a card opened before the window ended is not closed after it did')
+  assert.deepEqual(result.closed, [])
 })
 
 // The #1486 shape: the card's repo had already been dropped from the list.
@@ -151,7 +281,7 @@ test('the fetcher receives the tick\'s parsed scope, so it queries the list that
     closeIssue: async () => {},
   })
 
-  assert.deepEqual(seen, { start: '2026-12-04T01:20:12Z', end: '2026-12-05T01:20:12Z', repos: ['fledge', 'janus'] })
+  assert.deepEqual(seen, { start: '2026-12-04T01:20:12Z', end: '2099-01-01T00:00:00Z', repos: ['fledge', 'janus'] })
 })
 
 // F2 of review 6245677812: `#42` exists in every repository. Keying the close by

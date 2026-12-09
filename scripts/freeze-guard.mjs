@@ -39,6 +39,16 @@ function parseScope(text, path) {
   if (typeof start !== 'string' || Number.isNaN(Date.parse(start))) {
     throw new Error(`${path} has no usable start; nothing was closed`)
   }
+  // `end` says when the freeze lifts, and every close this guard writes claims
+  // the card was opened under a live freeze. A value that is not a date, or one
+  // that ends before it starts, cannot support that claim, so it is a read
+  // failure like a missing `start`. A missing `end` is the open-ended form the
+  // earlier guard already accepted, and it parses to `null` below.
+  if (end !== undefined && end !== null) {
+    if (typeof end !== 'string' || Number.isNaN(Date.parse(end)) || Date.parse(end) < Date.parse(start)) {
+      throw new Error(`${path} has no usable end; nothing was closed`)
+    }
+  }
   if (!Array.isArray(repos) || repos.some((repo) => typeof repo !== 'string')) {
     throw new Error(`${path} has no usable repo list; nothing was closed`)
   }
@@ -85,6 +95,18 @@ export async function tick({ scopePath, listIssues, closeIssue, writer, log = ()
   log(line)
 
   const startedAt = Date.parse(scope.start)
+  // A window that has already closed is not "nothing is frozen": it names a
+  // period, and a close can only be honest while that period is live. Once
+  // `now` reaches `end`, no card can have been opened under this freeze, so the
+  // tick refuses before it queries and says why (#1770's F1: the state file on
+  // 2026-12-09 named a window that had closed on 2026-12-04, and the guard was
+  // one repointed cron entry away from closing every issue opened since).
+  const endedAt = scope.end === null ? null : Date.parse(scope.end)
+  if (endedAt !== null && now().getTime() >= endedAt) {
+    log(`freeze window ${scope.start} -> ${scope.end} ended; nothing was closed`)
+    return { scope, closed: [], error: null }
+  }
+
   const closed = []
   // The fetcher gets the scope this tick parsed and logged, so the list it
   // queries is the list printed above, even if the file changes mid-tick.
