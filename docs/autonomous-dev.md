@@ -1043,17 +1043,26 @@ event payload included — contributes bytes to the request. That is why the
 script no longer reads `GITHUB_EVENT_PATH` at all.
 
 A published verdict names the policy it was computed under (#1116): the summary
-carries `policy: required=<hash> gate=<blob>`, a hash of the required-job list and
-the blob sha of the `scripts/ci-ok.mjs` that applied it. Without that line a
-verdict cannot be compared to the current policy, so a verdict whose blob cannot
-be read is published red rather than green.
+carries `policy: required=<hash> gate=<hash>`, a hash of the required-job list and
+of the gate's module closure — every relative module reachable from
+`scripts/ci-ok-run.mjs` and `scripts/ci-ok-refresh.mjs`, followed through static
+and dynamic imports and through the `new URL(…, import.meta.url)` reference to the
+child-process classifier, hashed together by `scripts/lib/module-closure.mjs`. The
+closure rather than one file because the one-file hash named
+`scripts/ci-ok.mjs`, which imports nothing and decides nothing: a change to
+`lib/gate-compare.mjs`, `lib/ciChanges.mjs` or `lib/ci-freshness.mjs` changed what
+a verdict meant while the identity stayed byte-identical, so every open head kept
+a verdict labelled current and the sweep republished nothing (#1767). Without a
+readable identity a verdict cannot be compared to the current policy, so a verdict
+whose closure cannot be read is published red rather than green.
 
 That identity is what `ci-ok-refresh.yml` compares. It runs on `push: [main]`,
 enumerates the open pull request heads and publishes a red `ci-ok` where the
 newest verdict that names a policy was computed under a different policy, so a
 green verdict does not outlive the required set it was computed under — a head
 whose verdict predates a newly required job stops being satisfying the moment that
-job reaches `main`. Two shapes are deliberately not verdicts. The in-run
+job reaches `main`, and the same holds for a verdict computed before a change to
+any module in the gate's closure: the policy it named no longer exists. Two shapes are deliberately not verdicts. The in-run
 `ci-ok-head` job in `.github/workflows/ci.yml` finishes before the publisher and
 names no policy (it is the aggregate #855 removed as evidence);
 while a `ci-ok-publish.yml` run for the head is queued or in progress the sweep

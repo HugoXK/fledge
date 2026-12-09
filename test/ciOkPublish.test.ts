@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { REQUIRED_JOBS } from '../scripts/ci-ok.mjs'
+import { moduleClosure } from '../scripts/lib/module-closure.mjs'
 import {
   CHECK_CONCLUSIONS,
   CHECK_STATUS,
@@ -23,6 +24,22 @@ import {
   verdict,
 } from '../scripts/lib/ci-ok-run.mjs'
 import * as runModule from '../scripts/lib/ci-ok-run.mjs'
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+
+// #1767: the policy identity is the gate's module closure, so the default-branch
+// checkout these two tests build has to carry the modules the gate loads — a
+// checkout holding only `ci-ok.mjs` cannot name its policy, which is the whole
+// point of the closure. The files are copied from this tree so the fixture stays
+// the real gate rather than a hand-kept list that would rot.
+function writeGateClosure(base: string) {
+  const closure = moduleClosure({ read: (path) => readFileSync(join(ROOT, path), 'utf8') })
+  for (const path of closure) {
+    mkdirSync(join(base, dirname(path)), { recursive: true })
+    copyFileSync(join(ROOT, path), join(base, path))
+  }
+  return closure
+}
 
 // #855: the aggregate that gates a merge used to be a job inside `ci.yml`, and
 // GitHub takes a `pull_request` workflow file from the pull request's own tree.
@@ -412,11 +429,11 @@ test('an unsettled required job makes the publisher create no check run at all',
     // `gateBlob()` reads the policy blob from the checkout's `base/` tree, so
     // the fixture must be a real git repository rather than a directory.
     const base = join(checkout, 'base')
-    mkdirSync(join(base, 'scripts'), { recursive: true })
-    writeFileSync(join(base, 'scripts', 'ci-ok.mjs'), '// the policy blob only has to exist\n')
+    const gate = writeGateClosure(base)
+    assert.ok(gate.length > 1, 'the fixture checkout carries the gate the real one does')
     const git = (...args: string[]) => spawnSync('git', ['-C', base, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' })
     assert.equal(git('init', '-q').status, 0)
-    assert.equal(git('add', 'scripts/ci-ok.mjs').status, 0)
+    assert.equal(git('add', '-A').status, 0)
     assert.equal(git('commit', '-q', '-m', 'gate').status, 0)
 
     const { port } = server.address() as AddressInfo
@@ -488,11 +505,11 @@ test('a settled push run reaches the payload and publishes a verdict', async () 
   const checkout = mkdtempSync(join(tmpdir(), 'ci-ok-publish-'))
   try {
     const base = join(checkout, 'base')
-    mkdirSync(join(base, 'scripts'), { recursive: true })
-    writeFileSync(join(base, 'scripts', 'ci-ok.mjs'), '// the policy blob only has to exist\n')
+    const gate = writeGateClosure(base)
+    assert.ok(gate.length > 1, 'the fixture checkout carries the gate the real one does')
     const git = (...args: string[]) => spawnSync('git', ['-C', base, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' })
     assert.equal(git('init', '-q').status, 0)
-    assert.equal(git('add', 'scripts/ci-ok.mjs').status, 0)
+    assert.equal(git('add', '-A').status, 0)
     assert.equal(git('commit', '-q', '-m', 'gate').status, 0)
 
     const { port } = server.address() as AddressInfo

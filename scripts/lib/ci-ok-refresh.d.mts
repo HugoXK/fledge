@@ -52,3 +52,4 @@ export function refreshDecision(input: {
    *  the current policy is judged again instead of being skipped as fresh. */
   recomputeRequested?: boolean
 }): RefreshDecision
+export function closurePolicyIdentity(input: { required?: string[]; read: (path: string) => string; entryPaths?: string[] }): PolicyIdentity

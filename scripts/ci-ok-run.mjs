@@ -57,11 +57,10 @@
 // explains itself.
 
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { REQUIRED_JOBS } from './ci-ok.mjs'
-import { policyIdentity } from './lib/ci-ok-refresh.mjs'
+import { closurePolicyIdentity } from './lib/ci-ok-refresh.mjs'
 import { allGateChanges } from './lib/ciChanges.mjs'
 import {
   acceptedLines,
@@ -236,13 +235,37 @@ export function mergeComparison(result, comparison) {
   }
 }
 
-// #1116: the policy this verdict is computed under, as the blob of the evaluator
-// the default branch publishes. An unreadable blob is not "no policy": a verdict
-// that cannot name its policy cannot be compared later, so it is red below.
-function gateBlob() {
-  const result = spawnSync('git', ['-C', join(CHECKOUT, 'base'), 'rev-parse', 'HEAD:scripts/ci-ok.mjs'], { encoding: 'utf8' })
-  const sha = (result.stdout ?? '').trim()
-  return result.status === 0 && /^[0-9a-f]{40}$/.test(sha) ? sha : ''
+// #1116: the policy this verdict is computed under, as the evaluator the default
+// branch publishes. An unreadable gate is not "no policy": a verdict that cannot
+// name its policy cannot be compared later, so it is red below.
+// #1767: one path was the identity before this; the gate's closure is what
+// produces a verdict, so every module reachable from either entry point is read
+// and hashed together. A module that cannot be read makes the identity empty, and
+// an empty identity is published red, never "no policy".
+// #1782/#1767: the closure is read from the checkout this file was loaded from
+// (its own tree's `HEAD`), not from a second checkout at `<repo>/base`. The
+// publisher is executed as `base/scripts/ci-ok-run.mjs` by `ci-ok-publish.yml`,
+// so its own tree *is* the default-branch tree the identity has to name; deriving
+// the root from `import.meta.url` also means the walk starts in the one checkout
+// that is guaranteed to carry every module this file imports. The old
+// `<repo>/base` guess made a checkout that carried only `scripts/ci-ok.mjs` — the
+// shape a fixture used, and the shape the one-blob identity allowed — unable to
+// name a policy at all, so a comparison refusal lost the job it was naming.
+const GATE_TREE = fileURLToPath(new URL('..', import.meta.url))
+
+function gatePolicy() {
+  try {
+    return closurePolicyIdentity({
+      required: REQUIRED_JOBS,
+      read: (path) => {
+        const result = spawnSync('git', ['-C', GATE_TREE, 'show', `HEAD:${path}`], { encoding: 'utf8' })
+        if (result.status !== 0) throw new Error(`cannot read ${path} at the gate checkout's HEAD`)
+        return result.stdout ?? ''
+      },
+    })
+  } catch {
+    return undefined
+  }
 }
 
 function changesFor(run, from) {
@@ -368,8 +391,7 @@ async function main() {
     console.log(`ci-ok-run: run ${String(run.id)} skipped (${reason}): ${skipDetail(run, reason, merged)}`)
     return
   }
-  const gateSha = gateBlob()
-  const policy = gateSha === '' ? undefined : policyIdentity({ required: REQUIRED_JOBS, gateSha })
+  const policy = gatePolicy()
   let result
   let accepted = []
   // Hoisted above the `try` because the payload below reads it, and a value
@@ -388,7 +410,7 @@ async function main() {
   }
   try {
     if (refusal !== null) throw new Error(refusal)
-    if (policy === undefined) throw new Error('the default branch checkout has no scripts/ci-ok.mjs blob, so the verdict cannot name its policy')
+    if (policy === undefined) throw new Error('the checkout this gate was loaded from cannot read its own module closure, so the verdict cannot name its policy')
     const jobs = await loadJobs(run.id)
     const changes = changesFor(run, from)
     result = verdict({ jobs, eventName: run.event, changes })
