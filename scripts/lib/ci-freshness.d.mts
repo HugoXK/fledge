@@ -4,6 +4,9 @@ export interface GateChange {
   commit: string
   at: string
   path: string
+  /** The `git log --name-status` letter (A/M/D/R/C/T); absent in the older
+   *  name-only shape, where the refusal says `changed`. */
+  change?: string
 }
 
 export interface GateChangeError {
@@ -29,6 +32,9 @@ export function freshnessRefusal(input: {
 }): string | null
 
 export function parseGateChange(log: string): GateChange | null
+
+/** The verb a status letter is named with: added / modified / removed / renamed. */
+export function changeVerb(change?: string): string
 
 export function freshnessPayload(input: {
   headSha: string

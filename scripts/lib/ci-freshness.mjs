@@ -9,6 +9,16 @@
 
 const SHA = /^[0-9a-f]{40}$/
 
+/** The verbs a gate-path change is named with, keyed by the `git log
+ *  --name-status` letter. The wording is not cosmetic: #1772 *modified*
+ *  `scripts/lib/gate-compare.mjs`, and a refusal that calls every change
+ *  `added` misdescribes the base it is refusing against. */
+const GATE_CHANGE_VERBS = Object.freeze({ A: 'added', M: 'modified', D: 'removed', R: 'renamed', C: 'copied', T: 'changed' })
+
+export function changeVerb(change) {
+  return typeof change === 'string' && Object.hasOwn(GATE_CHANGE_VERBS, change) ? GATE_CHANGE_VERBS[change] : 'changed'
+}
+
 /** Files whose last change on the base defines when the gate changed. Order is
  * priority: the file named in the refusal is the first of these that the gate
  * commit touched, so the recorded 11-24 commit names the ratchet's test. */
@@ -50,8 +60,9 @@ export function freshnessRefusal({ checkName = 'ci-ok', startedAt, base, judgedB
     return 'freshness: the base gate change cannot be resolved; refusing'
   }
   const path = typeof base.path === 'string' && base.path !== '' ? base.path : 'a gate file'
+  const verb = changeVerb(base.change)
   if (started < at) {
-    return `freshness: ${checkName} started ${isoOf(started)}, before ${base.commit.slice(0, 8)} added ${path} on ${isoOf(at)}`
+    return `freshness: ${checkName} started ${isoOf(started)}, before ${base.commit.slice(0, 8)} ${verb} ${path} on ${isoOf(at)}`
   }
   // A timestamp can be honest on a tree that never saw the gate change, and a
   // re-published verdict on an old run is exactly that: same start, old base.
@@ -62,15 +73,18 @@ export function freshnessRefusal({ checkName = 'ci-ok', startedAt, base, judgedB
   }
   if (typeof contains !== 'function') return 'freshness: the judged base cannot be checked for the gate change; refusing'
   if (!contains(base.commit, judgedBase)) {
-    return `freshness: ${checkName} was judged against ${judgedBase.slice(0, 8)}, which does not contain the gate change ${base.commit.slice(0, 8)} added ${path} on ${isoOf(at)}; refusing`
+    return `freshness: ${checkName} was judged against ${judgedBase.slice(0, 8)}, which does not contain the gate change ${base.commit.slice(0, 8)} ${verb} ${path} on ${isoOf(at)}; refusing`
   }
   return null
 }
 
 /**
- * Parse `git log -1 --format='%H%n%cI%n%s' --name-only -- <gate paths>` into the
- * commit, its committer instant and the first gate path it touched (by
- * `GATE_PATHS` priority). Returns null when the output does not resolve.
+ * Parse `git log -1 --format='%H%n%cI%n%s' --name-status` into the commit, its
+ * committer instant, the first gate path it touched (by `GATE_PATHS` priority)
+ * and how it touched it. A bare path (the older `--name-only` shape some callers
+ * still hand a fixture) carries no status and therefore no `change`; the refusal
+ * then says `changed`, which is true of every letter. Returns null when the
+ * output does not resolve.
  */
 export function parseGateChange(log) {
   const lines = String(log ?? '')
@@ -80,9 +94,25 @@ export function parseGateChange(log) {
   if (lines.length < 2) return null
   const [commit, at] = lines
   if (!SHA.test(commit) || instantOf(at) === null) return null
-  const path = GATE_PATHS.find((candidate) => lines.includes(candidate))
+  const changes = new Map()
+  for (const line of lines.slice(2)) {
+    const match = /^([AMDRCT])\d*\t(.+)$/.exec(line)
+    if (match === null) continue
+    const [, status, rest] = match
+    // A rename or copy names both sides; the new path is the one that exists.
+    const segments = rest.split('\t').filter((segment) => segment !== '')
+    const path = segments[segments.length - 1]
+    if (typeof path === 'string' && path !== '') changes.set(path, status)
+  }
+  if (changes.size === 0) {
+    // The older `--name-only` shape: no status letter, so the refusal can only
+    // say `changed`, which is true of every letter.
+    const path = GATE_PATHS.find((candidate) => lines.includes(candidate))
+    return path === undefined ? null : { commit, at, path }
+  }
+  const path = GATE_PATHS.find((candidate) => changes.has(candidate))
   if (path === undefined) return null
-  return { commit, at, path }
+  return { commit, at, path, change: changes.get(path) }
 }
 
 /**

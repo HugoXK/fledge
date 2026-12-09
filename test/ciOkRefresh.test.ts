@@ -357,7 +357,7 @@ test('#1344: at the same judged start, an old base is refused and a base contain
   assert.deepEqual(verdictJudged(oldRun.output.summary), { startedAt: judgedAt, base: oldBase })
   assert.equal(
     freshnessRefusal({ checkName: 'ci-ok', startedAt: judgedAt, base: gate, judgedBase: oldBase, contains }),
-    `freshness: ci-ok was judged against cccccccc, which does not contain the gate change eeeeeeee added .github/workflows/ci.yml on 2026-11-28T08:03:27Z; refusing`,
+    `freshness: ci-ok was judged against cccccccc, which does not contain the gate change eeeeeeee changed .github/workflows/ci.yml on 2026-11-28T08:03:27Z; refusing`,
   )
 
   // The attacker path Security named: `ci-ok-publish` re-run on the same old run
@@ -380,7 +380,7 @@ test('#1344: at the same judged start, an old base is refused and a base contain
   const early = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 44, runStartedAt: '2026-11-23T08:38:07Z', judgedBase: currentBase })
   assert.match(
     freshnessRefusal({ checkName: 'ci-ok', startedAt: '2026-11-23T08:38:07Z', base: gate, judgedBase: currentBase, contains }) ?? '',
-    /^freshness: ci-ok started 2026-11-23T08:38:07Z, before eeeeeeee added/,
+    /^freshness: ci-ok started 2026-11-23T08:38:07Z, before eeeeeeee changed/,
   )
   assert.equal(verdictJudged(early.output.summary)?.base, currentBase)
 })
