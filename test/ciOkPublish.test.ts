@@ -98,7 +98,15 @@ test('the verdict is published by a workflow_run workflow, never by the pull req
   assert.doesNotMatch(publish, /node scripts\/ci-ok-run\.mjs/, 'the head copy of the evaluator must never run')
   assert.match(publish, /path: base/, 'the default branch is checked out beside the data under test')
   assert.match(publish, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/, 'the evaluator checkout names the default branch')
-  assert.match(publish, /ref: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/, 'the data checkout is the head the finished run judged')
+  // #1769: the dispatch path names its head in an input, so the data checkout is
+  // `inputs.head` when a maintainer asked for a recompute and the finished run's
+  // head otherwise. Both are the head the verdict is about; neither is the
+  // default branch, which is what this guard exists to pin.
+  assert.match(
+    publish,
+    /ref: \$\{\{ inputs\.head \|\| github\.event\.workflow_run\.head_sha \}\}/,
+    'the data checkout is the head the finished run judged, or the head a dispatch named',
+  )
   assert.match(publish, /cancel-in-progress: false/, 'a cancelled publisher would leave the older verdict standing')
 })
 

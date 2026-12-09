@@ -64,6 +64,7 @@ import { REQUIRED_JOBS } from './ci-ok.mjs'
 import { closurePolicyIdentity } from './lib/ci-ok-refresh.mjs'
 import { allGateChanges } from './lib/ciChanges.mjs'
 import {
+  acceptedLines,
   checkRunPayload,
   lostItsBase,
   mergedPullRequestOf,
@@ -80,6 +81,16 @@ const REPO = process.env.GITHUB_REPOSITORY ?? ''
 const API = process.env.GITHUB_API_URL ?? 'https://api.github.com'
 const DRY_RUN = process.argv.includes('--dry-run')
 const MAX_JOB_PAGES = 50
+// #1782: a dispatch recompute names a pull request head, and the judged CI run at
+// that head may be a push or a workflow_dispatch run whose own payload carries no
+// base. The dispatcher (`ci-ok-recompute.mjs`) reads the open pull request's base
+// and passes it here, so the recompute is ranged exactly like the pull request
+// run it stands in for. `CI_OK_RECOMPUTE` marks the request: without it, a push
+// or schedule run keeps its base-less verdict, and with it a missing base is a
+// refusal rather than a green.
+const RECOMPUTE = process.env.CI_OK_RECOMPUTE === '1'
+const JUDGED_BASE = /^[0-9a-f]{40}$/.test(String(process.env.CI_OK_JUDGED_BASE ?? '')) ? String(process.env.CI_OK_JUDGED_BASE) : undefined
+const JUDGED_REF = typeof process.env.CI_OK_JUDGED_REF === 'string' && process.env.CI_OK_JUDGED_REF !== '' ? process.env.CI_OK_JUDGED_REF : undefined
 
 const CHECKOUT = (() => {
   const index = process.argv.indexOf('--repo')
@@ -148,7 +159,7 @@ function git(args) {
 // The commit the tree under test is compared against, and the branch name the
 // classifier may fetch when the sha is not in the checkout. A push or a
 // scheduled run verifies the whole tree, so it has no range at all.
-function range(run) {
+function range(run, hint = {}) {
   const pulls = Array.isArray(run.pull_requests) ? run.pull_requests : []
   if (run.event === 'pull_request') {
     const bases = new Set(pulls.map((pull) => pull?.base?.sha).filter((sha) => typeof sha === 'string' && sha !== ''))
@@ -168,6 +179,12 @@ function range(run) {
     const ref = pulls[0]?.base?.ref
     return { base: parent.stdout.trim(), ref: typeof ref === 'string' ? ref : undefined }
   }
+  // #1782: a dispatch names the base in its environment; a workflow_run payload
+  // for a push or dispatch CI run carries none. The hint wins only where the
+  // run's own payload cannot answer, so a pull request keeps its own base.
+  if (typeof hint.base === 'string' && /^[0-9a-f]{40}$/.test(hint.base)) {
+    return { base: hint.base, ref: typeof hint.ref === 'string' && hint.ref !== '' ? hint.ref : undefined }
+  }
   return { base: undefined, ref: undefined }
 }
 
@@ -179,14 +196,43 @@ function range(run) {
 // entry exists to end. The guard converts that throw into the refusal the `try`
 // publishes as a red verdict. Exported so a test can import the entry and
 // exercise this wiring (a lib-level test cannot see it).
-export function judgedRange(run) {
+export function judgedRange(run, hint = {}) {
   try {
-    return { from: range(run), refusal: null }
+    return { from: range(run, hint), refusal: null }
   } catch (error) {
     return {
       from: { base: undefined, ref: undefined },
       refusal: error instanceof Error ? error.message : String(error),
     }
+  }
+}
+
+// #1782: which runs must be compared against a base tree. A pull request is
+// compared against its base — that is #1108. A merge-queue head is not: its tree
+// already contains the reviewed change. A dispatch recompute is a pull request
+// head judged out of band, so it is compared when the dispatcher supplied the
+// base; without one the recompute refuses (above) rather than comparing against
+// nothing, because `allGateChanges()` would let a green through that never saw
+// the base's gate.
+export function comparisonApplies({ run, from, recompute = false }) {
+  if (run?.event === 'pull_request') return true
+  return recompute === true && typeof from?.base === 'string' && from.base !== ''
+}
+
+/** The line a recompute must print, and publish nothing, when it has no base. */
+export function missingBaseRefusal({ from, recompute = false }) {
+  if (recompute !== true) return null
+  if (typeof from?.base === 'string' && from.base !== '') return null
+  return `the dispatch recompute names no base sha for this head, so the gate cannot be compared with the base it will merge into`
+}
+
+/** Fold the base-side comparison into the job-list verdict, as one verdict. */
+export function mergeComparison(result, comparison) {
+  return {
+    needs: result.needs,
+    lines: [...result.lines, ...comparison.lines],
+    problems: [...result.problems, ...comparison.problems],
+    ok: result.ok && comparison.ok,
   }
 }
 
@@ -337,12 +383,21 @@ async function main() {
   }
   const policy = gatePolicy()
   let result
+  let accepted = []
   // Hoisted above the `try` because the payload below reads it, and a value
   // declared inside the block is not in scope there (the second `ReferenceError`
   // of the same class as the missing import in `ci-ok-refresh.mjs`). The call
   // itself stays guarded, so a malformed run publishes a red refusal instead of
   // escaping `main()` with a stack trace.
-  const { from, refusal } = judgedRange(run)
+  const { from, refusal } = judgedRange(run, { base: JUDGED_BASE, ref: JUDGED_REF })
+  const noBase = missingBaseRefusal({ from, recompute: RECOMPUTE })
+  if (noBase !== null && refusal === null) {
+    // #1782: a recompute that cannot name its base publishes nothing. A verdict
+    // computed without a base would come from `allGateChanges()`, which sees only
+    // that base gate files changed — not that this head's tree ever applied them.
+    console.log(`ci-ok-run: refused — ${noBase}; no check run is created`)
+    return
+  }
   try {
     if (refusal !== null) throw new Error(refusal)
     if (policy === undefined) throw new Error('the default branch checkout has no scripts/ci-ok.mjs blob, so the verdict cannot name its policy')
@@ -353,14 +408,10 @@ async function main() {
     // workflow text is what says the job still does the required thing, so a
     // pull request run is refused when a required job's definition differs from
     // the base tree. Silence never passes: `ok` is the conjunction.
-    if (run.event === 'pull_request') {
+    if (comparisonApplies({ run, from, recompute: RECOMPUTE })) {
       const comparison = await gateComparison(run)
-      result = {
-        needs: result.needs,
-        lines: [...result.lines, ...comparison.lines],
-        problems: [...result.problems, ...comparison.problems],
-        ok: result.ok && comparison.ok,
-      }
+      accepted = acceptedLines(comparison)
+      result = mergeComparison(result, comparison)
     }
   } catch (error) {
     result = refusalResult(run, error.message)
@@ -380,9 +431,11 @@ async function main() {
   await publish(decision.payload)
   console.log(`ci-ok-run: ${decision.payload.conclusion} at ${decision.payload.head_sha} (${decision.payload.output.title})`)
   for (const line of result.lines) console.log(line)
+  for (const line of accepted) console.log(line)
   for (const problem of result.problems) console.error(problem)
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await main()
 }
+

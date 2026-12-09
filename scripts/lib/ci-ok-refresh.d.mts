@@ -23,6 +23,7 @@ export type RefreshReason =
   | 'no-published-verdict'
   | 'current-policy'
   | 'already-refreshed'
+  | 'recompute-requested'
   | 'publisher-pending'
   | 'awaiting-ci'
 
@@ -47,5 +48,8 @@ export function refreshDecision(input: {
   /** #1116: a `ci-ok-publish.yml` run for this head is queued or in progress, so
    *  the verdict is imminent and the in-run aggregate must not be judged. */
   publisherPending?: boolean
+  /** #1769: a maintainer asked for one recomputation of this head, so a red under
+   *  the current policy is judged again instead of being skipped as fresh. */
+  recomputeRequested?: boolean
 }): RefreshDecision
 export function closurePolicyIdentity(input: { required?: string[]; read: (path: string) => string; entryPaths?: string[] }): PolicyIdentity

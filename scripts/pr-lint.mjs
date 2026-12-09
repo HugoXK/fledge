@@ -205,7 +205,16 @@ if (bundle.present) {
         continue
       }
       if (decision.exitCode !== 0) errors.push(`#${String(ref)} in the bundle: ${decision.machineLine}`)
-      for (const label of decision.labels) if (label.startsWith('area:')) areas.add(label)
+      // #1786: the one-area rule is only as strong as the labels it can see. A
+      // card with no `area:` label contributed nothing to the Set, so "one area:ci
+      // card plus one card with no area" — and two cards with no area at all —
+      // both read as one area and passed. A card that states no area cannot join
+      // a one-area bundle, so it is refused by name.
+      const cardAreas = decision.labels.filter((label) => label.startsWith('area:'))
+      if (cardAreas.length === 0) {
+        errors.push(`#${String(ref)} in the bundle carries no "area:" label, so the one-area rule cannot be checked`)
+      }
+      for (const label of cardAreas) areas.add(label)
     }
     if (areas.size > 1) errors.push(`a bundle closes cards from one area; this one mixes ${[...areas].sort().join(' and ')}`)
     if (bundle.refs.length > 0 && bundle.refs.length <= 6) {
@@ -223,6 +232,19 @@ if (bundle.present) {
       for (const other of open) {
         if (Number(other?.number) === prNumber) continue
         const otherBundle = parseBundle(String(other?.body ?? ''))
+        // #1788: `parseBundle` answers with an empty ref list on most malformed
+        // shapes, so reading `refs` alone made a PR whose bundle could not be read
+        // look like a PR that declared nothing — and a second PR could bundle the
+        // same card. The first PR's own red is no protection: editing the body
+        // makes it readable later, and by then two open PRs claim the card. An
+        // unreadable bundle is a claim this check cannot inventory, so it refuses
+        // and names the PR whose body has to be fixed first.
+        if (otherBundle.present && otherBundle.errors.length > 0) {
+          errors.push(
+            `#${String(other.number)} already declares a bundle that cannot be read (${String(otherBundle.errors[0])}); fix it before bundling the same cards`,
+          )
+          continue
+        }
         const shared = otherBundle.refs.filter((ref) => bundle.refs.includes(ref))
         if (shared.length > 0) {
           errors.push(`#${String(other.number)} already bundles ${shared.map((ref) => `#${String(ref)}`).join(', ')}; a card closes in one open bundle`)

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { REQUIRED_JOBS } from '../scripts/ci-ok.mjs'
-import { verdict } from '../scripts/lib/ci-ok-run.mjs'
+import { acceptedLines, verdict } from '../scripts/lib/ci-ok-run.mjs'
 import {
   AGGREGATE_JOB,
   GATE_COMPARE_ALLOWED_KEYS,
@@ -724,4 +724,178 @@ test('#1321: the aggregate\u2019s evaluator step still refuses a `shell:` change
   const text = result.problems.join('\n')
   assert.match(text, new RegExp(`\`${AGGREGATE_JOB}\``), 'the refusal names the aggregate job')
   assert.match(text, /`steps:`/, 'the refusal names the step list it would rewrite')
+})
+
+
+// #1764: the comparator accepted exactly one `uses:` change, so a dependabot
+// action-pin bump on a required step is green while every neighbouring shape
+// stays refused. The pin shape, the action repository allowlist and the full-sha
+// rule are the ones `scripts/lib/action-pins.mjs` already enforces on the head
+// tree — this allowance reuses that data rather than restating it, so a review
+// of the allowlist still governs what can be bumped.
+// #1779 (main red at 2319bf41): the pin is read out of the checked-in workflow
+// instead of being frozen here. #1718 moved actionlint v2.2.0 -> v2.3.0 by
+// dependabot and this fixture kept asserting the old sha, so `test (24)` failed
+// on a tree no one had edited. A hardcoded pin turns every wrapper bump into a
+// main red; reading the file keeps the bump shape under test without freezing
+// one release of the wrapper.
+const ACTIONLINT_STEP = /uses: raven-actions\/actionlint@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)/.exec(ci)
+assert.ok(ACTIONLINT_STEP, 'the checked-in workflow pins actionlint to a full sha with its tag comment')
+const ACTIONLINT_PIN = ACTIONLINT_STEP![1]!
+const ACTIONLINT_NEXT = ACTIONLINT_PIN === '3d39aea434753780c3b3d4a1a31c854b4dbf49d7'
+  ? 'b2c081142d48083ced1b35912160cab58b91b816'
+  : '3d39aea434753780c3b3d4a1a31c854b4dbf49d7'
+const ACTIONLINT_TAG_PIN = ACTIONLINT_STEP![2]!
+const ACTIONLINT_TAG_NEXT = ACTIONLINT_TAG_PIN === 'v2.2.0' ? 'v2.3.0' : 'v2.2.0'
+
+test('#1764: an allowlisted action pin bump on a required step is accepted and named', () => {
+  assert.match(ci, new RegExp(ACTIONLINT_PIN), 'the checked-in workflow pins actionlint at the sha this fixture read')
+  const head = ci.replace(ACTIONLINT_PIN, ACTIONLINT_NEXT)
+  const result = compareGate({ base: ci, head })
+  assert.equal(result.ok, true, 'same action, both pins 40-hex, allowlisted, the rest of the step identical')
+  assert.equal(result.accepted.length, 1, 'the allowance is reported once, not per comparison pass')
+  const line = result.accepted[0]!
+  assert.match(line, /workflow-lint/, 'the accepted line names the required job')
+  assert.match(line, /step 5/, 'the accepted line names the step position the refusal would have named')
+  assert.match(line, new RegExp(ACTIONLINT_PIN), 'the accepted line names the old pin')
+  assert.match(line, new RegExp(ACTIONLINT_NEXT), 'the accepted line names the new pin')
+  assert.equal(compareGate({ base: ci, head }).problems.length, 0, 'an accepted change is not also a problem')
+})
+
+test('#1764: the pin-bump allowance refuses every neighbouring shape', () => {
+  const renamed = ci.replace(`raven-actions/actionlint@${ACTIONLINT_PIN}`, `acme/actionlint@${ACTIONLINT_NEXT}`)
+  const renamedResult = compareGate({ base: ci, head: renamed })
+  assert.equal(renamedResult.ok, false, 'an action repository outside the allowlist is not a pin bump')
+  assert.match(renamedResult.problems.join('\n'), /`uses:`/, 'the refusal still names the key that differs')
+  assert.equal(renamedResult.accepted.length, 0, 'a refusal carries no accepted line')
+
+  const unpinned = ci.replace(ACTIONLINT_PIN, ACTIONLINT_TAG_NEXT)
+  const unpinnedResult = compareGate({ base: ci, head: unpinned })
+  assert.equal(unpinnedResult.ok, false, 'a tag instead of a full sha is not a pin bump')
+
+  const bareSha = ci.replace(`${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`, ACTIONLINT_NEXT)
+  const bareShaResult = compareGate({ base: ci, head: bareSha })
+  assert.equal(bareShaResult.ok, false, 'the trailing tag comment is part of the accepted shape')
+
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`
+  assert.match(ci, new RegExp(pinnedLine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the fixture pins the actionlint step at eight spaces')
+  const extraKey = ci.replace(pinnedLine, `${pinnedLine.replace(ACTIONLINT_PIN, ACTIONLINT_NEXT)}\n        if: false`)
+  const extraKeyResult = compareGate({ base: ci, head: extraKey })
+  assert.equal(extraKeyResult.ok, false, 'every other byte of the step still has to match')
+  assert.equal(extraKeyResult.accepted.length, 0, 'a step that gains a key is not a pin bump')
+  assert.match(
+    extraKeyResult.problems.join('\n'),
+    /`uses:` on step 5/,
+    'the first differing key is the pin itself, so the refusal names `uses:`; the allowance is what would have to ignore it',
+  )
+})
+
+test('#1764: a subpath change inside an allowlisted repository is not a pin bump', () => {
+  // The counterexample from review 6246678764: `repositoryOf` truncates at two
+  // segments, so without the path comparison `actions/cache/save` -> `actions/cache/restore`
+  // reads as a bump of `actions/cache` and swaps one entry point for another.
+  const CACHE_A = 'a'.repeat(40)
+  const CACHE_B = 'b'.repeat(40)
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`
+  const saveLine = `        uses: actions/cache/save@${CACHE_A} # v4`
+  const base = ci.replace(pinnedLine, saveLine)
+  assert.match(base, /actions\/cache\/save@/, 'the fixture puts an allowlisted action subpath on the required step')
+
+  const bumped = compareGate({ base, head: base.replace(CACHE_A, CACHE_B), allowlist: ['actions/cache'] })
+  assert.equal(bumped.ok, true, 'the same subpath with a new pin is still the accepted shape')
+  assert.equal(bumped.accepted.length, 1, 'the accepted shape is reported once')
+
+  const swapped = compareGate({ base, head: base.replace(`actions/cache/save@${CACHE_A}`, `actions/cache/restore@${CACHE_B}`), allowlist: ['actions/cache'] })
+  assert.equal(swapped.ok, false, 'a different subpath is a different action, not a newer pin')
+  assert.equal(swapped.accepted.length, 0, 'a subpath swap carries no accepted line')
+  assert.match(swapped.problems.join('\n'), /`uses:` on step 5/, 'the refusal names the key that differs')
+})
+
+test('#1764: a bump that also moves the tag comment is the dependabot shape', () => {
+  // A real bump changes the pin and the version comment together. The comment is
+  // text, so it is excluded from the comparison; the pin move is what is judged.
+  const pinnedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_PIN} # ${ACTIONLINT_TAG_PIN}`
+  const bumpedLine = `        uses: raven-actions/actionlint@${ACTIONLINT_NEXT} # ${ACTIONLINT_TAG_NEXT}`
+  const base = ci
+  const head = ci.replace(pinnedLine, bumpedLine)
+  assert.notEqual(head, base, 'the fixture moved both the pin and the comment')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, true, 'a bump that renames the version comment is accepted')
+  assert.equal(result.accepted.length, 1, 'the accepted line is reported once')
+  assert.match(result.accepted[0]!, /the tag comment moves with it/, 'the accepted line does not claim every byte of the line is unchanged')
+
+  const commentOnly = compareGate({ base, head: ci.replace(pinnedLine, pinnedLine.replace(`# ${ACTIONLINT_TAG_PIN}`, '# v9.9.9')) })
+  assert.equal(commentOnly.ok, false, 'a comment change without a pin move is not a bump')
+  assert.equal(commentOnly.accepted.length, 0, 'a comment-only change carries no accepted line')
+})
+
+test('#1764: accepted comparison lines are logged as ci-ok lines, never as a verdict', () => {
+  assert.deepEqual(acceptedLines(undefined), [], 'no comparison means no accepted line')
+  assert.deepEqual(acceptedLines({}), [], 'a comparison without the field is not an error')
+  const line = 'accepts `uses:` on step 5 of required job `workflow-lint`: a 1 -> 2'
+  assert.deepEqual(acceptedLines({ accepted: [line] }), [`ci-ok: ${line}`], 'the log line is prefixed, so a reader can tell it apart from a problem')
+})
+
+// #1773: `splitShell` removes the `shell:` line from both sides before
+// `pinBump` sees them, so a step that moved its pin *and* changed `shell:` to a
+// value the strengthening list refuses looked like a pure bump: two equal `rest`
+// strings, accepted, with a line claiming "every other byte of the step
+// unchanged" in the same diff that falsifies it. The two allowances are
+// separate, so the shell half decides first, whatever else moved.
+//
+// The pin is read from the checked-in workflow rather than frozen in a constant:
+// the constant is what #1779 fixes after a dependabot bump, and this case must
+// not depend on that card landing first.
+const ACTIONLINT_STEP_LINE = /^ {8}uses: raven-actions\/actionlint@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m
+
+function actionlintStep(shell: string | null): string {
+  const pinned = ACTIONLINT_STEP_LINE.exec(ci)?.[0]
+  assert.ok(pinned, 'the checked-in workflow pins actionlint with a tag comment')
+  return ci.replace(pinned, shell === null ? pinned : `${pinned}\n        shell: ${shell}`)
+}
+
+function bumpActionlintStep(): string {
+  const pinned = ACTIONLINT_STEP_LINE.exec(ci)?.[0]
+  assert.ok(pinned, 'the checked-in workflow pins actionlint with a tag comment')
+  return pinned.replace(/@[0-9a-f]{40}/, `@${'a'.repeat(40)}`)
+}
+
+test('#1773: a step that moves its pin and changes `shell:` outside the strengthenings is refused', () => {
+  const base = actionlintStep('bash')
+  const head = base.replace(ACTIONLINT_STEP_LINE, bumpActionlintStep()).replace('        shell: bash', '        shell: zsh')
+  assert.notEqual(head, base, 'the fixture moves both the pin and `shell:`')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, false, 'a pin move must not license a `shell:` the strengthening list refuses')
+  const text = result.problems.join('\n')
+  assert.match(text, /step 5/, 'the refusal names the step the bump would have named')
+  assert.match(text, /`shell:`/, 'the refusal names the key that changed')
+  assert.match(text, /from `bash` to `zsh`/, 'the refusal names the old and the new value')
+  assert.equal(result.accepted.length, 0, 'a refused step carries no accepted line')
+})
+
+test('#1773: the same step with `shell:` unchanged is still the accepted bump', () => {
+  const base = actionlintStep('bash')
+  const head = base.replace(ACTIONLINT_STEP_LINE, bumpActionlintStep())
+  assert.notEqual(head, base, 'the fixture moves only the pin')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, true, '#1764 must not be rolled back by the shell half')
+  assert.equal(result.accepted.length, 1, 'the bump is reported once')
+  assert.match(result.accepted[0]!, /every other byte of the step unchanged/, 'nothing else in this step moved')
+})
+
+test('#1773: a pin bump beside an accepted strengthening names the shell instead of claiming every byte', () => {
+  const base = actionlintStep('bash')
+  const head = base
+    .replace(ACTIONLINT_STEP_LINE, bumpActionlintStep())
+    .replace('        shell: bash', '        shell: bash --noprofile --norc -eo pipefail {0}')
+  assert.notEqual(head, base, 'the fixture moves the pin and strengthens the shell')
+  const result = compareGate({ base, head })
+  assert.equal(result.ok, true, 'both allowances are individually accepted, so the step is still allowed')
+  assert.equal(result.accepted.length, 1, 'one accepted line for the step')
+  const line = result.accepted[0]!
+  assert.doesNotMatch(line, /every other byte of the step unchanged/, 'the `shell:` bytes changed: the sentence cannot say every other byte is unchanged')
+  assert.ok(
+    line.includes('`shell:` also moved from `bash` to `bash --noprofile --norc -eo pipefail {0}`'),
+    'the sentence names the other change it did compare',
+  )
 })

@@ -19,7 +19,10 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const USES_LINE = /^(\s*(?:-\s*)?uses:\s*)(\S+)(.*)$/
-const PINNED = /^[^\s@]+@[0-9a-f]{40}$/
+// Exported so the workflow comparator's pin-bump allowance (#1764) accepts
+// exactly the reference shape this gate already verifies, instead of a second
+// regex that could drift from it.
+export const PINNED = /^[^\s@]+@[0-9a-f]{40}$/
 const TAG_COMMENT = /(^|\s)#\s*\S+/
 
 // The list lives with the other machine-read policy files. `owner/repo` only:
@@ -683,3 +686,4 @@ export function scanActorGates(dir) {
   }
   return { findings, checked, files }
 }
+

@@ -291,3 +291,170 @@ test('an inline code span is not a bundle or a closing set', () => {
   assert.deepEqual(parseBundle(body), { present: false, refs: [], errors: [] })
   assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
 })
+
+// --- #1768: `Closes` and `Resolves` close a card exactly like `Fixes` -------
+// GitHub closes on all three keywords, so `pr-lint` used to accept a body that
+// closed a card the gate never counted: `Fixes #1\nCloses #2` read as `refs:[1]`
+// and merged with #2 closed and unpoliced.
+
+test('#1768: a Closes line closes a card, exactly like Fixes', () => {
+  assert.deepEqual(parseClosingRefs('Closes #12'), { refs: [12], errors: [], present: true })
+  assert.deepEqual(parseClosingRefs('Resolves #12'), { refs: [12], errors: [], present: true })
+})
+
+test('#1768: Fixes and Closes lines contribute in body order', () => {
+  const parsed = parseClosingRefs('Fixes #1\nCloses #2')
+  assert.deepEqual(parsed.refs, [1, 2])
+  assert.deepEqual(parsed.errors, [])
+  assert.equal(parsed.present, true)
+})
+
+test('#1768: every closing keyword is case-insensitive', () => {
+  for (const body of ['fixes #7', 'FIXES #7', 'closes #7', 'Closes #7', 'resolves #7', 'RESOLVES #7']) {
+    assert.deepEqual(parseClosingRefs(body).refs, [7], body)
+  }
+})
+
+test('#1768: Refs and Part of stay non-closing', () => {
+  for (const body of ['Refs #7', 'Part of #7', 'refs #7']) {
+    const parsed = parseClosingRefs(body)
+    assert.deepEqual(parsed.refs, [], body)
+    assert.equal(parsed.present, false, body)
+  }
+})
+
+test('#1768: a card named twice across two keywords is still refused', () => {
+  const parsed = parseClosingRefs('Closes #1\nFixes #1')
+  assert.deepEqual(parsed.refs, [1])
+  assert.match(parsed.errors.join(' '), /more than once/)
+})
+
+test('#1768: a refusal names the keyword the body used', () => {
+  assert.match(parseClosingRefs('Closes #01').errors.join(' '), /a "Closes" ref cannot carry a leading zero/)
+  assert.match(parseClosingRefs('Resolves #').errors.join(' '), /a "Resolves" line names no card/)
+})
+
+// --- #1787: the header follows the same case rule as the closing keyword ----
+//
+// GitHub closes on `fixes`/`FIXES` (#1768), but the `Bundle:` header was matched
+// case-sensitively: a body that wrote `bundle: #1, #2` was read as having no
+// header, so `pr-lint` refused it with "needs a Bundle: line" while the line was
+// right there — and the per-card PASS/area/uniqueness checks never ran.
+test('#1787: a lowercase bundle header is the same claim as the uppercase one', () => {
+  assert.deepEqual(parseBundle('bundle: #1, #2'), { present: true, refs: [1, 2], errors: [] })
+  assert.deepEqual(parseBundle('BUNDLE: #1, #2'), { present: true, refs: [1, 2], errors: [] })
+  assert.deepEqual(parseBundle('bUnDlE: #1, #2'), { present: true, refs: [1, 2], errors: [] })
+})
+
+test('#1787: exactly one header still counts headers in any spelling', () => {
+  const parsed = parseBundle('Bundle: #1, #2\nbundle: #3, #4')
+  assert.equal(parsed.present, true)
+  assert.match(parsed.errors.join(' '), /exactly one "Bundle:" line is allowed/)
+})
+
+test('#1787: a refusal quotes the spelling the body used', () => {
+  assert.match(parseBundle('bundle:').errors.join(' '), /"bundle:" names no card/)
+  assert.match(parseBundle('BUNDLE: #01').errors.join(' '), /a "BUNDLE:" entry must look like #123/)
+})
+
+test('#1787: a lowercase header enters the per-card judgement instead of being skipped', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('card one')],
+    [2, { body: 'card two', labels: ['area:ci'], verdicts: [] }],
+  ])
+  const body = signed('Fixes #1, #2', 'bundle: #1, #2')
+  const { code, output } = await lintWith(fixture(body, cards))
+  assert.equal(code, 1)
+  assert.match(output, /#2 in the bundle: issue-gate: no-pass #2/)
+  assert.doesNotMatch(output, /needs a "Bundle:" line/)
+})
+
+// --- #1786: every card in a bundle must carry an area: label ----------------
+//
+// The one-area rule collected the `area:` labels it found into a Set and asked
+// whether the Set had more than one member. A card with no `area:` label
+// contributed nothing, so "one area:ci card plus one card with no area" and
+// "two cards with no area" both read as one area and passed.
+test('#1786: a bundle card with no area: label is refused and named', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one', ['area:ci'])],
+    [2, { body: 'card two', labels: ['bug'], verdicts: [{ kind: 'PASS' }] }],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /#2 in the bundle carries no "area:" label/)
+})
+
+test('#1786: a bundle whose cards both have no area: label is refused', async () => {
+  const cards = new Map<number, Card>([
+    [1, { body: 'one', labels: ['bug'], verdicts: [{ kind: 'PASS' }] }],
+    [2, { body: 'two', labels: ['bug'], verdicts: [{ kind: 'PASS' }] }],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /#1 in the bundle carries no "area:" label/)
+  assert.match(output, /#2 in the bundle carries no "area:" label/)
+})
+
+test('#1786: two area: labels are still refused, and two equal ones still pass', async () => {
+  const mixed = new Map<number, Card>([
+    [1, passed('one', ['area:ci'])],
+    [2, passed('two', ['area:jobs'])],
+  ])
+  const refused = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), mixed))
+  assert.equal(refused.code, 1)
+  assert.match(refused.output, /this one mixes area:ci and area:jobs/)
+
+  const same = new Map<number, Card>([
+    [1, passed('one', ['area:ci'])],
+    [2, passed('two', ['area:ci', 'priority:normal'])],
+  ])
+  const allowed = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), same))
+  assert.equal(allowed.code, 0, allowed.output)
+})
+
+// --- #1788: an unreadable bundle on another open PR still declares its cards -
+//
+// The uniqueness inventory read only `otherBundle.refs`. `parseBundle` answers
+// with `refs: []` on every malformed shape, so a PR that wrote `Bundle:` but
+// could not be read looked like a PR that declared nothing — and a second PR
+// could bundle the same card. The first PR's own red does not stand in the way:
+// it is repairable by editing the body, and by then two open PRs claim the card.
+const UNREADABLE_OTHERS: Array<[string, RegExp]> = [
+  ['Bundle: #2, #3\nBundle: #4, #5\nFixes #2, #3', /exactly one "Bundle:" line is allowed/],
+  ['Bundle:\nFixes #2', /names no card/],
+  ['Bundle: #2 #3\nFixes #2', /separates cards with commas/],
+  ['Bundle: #0\nFixes #2', /must look like #123/],
+]
+
+for (const [body, firstError] of UNREADABLE_OTHERS) {
+  test(`#1788: another open PR with an unreadable bundle refuses a same-card bundle — ${body.split('\n')[0]}`, async () => {
+    const cards = new Map<number, Card>([
+      [1, passed('one')],
+      [2, passed('two')],
+    ])
+    const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards, [{ number: 9, body }]))
+    assert.equal(code, 1)
+    assert.match(output, /#9 already declares a bundle that cannot be read/)
+    assert.match(output, firstError)
+  })
+}
+
+test('#1788: another open PR with no Bundle: line is still not part of the inventory', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one')],
+    [2, passed('two')],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards, [{ number: 9, body: 'Fixes #77' }]))
+  assert.equal(code, 0, output)
+})
+
+test('#1788: a readable bundle that shares a card is still refused as before', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one')],
+    [2, passed('two')],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards, [{ number: 9, body: 'Bundle: #2, #3\nFixes #2, #3' }]))
+  assert.equal(code, 1)
+  assert.match(output, /#9 already bundles #2/)
+})

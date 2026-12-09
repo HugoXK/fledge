@@ -283,6 +283,31 @@ test('#1116: the scanner is idempotent: its own red already carries the current 
   assert.equal(decision.reason, 'already-refreshed')
 })
 
+// #1769: a red verdict computed under the current policy is never re-examined —
+// `already-refreshed` and nothing else, for ever. When the judged CI run is rerun
+// and goes green, or cannot be rerun at all, the head can only escape by a new
+// commit, which voids every review PASS and every Owner row bound to the sha. A
+// maintainer-triggered dispatch asks for exactly one recomputation at that head;
+// without the request the idempotence rule stands unchanged.
+test('#1769: a dispatch asks for one recomputation of a red under the current policy', () => {
+  const checked = [
+    check({
+      conclusion: 'failure',
+      completed_at: '2026-12-08T16:00:00Z',
+      output: { title: 'computed under the current policy and red', summary: summaryOf(identity()) },
+    }),
+  ]
+  const red = { headSha: 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12', policy: identity(), checks: checked, ciCompleted: true, publisherPending: false }
+
+  const requested = refreshDecision({ ...red, recomputeRequested: true })
+  assert.equal(requested.publish, true, 'the dispatch must be able to ask for a recomputation of a current-policy red')
+  assert.equal(requested.reason, 'recompute-requested')
+
+  const idle = refreshDecision({ ...red, recomputeRequested: false })
+  assert.equal(idle.publish, false, 'without a request the scanner keeps its idempotence')
+  assert.equal(idle.reason, 'already-refreshed')
+})
+
 test('#1116: the publisher writes the policy it computed under, so a later change is a hash mismatch', () => {
   const result = { needs: {}, lines: ['lint: success'], problems: [], ok: true }
   const withPolicy = checkRunPayload({ headSha: 'a'.repeat(40), result, runId: 7, policy: identity() , runStartedAt: '2026-11-28T08:00:00Z', judgedBase: 'f'.repeat(40)})

@@ -14,6 +14,9 @@ import { matchApprovalLine, evaluateApprovalFromClient, resolveTipAuthor, refuse
 
 const HEAD = '1fbbec31c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7'
 const WHOLE = '2026-12-02T23:20:19Z'
+// The tip the approval names was committed twenty minutes before the comment
+// that approves it (`#1761`): the approval instant has to sit between the two.
+const TIP_AT = '2026-12-02T23:00:00Z'
 const RELAY = ['HugoXK', 'HugoXK-bot']
 
 function approval(sha: string, who = 'HugoXK-bot', at = WHOLE, reason = 'reviewed the diff and the incident record'): string {
@@ -32,6 +35,7 @@ function judge(overrides: Record<string, unknown> = {}) {
     comments: [],
     relay: RELAY,
     tipAuthor: 'Fledge Platform Dev-1',
+    tipCommittedAt: TIP_AT,
     ...overrides,
   })
 }
@@ -139,6 +143,53 @@ test('AC6: an identity outside the base policy relay list cannot approve', () =>
   const result = judge({ comments: [comment('somebody-else', line)] })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.NOT_RELAY)
+})
+
+// --- #1761: the approval instant has to fit between the tip and the comment --
+
+test('#1761: an approval instant earlier than the tip commit cannot bless that tip', () => {
+  // Relaying a row from an earlier pull request keeps the instant and swaps the
+  // sha: a commit cannot be approved before it exists.
+  const result = judge({
+    tipCommittedAt: '2026-12-02T23:30:00Z',
+    comments: [comment('HugoXK-bot', approval(HEAD))],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+  assert.match(result.reason, /tip|commit/i)
+})
+
+test('#1761: an approval instant later than the comment carrying it is not a measurement', () => {
+  // A stamp 101 seconds after `createdAt` is either copied or typed ahead; the
+  // 60-second tolerance is the measured noise (#1758: 15:45:07Z vs 15:45:08Z).
+  const future = '2026-12-02T23:22:00Z'
+  const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', future))] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+  assert.match(result.reason, /comment|created/i)
+})
+
+test('#1761: the 60-second tolerance is inclusive at the boundary', () => {
+  const atBoundary = '2026-12-02T23:21:19Z' // exactly 60 s after WHOLE
+  const ok = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', atBoundary))] })
+  assert.equal(ok.ok, true)
+  const pastBoundary = '2026-12-02T23:21:20Z' // 61 s
+  const refused = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', pastBoundary))] })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.code, APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+})
+
+test('#1761: a retrospective line is exempt from the tip instant but not from the comment instant', () => {
+  // The retrospective variant exists for a decision taken before the row could
+  // be posted, so its instant may predate the tip; it still cannot be in the
+  // future relative to the comment that carries it.
+  const beforeTip = `Owner approval (retrospective) ${HEAD} — by HugoXK 2026-12-02T22:00:00Z written after the fact`
+  const ok = judge({ tipCommittedAt: '2026-12-02T23:30:00Z', comments: [comment('HugoXK', beforeTip)] })
+  assert.equal(ok.ok, true)
+  const future = `Owner approval (retrospective) ${HEAD} — by HugoXK 2026-12-02T23:30:00Z written after the fact`
+  const refused = judge({ comments: [comment('HugoXK', future)] })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.code, APPROVAL_REFUSALS.INCOHERENT_INSTANT)
 })
 
 test('B3: a comment that names an identity other than its own author refuses as impersonated', () => {
@@ -315,7 +366,7 @@ test('AC7: a null body is not evidence one way or the other; a valid comment sti
     listComments: async () => ({ items: [comment('HugoXK-bot', approval(HEAD))], truncated: false }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'Fledge Platform Dev-1',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'Fledge Platform Dev-1', tipCommittedAt: TIP_AT,
   })
   assert.equal(result.ok, true)
 })
@@ -454,6 +505,8 @@ test('B1: the CLI binds the approval identity to the tip commit, not the opener'
   assert.ok(!cli.includes('requiredPassEmail'), 'the CLI reads no address as an identity (#1633)')
   assert.ok(!lib.includes('requiredPassEmail'), 'and the resolver carries no address fallback')
   assert.ok(cli.includes('tipAuthor'), 'the tip identity must reach the matcher')
+  assert.ok(cli.includes('committer'), 'the tip commit instant must reach the matcher (#1761)')
+  assert.ok(lib.includes('tipCommittedAt'), 'the matcher must date the approval against the tip commit (#1761)')
   assert.ok(!cli.includes('pulled.user'), 'the pull request opener must never decide an approval')
 })
 
@@ -621,6 +674,10 @@ test('#1590 an impossible calendar date is not a real instant', () => {
 })
 
 test('#1590 a real leap day still approves', () => {
-  const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', '2024-02-29T12:34:56Z'))] })
+  const at = '2024-02-29T12:34:56Z'
+  const result = judge({
+    tipCommittedAt: '2024-02-29T12:00:00Z',
+    comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', at), at)],
+  })
   assert.equal(result.ok, true, 'the calendar fix must not refuse a stamp that exists')
 })

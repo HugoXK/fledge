@@ -758,7 +758,7 @@ jobs:
       - name: Reject a workflow expression inside a shell script
         run: node base/scripts/workflow-injection.mjs --workflows .github/workflows --allowlist base/.github/agent/workflow-injection-allowlist.json
       - name: Lint the workflows
-        uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
         with:
           # The action's own default is `version: latest`, so a pinned action would
           # still download whatever actionlint is newest when it runs. Pin it.

@@ -764,6 +764,23 @@ so the matcher, the relay list and the tier rules are the base copies: a pull
 request cannot stub its own evaluator, the same rule the gate-integrity table
 above states.
 
+A comment is not one of those triggers, and a comment starts no pull request run
+at all, so a row posted on a tip whose run was already red left the check red: the
+merge waited on a check that would never re-evaluate (`#1758`). Comments are
+answered by `.github/workflows/approval-line-comment.yml`, a separate file for the
+`#1350` reason above — an `issue_comment` run resolves against the default branch
+and a skipped job still publishes its check, so the trigger cannot live in
+`approval-line.yml` without repainting `main` instead of the pull request. The
+comment job publishes one non-required check of its own on `main` and, from the
+default branch's tree, runs `scripts/approval-line-comment.mjs --pr <n>`: the
+script reads the pull request's current head and re-runs the newest completed
+`Approval line` run there through the API (`POST /actions/runs/{id}/rerun`), so the
+same event shape answers again, now with the new comment in the timeline. It waits
+instead of re-running while a run at that head is still executing — a re-run of a
+live run is refused with a 409, and the live run publishes its own conclusion — and
+`actions: write` exists for that one POST alone. The `Approval line` workflow's own
+trigger set is unchanged.
+
 The line is read one line at a time, never as a blob, and it is exactly:
 
 ```
@@ -823,6 +840,16 @@ body has no comment account, so a body line is never an approval regardless of
 who opened the pull request — the matcher does not read the body for the
 approval corpus or for the split-across check.
 
+The instant in the line is checked against the two facts around it (`#1761`): it
+may not be earlier than the tip commit the line names, because a sha cannot be
+approved before it exists, and it may not be more than 60 seconds later than the
+comment that carries it, which is the measured relay delay. A row copied from an
+earlier pull request keeps its old date and refuses as `incoherent-instant`, and
+so does a date typed ahead of the comment; the `(retrospective)` variant is
+exempt from the tip bound only, because such a row is posted after the decision.
+There is still no upper bound on how old an approval may be: the owner may
+approve in the room and the relay may post later.
+
 Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 
 | Code | Means |
@@ -835,6 +862,7 @@ Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 | `impersonated` | the approving line names an identity other than the comment's author |
 | `not-relay` | the approving identity is not in the base policy relay list |
 | `bad-timestamp` | the line carries no timestamp that parses to a real instant |
+| `incoherent-instant` | the approval instant is earlier than the tip commit or more than 60 s later than the comment carrying it |
 | `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |
 | `api-error` | a GitHub call failed, or a T3 tip has no admitted author, so the evidence could not be read |
 | `truncated-comments` | the comment list was cut short, so the check judged nothing |
@@ -981,6 +1009,31 @@ residual is explicit — a head that renames `name: CI` produces no publisher ru
 so nothing here compares it; `ci-ok-refresh.yml` (#1116) is the out-of-band path
 that closes that trigger, and this comparator adds no second scanner.
 
+One `uses:` change is accepted, and only in one shape (#1764): both sides name the
+same action repository, each reference is a full 40-hex pin carrying its trailing
+tag comment, the two pins differ, that repository is on
+`.github/agent/action-allowlist.json` as read from the base checkout (so a pull
+request cannot widen the list for itself), and everything else in the step is
+identical. A dependabot bump of an allowlisted action is exactly that shape. The
+comparator reports it in `accepted:` and the publisher logs the line, but `ok`
+still comes only from `problems`, so every other `uses:` change stays refused; an
+unreadable allowlist refuses rather than allows, and a repository that is not on
+it is refused even with a full pin.
+
+The `shell:` half is decided before the pin allowance reads the rest of the step
+(#1773). `splitShell` removes the `shell:` line from both sides before the rest
+is compared, so the two allowances would otherwise be alternatives rather than
+independent: a step that moved its pin and changed `shell:` to `sh`, `true {0}`
+or any other refused value produced two equal remainders, was accepted as a bump,
+and the accepted line claimed "every other byte of the step unchanged" in the
+same diff that falsified it. A shell outside the two byte-exact values above is
+now refused whatever else moved, and the refusal names the step and both values.
+A shell that moved within the two accepted values is still accepted beside a
+bump, but the accepted line names the move (`shell:` also moved from `bash` to
+`bash --noprofile --norc -eo pipefail {0}` within the accepted strengthenings)
+instead of claiming every other byte is unchanged, because that remainder never
+contained the `shell:` line.
+
 The trigger reaches the script as one integer: `ci-ok-publish.yml` passes
 `CI_OK_RUN_ID` from `github.event.workflow_run.id`, and `runIdFrom` accepts
 digits only before the value can enter a request path. Every other fact about the
@@ -1020,6 +1073,21 @@ a head still warming up — which is how the sweep closes the trigger's own evas
 a head that renames `name: CI` produces no publisher run at all. Intended
 recomputation, not evasion, is why the sweep reads the workflow by *path* rather
 than by name.
+A head whose verdict is red under the current policy is normally never judged
+again — the sweep would republish its own red for ever — but that rule has one
+gap and one door (`#1769`): the judged `CI` run can be rerun and go green, or it
+can be unrerunnable (`gh run rerun … --failed` answers `cannot be rerun`), and
+then the head's only escape is a new commit, which voids every review PASS and
+every Owner approval row bound to that sha. `ci-ok-publish.yml` therefore also
+takes `workflow_dispatch` with a required `head` input. The dispatch is gated on
+the actor's collaborator permission (`admin`, `maintain` or `write`) before it
+reads anything, and it refuses a head that is not an open pull request tip, a
+head from a fork, and a head with no completed, non-cancelled `CI` run of its own.
+It then asks the same `refreshDecision` the sweep asks, with the request flag: a
+red under the current policy answers `recompute-requested` where it previously
+answered `already-refreshed`, a green stays `current-policy` and writes nothing,
+and the publication is the same `scripts/ci-ok-run.mjs` — a new check run, no
+history rewritten, and no second definition of green.
 
 The same sweep also asks a second question about the green it finds (#1338): when
 did it start, and when did the base last change a gate input? A `ci-ok` that

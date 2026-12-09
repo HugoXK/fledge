@@ -207,6 +207,20 @@ export function pendingRequired(needs, required = REQUIRED_JOBS) {
  * job results, with the base branch's classifier deciding whether a skipped
  * job was inapplicable or simply never ran.
  */
+/**
+ * The accepted-change lines a workflow comparison contributes to the run log
+ * (#1764). A comparator allowance is not a problem and must never change the
+ * verdict, so it is written to the log and nowhere else: a reader can see which
+ * action pin bumps the gate let through without that text entering the check
+ * run's title or summary. Split out as a pure function so the logging shape is
+ * testable without an API stub.
+ */
+export function acceptedLines(comparison) {
+  const accepted = comparison?.accepted
+  if (!Array.isArray(accepted)) return []
+  return accepted.map((line) => `ci-ok: ${String(line)}`)
+}
+
 export function verdict(input) {
   const required = input.required ?? REQUIRED_JOBS
   const jobs = Array.isArray(input.jobs) ? input.jobs : []

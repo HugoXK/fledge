@@ -9,8 +9,16 @@
 
 /** A ref is `#` and digits with no leading zero, so one card has one spelling. */
 const REF = /^#([1-9]\d*)$/
-const CLOSING_LINE = /(^|\n)[ \t]*Fixes\b([^\n]*)/g
-const BUNDLE_LINE = /(^|\n)[ \t]*Bundle:[ \t]*([^\n]*)/g
+// #1768: GitHub closes a card on `Fixes`, `Closes` and `Resolves`, in any case.
+// Reading only `Fixes` meant a body like `Fixes #1\nCloses #2` passed the gate as
+// one card while the merge closed two — the second close was unpoliced.
+const CLOSING_LINE = /(^|\n)[ \t]*(fixes|closes|resolves)\b([^\n]*)/gi
+// #1787: the header follows the closing keyword's case rule. `Bundle:` matched
+// case-sensitively while `Fixes` did not, so a body written `bundle: #1, #2` was
+// read as having no header at all: the gate refused it for a line that was right
+// there, and the per-card PASS/area/uniqueness checks never ran. The spelling is
+// captured so a refusal quotes the word the author typed.
+const BUNDLE_LINE = /(^|\n)[ \t]*(bundle):[ \t]*([^\n]*)/gi
 const CARD_IN_TEXT = /#(\d+)\b/g
 const FENCED = /^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[^\n]*$/gm
 const INDENTED = /^(?: {4}|\t).*$/gm
@@ -34,17 +42,20 @@ export function parseClosingRefs(body) {
   const errors = []
   const seen = new Set()
   for (const match of proseOnly(body).matchAll(CLOSING_LINE)) {
-    const value = match[2] ?? ''
+    // The keyword as the body wrote it, so a refusal quotes the line the author
+    // typed instead of a generic `Fixes` (#1768).
+    const keyword = match[2] ?? 'Fixes'
+    const value = match[3] ?? ''
     let found = 0
     for (const card of value.matchAll(CARD_IN_TEXT)) {
       const token = card[0]
       if (!REF.test(token)) {
-        errors.push(`a "Fixes" ref cannot carry a leading zero: "${token}"`)
+        errors.push(`a "${keyword}" ref cannot carry a leading zero: "${token}"`)
         continue
       }
       const number = Number(card[1])
       if (seen.has(number)) {
-        errors.push(`"Fixes" names #${String(number)} more than once`)
+        errors.push(`"${keyword}" names #${String(number)} more than once`)
         continue
       }
       seen.add(number)
@@ -54,7 +65,7 @@ export function parseClosingRefs(body) {
     // A line with no `#` is prose ("Fixes the flaky test by …"), not a claim.
     // One with a `#` but no readable card is a malformed claim and is refused.
     if (found === 0 && value.includes('#')) {
-      errors.push(`a "Fixes" line names no card: "Fixes${value}"`)
+      errors.push(`a "${keyword}" line names no card: "${keyword}${value}"`)
     }
   }
   return { refs, errors, present: refs.length > 0 }
@@ -66,12 +77,16 @@ export function parseBundle(body) {
 
   if (lines.length === 0) return { present: false, refs: [], errors: [] }
   const errors = []
-  if (lines.length > 1) return { present: true, refs: [], errors: ['exactly one "Bundle:" line is allowed'] }
+  // #1787: the word as the body wrote it, so a refusal quotes the header the
+  // author typed instead of a capitalised one they may not have written. Two
+  // headers in different spellings are still two headers and still refused.
+  const spelled = lines[0][2] ?? 'Bundle'
+  if (lines.length > 1) return { present: true, refs: [], errors: [`exactly one "${spelled}:" line is allowed`] }
 
-  const raw = (lines[0][2] ?? '').trim()
-  if (raw === '') return { present: true, refs: [], errors: ['"Bundle:" names no card; write Bundle: #1, #2'] }
+  const raw = (lines[0][3] ?? '').trim()
+  if (raw === '') return { present: true, refs: [], errors: [`"${spelled}:" names no card; write ${spelled}: #1, #2`] }
   if (/\s/.test(raw.replace(/\s*,\s*/g, ','))) {
-    return { present: true, refs: [], errors: [`"Bundle:" separates cards with commas: "${raw}"`] }
+    return { present: true, refs: [], errors: [`"${spelled}:" separates cards with commas: "${raw}"`] }
   }
 
   const parts = raw.split(',')
@@ -80,23 +95,23 @@ export function parseBundle(body) {
   for (const part of parts) {
     const token = part.trim()
     if (token === '') {
-      errors.push(`"Bundle:" has an empty entry; write the refs separated by single commas: "${raw}"`)
+      errors.push(`"${spelled}:" has an empty entry; write the refs separated by single commas: "${raw}"`)
       continue
     }
     if (!REF.test(token)) {
-      errors.push(`a "Bundle:" entry must look like #123: "${token}"`)
+      errors.push(`a "${spelled}:" entry must look like #123: "${token}"`)
       continue
     }
     const number = Number(token.slice(1))
     if (seen.has(number)) {
-      errors.push(`"Bundle:" names #${String(number)} more than once`)
+      errors.push(`"${spelled}:" names #${String(number)} more than once`)
       continue
     }
     seen.add(number)
     refs.push(number)
   }
   if (errors.length === 0) {
-    if (refs.length === 1) errors.push('a one-card bundle is a 1:1 PR — drop the "Bundle:" line')
+    if (refs.length === 1) errors.push(`a one-card bundle is a 1:1 PR — drop the "${spelled}:" line`)
     if (refs.length > BUNDLE_MAX) errors.push(`a bundle closes at most ${String(BUNDLE_MAX)} cards; this one names ${String(refs.length)}`)
   }
   return { present: true, refs, errors }

@@ -58,6 +58,7 @@
 // readable without turning a file's bytes into request text.
 
 import { REQUIRED_JOBS } from '../ci-ok.mjs'
+import { PINNED, readAllowlist, repositoryOf } from './action-pins.mjs'
 
 /** The one workflow this comparator reads, from both trees. */
 export const GATE_COMPARE_FILE = '.github/workflows/ci.yml'
@@ -367,6 +368,84 @@ function splitShell(step) {
 }
 
 /**
+ * The `uses:` line of a step: its key spelling, the reference, and the trailing
+ * tag comment. A step carries at most one; a second one leaves `uses` null so
+ * the caller refuses rather than picking between them.
+ */
+const STEP_USES_LINE = /^((?:- | {2})uses:[ \t]*)(\S+)([ \t]*#[ \t]*\S.*)?$/
+
+function stepUses(step) {
+  const lines = step.split('\n')
+  const found = []
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = STEP_USES_LINE.exec(lines[index])
+    if (match !== null) found.push({ index, key: match[1], reference: unquote(match[2] ?? ''), comment: (match[3] ?? '').trim() })
+  }
+  if (found.length !== 1) return null
+  return { lines, ...found[0] }
+}
+
+/**
+ * A pin bump is the one `uses:` change this comparator accepts (#1764): the same
+ * action reference down to the `@`, both pins 40-hex and different, the trailing
+ * tag comment present on both, that repository on the reviewed allowlist, and
+ * every other byte of the step identical. Only the commit may move — the action
+ * path including any subpath (`actions/cache/save` is not `actions/cache/restore`)
+ * is compared, because a subpath change swaps one entry point for another and
+ * that is a different action, not a newer one. The tag comment is text, not a
+ * value: it moves with the version label, so its text is excluded from the
+ * comparison and the accepted line says so rather than claiming every byte is
+ * unchanged. The allowlist is read from the
+ * tree the gate runs in (the base checkout), so a pull request cannot widen it
+ * for itself. Returns null when the shape is not this allowance, in which case
+ * the ordinary refusal is written; an unreadable allowlist refuses rather than
+ * allows.
+ */
+function pinBump(baseStep, headStep, position, jobId, allow, tail = 'every other byte of the step unchanged') {
+  const base = stepUses(baseStep)
+  const head = stepUses(headStep)
+  if (base === null || head === null) return null
+  if (base.key !== head.key) return null
+  if (!PINNED.test(base.reference) || !PINNED.test(head.reference)) return null
+  if (base.comment === '' || head.comment === '') return null
+  const baseRepo = repositoryOf(base.reference).toLowerCase()
+  const headRepo = repositoryOf(head.reference).toLowerCase()
+  if (baseRepo !== headRepo) return null
+  if (allow === null || !allow.has(baseRepo)) return null
+  // The reference minus its pin: `actions/cache/save@<sha>` keeps `/save`, so a
+  // subpath swap cannot ride in as a bump of whichever entry point matched the
+  // repository (`repositoryOf` truncates at two segments).
+  const baseAt = base.reference.indexOf('@')
+  const headAt = head.reference.indexOf('@')
+  const basePath = base.reference.slice(0, baseAt)
+  if (basePath !== head.reference.slice(0, headAt)) return null
+  // A bump changes exactly two things on the `uses:` line: the pin and the tag
+  // comment text that names the version that pin carries. Rewrite both and leave
+  // everything else — the key's spelling, quoting, indentation, and every other
+  // byte of the step — inside the comparison.
+  const canonical = (uses) =>
+    uses.lines
+      .map((line, at) =>
+        at === uses.index ? line.replace(uses.reference, `${basePath}@<pin>`).replace(uses.comment, '#<tag>') : line,
+      )
+      .join('\n')
+  if (canonical(base) !== canonical(head)) return null
+  const from = base.reference.slice(baseAt + 1)
+  const to = head.reference.slice(headAt + 1)
+  if (from === to) return null
+  return `accepts \`uses:\` on step ${String(position)} of required job \`${jobId}\`: ${baseRepo} ${from} -> ${to} (allowlisted action, the same action path, both sides a full-sha pin, the tag comment moves with it, ${tail})`
+}
+
+/** The reviewed allowlist as a lower-cased set, or null when it cannot be read. */
+function allowedActions() {
+  try {
+    return new Set(readAllowlist().map((entry) => entry.toLowerCase()))
+  } catch {
+    return null
+  }
+}
+
+/**
  * A step's own keys mapped to their lines, so a refusal can name the key whose
  * bytes differ instead of saying only that the step changed. A deeper line
  * belongs to the key above it (a `run: |` body line included).
@@ -404,23 +483,57 @@ function differingStepKey(baseStep, headStep) {
 }
 
 /**
+ * The `shell:` half of a step comparison, decided before the pin allowance looks
+ * at the rest of the step. Two allowances exist and they are independent: the
+ * strengthening list (#1323) and the pin bump (#1764). `splitShell` removes the
+ * key from both sides, so leaving this decision to the `rest` comparison would
+ * let a moved pin hide a `shell:` the list refuses — the accepted line then says
+ * "every other byte of the step unchanged" in the same diff that falsifies it
+ * (#1773). Returns null when the head's shell is an accepted value or unchanged.
+ */
+function shellProblem(baseShell, headShell, position) {
+  if (baseShell === headShell) return null
+  const strengthened =
+    headShell !== null &&
+    GATE_COMPARE_STRENGTHENING_SHELLS.some((value) => headShell === ` ${value}`)
+  if (strengthened) return null
+  const accepted = `(${GATE_COMPARE_STRENGTHENING_SHELLS.join(', ')})`
+  const to = headShell === null ? 'none' : `\`${headShell.trim()}\``
+  if (baseShell === null) {
+    return `changes \`shell:\` on step ${String(position)} to ${to}, a value outside the accepted strengthenings ${accepted}`
+  }
+  return `changes \`shell:\` on step ${String(position)} from \`${baseShell.trim()}\` to ${to}, a value outside the accepted strengthenings ${accepted}`
+}
+
+/**
  * One base step against the head step in its place. Identical text is the only
  * unchanged shape; otherwise the head may gain or change `shell:` to one of the
  * accepted strengthening values, and only when every other byte of the step
  * stays identical (#1323). The accepted value is compared byte for byte, so a
- * template with a command appended is refused. Everything else is refused with
- * the key that differs, because the refusal is written from the head's file.
+ * template with a command appended is refused. A pin bump is the other accepted
+ * shape (#1764), and it must still hold when the shell moved to an accepted
+ * value: the two allowances are independent, not alternatives (#1773).
+ * Everything else is refused with the key that differs, because the refusal is
+ * written from the head's file.
  */
-function stepProblem(baseStep, headStep, position) {
+function stepProblem(baseStep, headStep, position, jobId, allow, accepted) {
   if (baseStep === headStep) return null
   const base = splitShell(baseStep)
   const head = splitShell(headStep)
-  if (base.rest === head.rest) {
-    const accepted =
-      head.shell !== null &&
-      GATE_COMPARE_STRENGTHENING_SHELLS.some((value) => head.shell === ` ${value}`)
-    if (accepted) return null
-    return `changes \`shell:\` on step ${String(position)} to a value outside the accepted strengthenings (${GATE_COMPARE_STRENGTHENING_SHELLS.join(', ')})`
+  const shell = shellProblem(base.shell, head.shell, position)
+  if (shell !== null) return shell
+  if (base.rest === head.rest) return null
+  // The accepted sentence must describe only what was compared: `rest` excludes
+  // the `shell:` line, so a shell that moved within the accepted values is named
+  // instead of being folded into "every other byte" (#1773).
+  const tail =
+    base.shell === head.shell
+      ? 'every other byte of the step unchanged'
+      : `\`shell:\` also moved from \`${String(base.shell).trim()}\` to \`${String(head.shell).trim()}\` within the accepted strengthenings`
+  const bump = pinBump(base.rest, head.rest, position, jobId, allow, tail)
+  if (bump !== null) {
+    if (!accepted.includes(bump)) accepted.push(bump)
+    return null
   }
   const key = differingStepKey(base.rest, head.rest)
   return key === null
@@ -435,16 +548,17 @@ function stepProblem(baseStep, headStep, position) {
  * base step — #1270's review showed a head can then put
  * `npm pkg set scripts.test='exit 0'` before `npm test` and keep the base text
  * matching — so position, not mere presence, is the invariant. A base step may
- * differ from its head counterpart only in an accepted strengthening `shell:`.
+ * differ from its head counterpart only in an accepted strengthening `shell:`
+ * or an accepted pin bump (`pinBump`).
  */
-function stepsProblem(baseJob, headJob) {
+function stepsProblem(baseJob, headJob, allow, accepted) {
   const head = stepBlocks(headJob).map(normalizeStep)
   const base = stepBlocks(baseJob).map(normalizeStep)
   if (head.length < base.length) {
     return `changes \`steps:\` from the base tree in ${GATE_COMPARE_FILE}${DOOR} (the head removes a base step; the base steps must stay a prefix)`
   }
   for (let index = 0; index < base.length; index += 1) {
-    const problem = stepProblem(base[index], head[index], index + 1)
+    const problem = stepProblem(base[index], head[index], index + 1, headJob.id, allow, accepted)
     if (problem !== null) {
       return `changes \`steps:\` from the base tree in ${GATE_COMPARE_FILE}${DOOR} (${problem}; the base steps must stay a prefix, so a step may only be added after the last base step)`
     }
@@ -504,16 +618,20 @@ function declaredJobIds(jobs) {
 /**
  * Compare the head's workflow with the base tree's. `ok` is true only when every
  * top-level block other than `jobs:` matches, every required job is defined
- * identically (allowlisted keys aside), every required display name belongs to
- * exactly one job, exactly one accepted aggregate id is declared, and that
- * aggregate depends on every required job and runs the base evaluator.
+ * identically (allowlisted keys aside, and a step's `uses:` may change only as
+ * an accepted pin bump, which is reported in `accepted`), every required display
+ * name belongs to exactly one job, exactly one accepted aggregate id is
+ * declared, and that aggregate depends on every required job and runs the base
+ * evaluator.
  */
-export function compareGate({ base, head, required = REQUIRED_JOBS } = {}) {
+export function compareGate({ base, head, required = REQUIRED_JOBS, allowlist } = {}) {
   const problems = []
+  const accepted = []
+  const allow = allowlist === undefined ? allowedActions() : new Set(allowlist.map((entry) => entry.toLowerCase()))
   const refuse = (message) => {
     if (!problems.includes(message)) problems.push(message)
   }
-  const refuseAll = (message) => ({ ok: false, problems: [message], lines: [] })
+  const refuseAll = (message) => ({ ok: false, problems: [message], lines: [], accepted: [] })
 
   let baseTree
   let headTree
@@ -590,7 +708,7 @@ export function compareGate({ base, head, required = REQUIRED_JOBS } = {}) {
       // change one `shell:` value, and only to an accepted strengthening
       // (#1323); every other byte of that step stays compared.
       if (name === 'steps') {
-        const problem = stepsProblem(baseJob, headJob)
+        const problem = stepsProblem(baseJob, headJob, allow, accepted)
         if (problem !== null) refuse(`required job \`${id}\` ${problem}`)
         continue
       }
@@ -721,12 +839,14 @@ export function compareGate({ base, head, required = REQUIRED_JOBS } = {}) {
     aggregateClause = `\`${aggregateId}\` runs \`${REQUIRED_EVALUATOR}\``
   }
 
-  if (problems.length > 0) return { ok: false, problems, lines: [] }
+  if (problems.length > 0) return { ok: false, problems, lines: [], accepted: [] }
   return {
     ok: true,
     problems: [],
+    accepted,
     lines: [
       `gate-compare: the pull request's ${GATE_COMPARE_FILE} matches the base tree outside \`jobs:\`, defines all ${String(requiredIds.length)} required job(s) as the base tree does (allowlisted: ${GATE_COMPARE_ALLOWED_KEYS.join(', ')}), gives each required display name to one job, and ${aggregateClause}`,
     ],
   }
 }
+
