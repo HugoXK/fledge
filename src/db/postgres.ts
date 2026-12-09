@@ -118,6 +118,12 @@ export class PostgresDialect {
   }
 
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    // A nested call rides the outer transaction. Opening a second connection
+    // would let the inner COMMIT land while the outer ROLLBACK undoes only its
+    // own, so the port's promise that a throw rolls back the whole callback
+    // would be false for everything written inside the nested block.
+    const outer = this.binding.getStore()
+    if (outer !== undefined) return this.binding.run(outer, fn)
     const client = await this.pool.connect()
     try {
       await client.query('BEGIN')
