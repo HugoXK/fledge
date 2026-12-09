@@ -764,6 +764,23 @@ so the matcher, the relay list and the tier rules are the base copies: a pull
 request cannot stub its own evaluator, the same rule the gate-integrity table
 above states.
 
+A comment is not one of those triggers, and a comment starts no pull request run
+at all, so a row posted on a tip whose run was already red left the check red: the
+merge waited on a check that would never re-evaluate (`#1758`). Comments are
+answered by `.github/workflows/approval-line-comment.yml`, a separate file for the
+`#1350` reason above — an `issue_comment` run resolves against the default branch
+and a skipped job still publishes its check, so the trigger cannot live in
+`approval-line.yml` without repainting `main` instead of the pull request. The
+comment job publishes one non-required check of its own on `main` and, from the
+default branch's tree, runs `scripts/approval-line-comment.mjs --pr <n>`: the
+script reads the pull request's current head and re-runs the newest completed
+`Approval line` run there through the API (`POST /actions/runs/{id}/rerun`), so the
+same event shape answers again, now with the new comment in the timeline. It waits
+instead of re-running while a run at that head is still executing — a re-run of a
+live run is refused with a 409, and the live run publishes its own conclusion — and
+`actions: write` exists for that one POST alone. The `Approval line` workflow's own
+trigger set is unchanged.
+
 The line is read one line at a time, never as a blob, and it is exactly:
 
 ```

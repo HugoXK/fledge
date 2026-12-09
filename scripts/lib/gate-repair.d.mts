@@ -12,6 +12,21 @@ export interface RepairableContext {
 
 export declare const REPAIRABLE_CONTEXTS: RepairableContext[]
 
+// #1760: the context the comment job repaints. Not a member of
+// REPAIRABLE_CONTEXTS: its check is decided by the comment timeline, not by a
+// verdict, so the repair planner must never re-run it on a PASS.
+export declare const APPROVAL_LINE_CONTEXT: RepairableContext
+
+// Newest completed run of that workflow at the head, current run excluded.
+export declare function approvalLineRunsToRerun(runs: GateWorkflowRun[], currentRunId?: string): GateWorkflowRun[]
+
+export type ApprovalLinePlan =
+  | { action: 'rerun'; runId: number | string; attempt: number; reason: string }
+  | { action: 'wait'; reason: string }
+  | { action: 'none'; reason: string }
+
+export declare function approvalLineRepaintPlan(runs: GateWorkflowRun[], currentRunId?: string): ApprovalLinePlan
+
 export interface GateCheckRun {
   id?: number | string
   name: string

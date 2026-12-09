@@ -1,0 +1,63 @@
+name: Approval line comment
+
+# #1760: `approval-line` is judged from the comment timeline (`#1503`), and a
+# comment starts no pull request run at all — the workflow's triggers are
+# `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`) and
+# `merge_group` only. So a row posted on an already-red tip produced no run, the
+# check stayed red at the head, and the merge waited on nothing (`#1758` lost 90
+# minutes that way).
+#
+# This workflow is the comment path for that check, and it is a separate file for
+# the `#1350` reason: GitHub resolves an `issue_comment` run against the default
+# branch, and a job that is skipped still publishes a check run under its name. A
+# `issue_comment` trigger inside `approval-line.yml` would therefore repaint
+# `main`'s head instead of the pull request — the check nobody merges on. So
+# `approval-line.yml` stays comment-free and this file publishes one non-required
+# check of its own on `main`, while `scripts/approval-line-comment.mjs` re-runs the
+# real `Approval line` workflow at the pull request head through the API.
+
+on:
+  issue_comment:
+    types: [created]
+
+# Default-deny, as in `approval-line.yml`: this job reads the repository and asks
+# for the one write scope it needs in the job below.
+permissions:
+  contents: read
+  pull-requests: read
+
+# One repaint per pull request at a time, keyed on the issue number: without it
+# every comment in the repository collapses into one empty group name and a
+# comment on one pull request waits behind a comment on another.
+concurrency:
+  group: approval-line-comment-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  approval-line-comment:
+    name: approval-line-comment
+    # A line is only read from an owner, member or collaborator, so a stranger's
+    # comment cannot start this `actions: write` job and spend runs on someone
+    # else's pull request. The job never reads the comment body: the re-run
+    # evaluates the whole timeline itself, so there is no second definition of "a
+    # row" here to drift from the matcher.
+    if: github.event.issue.pull_request != null && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    steps:
+      # The default branch, never the pull request head: the script and the module
+      # it imports come from a tree the comment cannot edit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Re-run Approval line at the pull request head
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/approval-line-comment.mjs --pr "${{ github.event.issue.number }}"
