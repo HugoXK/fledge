@@ -3,7 +3,7 @@
 Status: **accepted** (2026-11-20)
 Date: 2026-11-20
 Settles: `#1132`. Names the follow-ups this decision does not convert.
-Depends on: [0007](0007-shared-repositories.md) (shared repositories and member
+Depends on: [0002](0002-shared-repo-members.md) (shared repositories and member
 roles), the #1040/#1081 fix (the page reads the actor's role for the decision
 card), `docs/architecture.md` "Repository role".
 

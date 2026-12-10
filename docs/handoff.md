@@ -1,9 +1,8 @@
 # Handoff — Fledge (v0.5.0 current)
 
 Status: **v0.5.0 is the latest release (2026-11-23, `fledge.hugoxk.online`)**;
-this page is current as of 2026-11-23. The previous public baseline is
-[handoff-2026-11-10.md](handoff-2026-11-10.md), kept as history. The plan and
-open questions live in [roadmap.md](roadmap.md).
+this page is current as of 2026-11-23. The plan and open questions live in
+[roadmap.md](roadmap.md).
 
 The operator's private handoff (server paths, env locations, non-public URLs) is
 not committed; it lives next to the working copy as `SESSION_HANDOFF.md`.
