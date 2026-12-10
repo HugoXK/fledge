@@ -33,7 +33,7 @@ function verdictComment({ kind, hash, login, issue = 76, extra }: Verdict): { bo
 
 interface Fixture {
   body: string
-  comments: { body: string; user: { login: string } }[]
+  comments: { id?: number; body: string; user: { login: string } }[]
   labels?: string[]
   // Serve the issue body as raw bytes instead of a JSON string, so a multi-byte
   // character can be split across two chunks on purpose.
@@ -217,15 +217,20 @@ test('a verdict quoted inside a longer comment does not count', async () => {
 })
 
 // A PASS for another issue must not satisfy this one, which is why the line
-// carries the issue number at all.
+// carries the issue number at all. #1797: it must also not be silently skipped —
+// a verdict-shaped first line that cannot be read is its own refusal, so the
+// caller can tell "unreadable" from "absent".
 test('a pass naming another issue does not count', async () => {
   const body = 'Body under test.\n'
   const hash = bodyHash(body)
 
-  const result = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot', issue: 61 })] })
+  const result = await runGate({
+    body,
+    comments: [{ id: 6101, body: `Issue-review: PASS at issue #61 body ${hash}\n`, user: { login: 'HugoXK-bot' } }],
+  })
 
-  assert.equal(result.code, 2)
-  assert.equal(result.stdout, 'issue-gate: no-pass #76\n')
+  assert.equal(result.code, 9)
+  assert.match(result.stdout, /issue-gate: unreadable-verdict #76 comment 6101/)
 })
 
 // The documented limit, pinned in both directions: the gate compares published
@@ -548,4 +553,146 @@ test('a citation in a fenced block or on a line that adds the file is not judged
 test('the decision is importable without running the CLI', async () => {
   const module = await import('../scripts/lib/issue-gate.mjs')
   assert.equal(typeof module.judgeIssue, 'function')
+})
+
+// --- #1797: a verdict's first line is read after trimming whitespace --------
+//
+// The gate only removed a trailing `\r`, so one space, a tab or Markdown's
+// two-space hard break made a CHANGES look like a comment that was never a
+// verdict — and an older PASS at the same body answered in its place. The review
+// gate trims every line; the issue gate has to read the same line the same way.
+const TRAILING_VERDICT: Array<[string, string]> = [
+  ['one trailing space', ' '],
+  ['one trailing tab', '\t'],
+  ['a trailing carriage return', '\r'],
+  ['the two-space hard line break', '  '],
+]
+
+for (const [name, suffix] of TRAILING_VERDICT) {
+  test(`#1797: a CHANGES still decides with ${name} on its first line`, async () => {
+    const body = 'Body under test.\n'
+    const hash = bodyHash(body)
+
+    const result = await runGate({
+      body,
+      comments: [
+        verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' }),
+        { body: `Issue-review: CHANGES at issue #76 body ${hash}${suffix}\n`, user: { login: 'HugoXK-bot' } },
+      ],
+    })
+
+    assert.equal(result.code, 4)
+    assert.equal(result.stdout, `issue-gate: changes #76 ${hash}\n`)
+  })
+}
+
+test('#1797: leading whitespace before the verdict is trimmed too', async () => {
+  const body = 'Body under test.\n'
+  const hash = bodyHash(body)
+
+  const result = await runGate({
+    body,
+    comments: [
+      verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' }),
+      { body: `  \tIssue-review: CHANGES at issue #76 body ${hash}\n`, user: { login: 'HugoXK-bot' } },
+    ],
+  })
+
+  assert.equal(result.code, 4)
+  assert.equal(result.stdout, `issue-gate: changes #76 ${hash}\n`)
+})
+
+test('#1797: a verdict-shaped line with a short hash is refused, naming the comment', async () => {
+  const body = 'Body under test.\n'
+  const hash = bodyHash(body)
+
+  const result = await runGate({
+    body,
+    comments: [
+      verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' }),
+      { id: 9002, body: `Issue-review: CHANGES at issue #76 body ${hash.slice(0, 11)}\n`, user: { login: 'HugoXK-bot' } },
+    ],
+  })
+
+  assert.equal(result.code, 9)
+  assert.match(result.stdout, /issue-gate: unreadable-verdict #76 comment 9002/)
+})
+
+test('#1797: a verdict-shaped line with no slot for the body hash is refused, naming the comment', async () => {
+  const body = 'Body under test.\n'
+  const hash = bodyHash(body)
+
+  const result = await runGate({
+    body,
+    comments: [{ id: 9003, body: `Issue-review: CHANGES at issue #76 ${hash}\n`, user: { login: 'HugoXK-bot' } }],
+  })
+
+  assert.equal(result.code, 9)
+  assert.match(result.stdout, /issue-gate: unreadable-verdict #76 comment 9003/)
+})
+
+test('#1797: an older unreadable line is superseded by a newer readable verdict', async () => {
+  const body = 'Body under test.\n'
+  const hash = bodyHash(body)
+
+  const result = await runGate({
+    body,
+    comments: [
+      { id: 9004, body: `Issue-review: CHANGES at issue #76 body ${hash.slice(0, 11)}\n`, user: { login: 'HugoXK-bot' } },
+      verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' }),
+    ],
+  })
+
+  assert.equal(result.code, 0)
+  assert.equal(result.stdout, `issue-gate: ok #76 ${hash}\n`)
+})
+
+test('#1797: a quoted verdict still is not a verdict, malformed or not', async () => {
+  const body = 'Body under test.\n'
+  const hash = bodyHash(body)
+  const quoted = {
+    body: `Reposting for context:\nIssue-review: CHANGES at issue #76 body ${hash.slice(0, 11)}\n`,
+    user: { login: 'HugoXK-bot' },
+  }
+
+  const result = await runGate({ body, comments: [quoted] })
+
+  assert.equal(result.code, 2)
+  assert.equal(result.stdout, 'issue-gate: no-pass #76\n')
+})
+
+// --- #1798: the page cap refuses instead of deciding on a prefix ------------
+//
+// The loop stopped at MAX_PAGES with a `rel="next"` still in hand, so the newest
+// verdict could sit on page 101 and an older PASS on page 1 decided the card.
+// The cap stays a cap: the refusal names how many pages it read.
+test('#1798: a comment list past the page cap is refused, with the page count', async () => {
+  const body = 'Body under test.\n'
+  const hash = bodyHash(body)
+  const noise = (index: number) => ({ body: `Filler comment ${String(index)}.\n`, user: { login: 'HugoXK' } })
+  const comments = [verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' })]
+  for (let index = 0; index < 9999; index += 1) comments.push(noise(index))
+  comments.push(verdictComment({ kind: 'CHANGES', hash, login: 'HugoXK-bot' }))
+  assert.equal(comments.length, 10001)
+
+  const result = await runGate({ body, comments, pageSize: 100, labels: ['agent-ready'] })
+
+  assert.equal(result.code, 10)
+  assert.match(result.stdout, /issue-gate: partial-verdicts #76 pages=100/)
+  assert.match(result.stderr, /carries agent-ready while the verdict list was not read whole/)
+})
+
+test('#1798: a list that fits in the cap still reads its newest verdict', async () => {
+  const body = 'Body under test.\n'
+  const hash = bodyHash(body)
+  const noise = (index: number) => ({ body: `Filler comment ${String(index)}.\n`, user: { login: 'HugoXK' } })
+  const comments = [verdictComment({ kind: 'PASS', hash, login: 'HugoXK-bot' })]
+  for (let index = 0; index < 9898; index += 1) comments.push(noise(index))
+  comments.push(verdictComment({ kind: 'CHANGES', hash, login: 'HugoXK-bot' }))
+  assert.equal(comments.length, 9900)
+
+  const result = await runGate({ body, comments, pageSize: 100 })
+
+  assert.equal(result.code, 4)
+  assert.equal(result.stdout, `issue-gate: changes #76 ${hash}\n`)
 })

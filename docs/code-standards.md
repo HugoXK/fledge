@@ -176,19 +176,31 @@ design and must keep blocking — deleting it would let a stale green stand.
 `pr-lint` requires every pull request to name the issue it belongs to, in one of
 these shapes, each at the start of a line:
 
-- `Fixes #N` — the pull request closes that issue. GitHub reads this itself at
-  merge time; the gate only accepts it.
+- `Fixes #N`, `Fix #N` or `Fixed #N` — the pull request closes that issue.
+  GitHub closes on all nine inflections of close, fix and resolve, in any case:
+  `Closes`/`Close`/`Closed` and `Resolves`/`Resolve`/`Resolved` close the same
+  way. GitHub reads this itself at merge time; the gate accepts every form so a
+  second close cannot ride along unpoliced.
 - `Part of #N` or `Refs #N` — the pull request is one slice of an epic and closes
   nothing. The success line says so, so the reader can tell the two apart:
   `pr-lint: ok (#603, T3, 10 files; tracks #546, closes nothing)`.
 - `No-issue: <reason>` or `Investigates: <reason>` — no issue stands behind the
-  change.
+  change. The reason cannot be empty or whitespace: the shape exists to say why,
+  and an empty one reads like an audit trail that was filled in and was not. One
+  non-whitespace character is enough; the gate does not judge the reason.
 
 A tracking reference is never read as a close, and `Fixes` keeps its meaning:
 nothing may infer a close from `Part of #N`. A body with none of these fails and
 the message lists all the accepted shapes. `Partner #544` and `Part of #544x` are
 not references — the anchor is a whole word, so a reference cannot be found
 inside another word.
+
+Every one of these rules reads the body through one fence reader,
+`scripts/lib/pr-body.mjs`: a line inside a code fence (including an unterminated
+one and a fence inside a list item or block quote) is a quotation, not a claim,
+and so is a line in an indented code block. A line that continues a list item or
+a paragraph is prose, because that is what GitHub renders it as, so a `Fixes #N`
+written there does close the card.
 
 ## Review report shape
 

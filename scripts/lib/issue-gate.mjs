@@ -124,21 +124,35 @@ export async function judgeIssue({ api, repo, issueNumber, hash, policyPath = '.
 
   // The newest verdict may sit on the last page: a single-page read returns an
   // older one with no error at all.
+  // #1797/#1798: a verdict is the first line trimmed on both ends, the same line
+  // `review-gate` reads, and a verdict-shaped line that cannot be read is a
+  // refusal in its own right — "unreadable" must never equal "absent". The page
+  // cap is a cap: a `rel="next"` still in hand after MAX_PAGES means the newest
+  // verdict may be past it, so the gate refuses instead of deciding on a prefix.
   const verdicts = []
+  const claims = []
+  let pagesRead = 0
+  let pending = null
   let url = `${root}/comments?per_page=100`
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const { value, link } = await api.getJson(url)
     if (!Array.isArray(value)) throw new Error(`GitHub returned no comment list for #${issueNumber}`)
+    pagesRead += 1
     for (const comment of value) {
-      const first = String(comment?.body ?? '').split('\n')[0].replace(/\r$/, '')
+      const first = String(comment?.body ?? '').split(/\r?\n/, 1)[0].trim()
+      if (!first.startsWith('Issue-review:')) continue
       const match = VERDICT.exec(first)
-      if (match === null) continue
-      if (Number(match[2]) !== issueNumber) continue
-      verdicts.push({ kind: match[1], hash: match[3], login: String(comment?.user?.login ?? '') })
+      if (match === null || Number(match[2]) !== issueNumber) {
+        claims.push({ unreadable: String(comment?.id ?? 'unknown') })
+        continue
+      }
+      const verdict = { kind: match[1], hash: match[3], login: String(comment?.user?.login ?? '') }
+      verdicts.push(verdict)
+      claims.push({ readable: verdict })
     }
-    const next = nextPage(link)
-    if (next === null) break
-    url = next
+    pending = nextPage(link)
+    if (pending === null) break
+    url = pending
   }
 
   const labels = (Array.isArray(issue.labels) ? issue.labels : []).map((label) => (typeof label === 'string' ? label : label?.name ?? ''))
@@ -149,6 +163,25 @@ export async function judgeIssue({ api, repo, issueNumber, hash, policyPath = '.
   function report(code, line, reason) {
     if (agentReady && code !== 0) notes.push(`issue-gate: note #${issueNumber} carries agent-ready while ${reason}`)
     return { exitCode: code, machineLine: line, reason: reason ?? null, notes, labels }
+  }
+
+  if (pending !== null) {
+    return report(
+      10,
+      `issue-gate: partial-verdicts #${issueNumber} pages=${String(pagesRead)}`,
+      `the verdict list was not read whole: ${String(pagesRead)} pages read and a next page remained`,
+    )
+  }
+  // A malformed line only decides while it is the newest claim: a readable
+  // verdict after it is the newer conclusion, and a typo the reviewer already
+  // corrected must not block the card forever.
+  const newestClaim = claims.at(-1)
+  if (newestClaim !== undefined && 'unreadable' in newestClaim) {
+    return report(
+      9,
+      `issue-gate: unreadable-verdict #${issueNumber} comment ${newestClaim.unreadable}`,
+      'the newest verdict-shaped comment could not be read',
+    )
   }
 
   // The latest verdict at the live body decides, whoever wrote it — a later
