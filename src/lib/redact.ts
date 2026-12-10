@@ -16,8 +16,17 @@ export function maskEmail(email: string): string {
 // #356: a session row is recognisable without handing out the address. The last
 // IPv4 octet and everything past the second IPv6 group are dropped, so a user can
 // tell their own sessions apart but the page never carries a full address.
+//
+// A connection over IPv4 on a dual-stack listener reaches Node as an IPv4-mapped
+// IPv6 address, so the dotted quad is masked as the IPv4 address it is: read as
+// an IPv6 group it stayed whole, and both surfaces this helper serves — the
+// session list and the log sink — carried the address the mask exists to drop.
+const IPV4_MAPPED_TAIL = /:(\d{1,3}(?:\.\d{1,3}){3})$/
+
 export function maskIp(ip: string | null): string {
   if (ip === null || ip === '') return '—'
+  const mapped = IPV4_MAPPED_TAIL.exec(ip)
+  if (mapped !== null) return `${ip.slice(0, mapped.index + 1)}${maskIp(mapped[1]!)}`
   if (ip.includes(':')) {
     const groups = ip.split(':').filter((group) => group !== '')
     return `${groups.slice(0, 2).join(':')}::`
