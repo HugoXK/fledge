@@ -32,6 +32,9 @@ function judge(overrides: Record<string, unknown> = {}) {
     comments: [],
     relay: RELAY,
     tipAuthor: 'Fledge Platform Dev-1',
+    // #1761: the tip was committed before every stamp these cases use, so the
+    // coherence check is exercised by the cases that override this field.
+    tipCommittedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   })
 }
@@ -291,7 +294,7 @@ test('AC7: a rejecting client runs the check to refuse, not to pass', async () =
     listComments: async () => ({ items: [], truncated: false }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x', tipCommittedAt: '2024-01-01T00:00:00Z',
   })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.API_ERROR)
@@ -303,7 +306,7 @@ test('AC7: a truncated comment page refuses instead of judging what it saw', asy
     listComments: async () => ({ items: [{ author: 'HugoXK-bot', createdAt: WHOLE, updatedAt: WHOLE, body: approval(HEAD) }], truncated: true }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x', tipCommittedAt: '2024-01-01T00:00:00Z',
   })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.TRUNCATED_COMMENTS)
@@ -315,7 +318,7 @@ test('AC7: a null body is not evidence one way or the other; a valid comment sti
     listComments: async () => ({ items: [comment('HugoXK-bot', approval(HEAD))], truncated: false }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'Fledge Platform Dev-1',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'Fledge Platform Dev-1', tipCommittedAt: '2024-01-01T00:00:00Z',
   })
   assert.equal(result.ok, true)
 })
@@ -326,7 +329,7 @@ test('AC7: a null body does not turn an absent approval into an unreadable one',
     listComments: async () => ({ items: [], truncated: false }),
   }
   const result = await evaluateApprovalFromClient({
-    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x',
+    client, owner: 'HugoXK', repo: 'fledge', number: 1503, headSha: HEAD, tier: 'T3', relay: RELAY, tipAuthor: 'x', tipCommittedAt: '2024-01-01T00:00:00Z',
   })
   assert.equal(result.ok, false)
   assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
@@ -623,4 +626,51 @@ test('#1590 an impossible calendar date is not a real instant', () => {
 test('#1590 a real leap day still approves', () => {
   const result = judge({ comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', '2024-02-29T12:34:56Z'))] })
   assert.equal(result.ok, true, 'the calendar fix must not refuse a stamp that exists')
+})
+
+// --- #1761: a real instant is not enough; it must be a moment this comment can name
+test('#1761 an approval stamped before the tip commit is refused', () => {
+  const result = judge({
+    // The tip was committed one minute after the instant the line names.
+    tipCommittedAt: '2026-12-02T23:21:00Z',
+    comments: [comment('HugoXK-bot', approval(HEAD))],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+  assert.match(result.reason, /earlier than the tip commit/i)
+})
+
+test('#1761 an approval stamped later than its own comment is refused', () => {
+  const result = judge({
+    tipCommittedAt: '2026-12-02T22:00:00Z',
+    comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', '2027-01-02T03:04:05Z'), WHOLE)],
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+  assert.match(result.reason, /later than the comment/i)
+})
+
+test('#1761 a retrospective line may predate the tip but not its own comment', () => {
+  const earlier = `Owner approval (retrospective) ${HEAD} — by HugoXK 2026-12-02T22:00:00Z written after the fact`
+  const allowed = judge({ tipCommittedAt: WHOLE, comments: [comment('HugoXK', earlier)] })
+  assert.equal(allowed.ok, true, 'a retrospective line is written after the fact, so it may predate the tip')
+
+  const future = `Owner approval (retrospective) ${HEAD} — by HugoXK 2027-01-02T03:04:05Z written after the fact`
+  const refused = judge({ tipCommittedAt: WHOLE, comments: [comment('HugoXK', future)] })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.code, APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+})
+
+test('#1761 one minute of measurement skew between the line and the comment is tolerated', () => {
+  const result = judge({
+    tipCommittedAt: WHOLE,
+    comments: [comment('HugoXK-bot', approval(HEAD, 'HugoXK-bot', '2026-12-02T23:21:09Z'), WHOLE)],
+  })
+  assert.equal(result.ok, true)
+})
+
+test('#1761 the CLI hands the matcher the tip commit instant it already reads', () => {
+  const cli = readFileSync(join(import.meta.dirname, '..', 'scripts', 'approval-line.mjs'), 'utf8')
+  assert.match(cli, /committer\?\.date/, 'the CLI must read the commit instant it already fetched')
+  assert.ok(cli.includes('tipCommittedAt'), 'the instant must reach the matcher')
 })

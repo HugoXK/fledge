@@ -134,6 +134,11 @@ function newestOf(candidates) {
  * change. That distinction is what closes #1108 hole 2: a finished CI workflow
  * with no published verdict is a missing verdict, not a head still warming up.
  *
+ * `recomputeRequested` is whether a maintainer dispatched the manual recompute
+ * for this head (#1769). It changes one answer only: a red under the current
+ * policy becomes `recompute-requested` (publish) instead of `already-refreshed`
+ * (skip), because the request is the only thing that makes a final red not final.
+ *
  * `publisherPending` is whether a `ci-ok-publish.yml` run for this head is queued
  * or in progress. While it is, the only `ci-ok` on the head is the in-run
  * aggregate and the verdict is imminent, so the decision is to skip; publishing
@@ -146,7 +151,7 @@ function newestOf(candidates) {
  * module lands from reddening heads whose verdict predates the line but is still
  * correct — the release pull request holding a 20-of-20 green is the live case.
  */
-export function refreshDecision({ headSha, policy, checks, ciCompleted, publisherPending = false }) {
+export function refreshDecision({ headSha, policy, checks, ciCompleted, publisherPending = false, recomputeRequested = false }) {
   if (typeof headSha !== 'string' || !SHA.test(headSha)) throw new Error('the head must be a 40-character lowercase hex sha')
   if (policy === null || typeof policy !== 'object' || typeof policy.requiredHash !== 'string' || typeof policy.gateSha !== 'string') {
     throw new Error('the current policy identity is required')
@@ -204,9 +209,23 @@ export function refreshDecision({ headSha, policy, checks, ciCompleted, publishe
   }
   const samePolicy = published.requiredHash === policy.requiredHash && published.gateSha === policy.gateSha
   if (samePolicy) {
-    return verdict.conclusion === 'success'
-      ? { publish: false, reason: 'current-policy', detail: `the newest ci-ok was computed under the current policy (required=${policy.requiredHash})` }
-      : { publish: false, reason: 'already-refreshed', detail: `the newest ci-ok is already red under the current policy (required=${policy.requiredHash})` }
+    if (verdict.conclusion === 'success') {
+      return { publish: false, reason: 'current-policy', detail: `the newest ci-ok was computed under the current policy (required=${policy.requiredHash})` }
+    }
+    // #1769: a red under the current policy is final unless a maintainer asks for
+    // it again. The publisher only runs on `workflow_run`, so a head whose run
+    // went green after the verdict was written — or whose run can never be
+    // repeated — keeps the red until a new commit, which voids every review PASS
+    // and every approval row bound to that sha. The dispatch is that ask: the
+    // verdict is recomputed and published as a new check run, beside the old one.
+    if (recomputeRequested === true) {
+      return {
+        publish: true,
+        reason: 'recompute-requested',
+        detail: `a maintainer asked for this head to be recomputed, and the newest ci-ok is red under the current policy (required=${policy.requiredHash}); a new verdict is computed and published beside it rather than the old red being read as final`,
+      }
+    }
+    return { publish: false, reason: 'already-refreshed', detail: `the newest ci-ok is already red under the current policy (required=${policy.requiredHash})` }
   }
   return {
     publish: true,

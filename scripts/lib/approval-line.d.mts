@@ -48,6 +48,8 @@ export interface ApprovalInput {
   comments: ApprovalComment[]
   relay: string[]
   tipAuthor: string
+  /** The tip commit's committer instant; #1761 refuses a line that cannot fit it. */
+  tipCommittedAt: string
 }
 
 export type ApprovalOutcome =
@@ -87,4 +89,5 @@ export declare function evaluateApprovalFromClient(options: {
   tier: string
   relay: string[]
   tipAuthor: string
+  tipCommittedAt: string
 }): Promise<ApprovalOutcome>

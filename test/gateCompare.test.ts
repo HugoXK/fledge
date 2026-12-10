@@ -626,7 +626,17 @@ test('the publisher runs the comparison for pull requests only, reads both texts
   assert.doesNotMatch(cli, /\/pulls\/\$\{String\(number\)\}/, 'a pull request scope is not requested for wording')
   assert.doesNotMatch(cli, /readFileSync/, 'no checkpoint text is read from a file, so a file byte cannot reach the request')
   const publish = read('.github/workflows/ci-ok-publish.yml')
-  assert.doesNotMatch(publish, /pull-requests: read|issues: read/, 'the comparator adds no permission for wording')
+  // #1769: the assertion is scoped to the `workflow_run` job. The new dispatch
+  // job resolves the head it is given to its open pull request, so it holds
+  // `pull-requests: read`; no verdict computed for a judged run pays for that
+  // scope, because the publisher job itself still holds none.
+  const publishJob = (() => {
+    const { start, end } = jobSpan(publish, 'publish')
+    return publish.split('\n').slice(start, end).join('\n')
+  })()
+  assert.doesNotMatch(publishJob, /pull-requests: read|issues: read/, 'the comparator adds no permission for wording')
+  const { start: recomputeStart, end: recomputeEnd } = jobSpan(publish, 'recompute')
+  assert.match(publish.split('\n').slice(recomputeStart, recomputeEnd).join('\n'), /pull-requests: read/, 'the dispatch resolves the named head through its pull request')
 })
 
 // #1323: a required job's step may gain `shell:`, but only in a shape that can

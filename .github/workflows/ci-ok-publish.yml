@@ -14,11 +14,30 @@ name: CI verdict
 # `ci-ok` has exactly one producer — this verdict — and every check run at the
 # head sha still counts: no green can retire a red one. While a required context
 # is still unsettled this job publishes nothing at all and logs `pending`.
+#
+# #1769: a red verdict under the current policy is otherwise final — the publisher
+# only runs when a CI run completes, so a head whose run went green after the
+# verdict was written, or whose run can never be repeated, keeps the red until a
+# new commit voids every review PASS and approval row bound to that sha. The
+# `recompute` job below is the maintainer's ask: it judges the head's newest
+# completed CI run under this same default-branch gate and publishes a *new*
+# `ci-ok` check run beside the old one. It merges nothing, pushes nothing and
+# changes no file; it is entered only by `workflow_dispatch`, which needs write
+# access, and it re-checks the actor's permission itself.
 
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+  # #1769: the manual entry. The head is an input, not a ref: the verdict is
+  # always computed from this default branch's gate, never from the dispatched
+  # branch's tree, so a dispatch cannot publish a verdict under a weaker policy.
+  workflow_dispatch:
+    inputs:
+      head:
+        description: The 40-character head sha whose ci-ok verdict is recomputed
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -30,12 +49,13 @@ concurrency:
   # `scripts/ci-ok-run.mjs` skips a `cancelled` CI run because the run that
   # replaced it owns the verdict. The group serialises the two publishers of
   # one head so the check runs are created in completion order.
-  group: ci-ok-publish-${{ github.event.workflow_run.head_sha }}
+  group: ci-ok-publish-${{ github.event.workflow_run.head_sha || inputs.head }}
   cancel-in-progress: false
 
 jobs:
   publish:
     name: publish ci-ok
+    if: github.event_name == 'workflow_run'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -75,3 +95,56 @@ jobs:
           # reads every fact about the run from the API, so no event file is read.
           CI_OK_RUN_ID: ${{ github.event.workflow_run.id }}
         run: node base/scripts/ci-ok-run.mjs --repo .
+
+  # #1769: the manual recompute. Three refusals, each one line, come from
+  # `scripts/lib/ci-ok-dispatch.mjs` — a fork's head, a head whose CI run has not
+  # completed, and a head that is not an open pull request's tip — and the
+  # actor's permission is read before anything else. The verdict itself is
+  # `scripts/ci-ok-run.mjs` from the gate checkout, the same evaluator the
+  # `workflow_run` path uses, so the recomputed check run is computed exactly as
+  # every other one is; the old check run is never edited or deleted.
+  recompute:
+    name: recompute ci-ok
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      pull-requests: read
+    steps:
+      # The data under test: the head the dispatch names, with the history the
+      # base classifier diffs against. Nothing in this tree executes — every
+      # command below runs a path under `base/`.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The gate itself, from the same branch as this workflow file.
+          ref: ${{ github.event.repository.default_branch }}
+          path: base
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Name the head and the gate this dispatch recomputes under
+        env:
+          CI_OK_HEAD: ${{ inputs.head }}
+          CI_OK_DISPATCH_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          echo "ci-ok recompute for head $CI_OK_HEAD from dispatch run $CI_OK_DISPATCH_RUN_ID"
+          echo "scripts/ci-ok.mjs from the default branch: blob $(git -C base rev-parse HEAD:scripts/ci-ok.mjs)"
+      - name: Recompute and publish the ci-ok verdict for the dispatched head
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          CI_OK_HEAD: ${{ inputs.head }}
+          CI_OK_ACTOR: ${{ github.triggering_actor }}
+          CI_OK_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          CI_OK_DISPATCH_RUN_ID: ${{ github.run_id }}
+        run: node base/scripts/ci-ok-recompute.mjs --repo .

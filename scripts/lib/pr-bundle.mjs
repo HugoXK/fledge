@@ -9,7 +9,11 @@
 
 /** A ref is `#` and digits with no leading zero, so one card has one spelling. */
 const REF = /^#([1-9]\d*)$/
-const CLOSING_LINE = /(^|\n)[ \t]*Fixes\b([^\n]*)/g
+// GitHub closes a card on `Fixes`, `Closes` or `Resolves` (any case). The gate
+// must read exactly the set GitHub will close, or a body books one card and
+// silently closes another (#1768).
+const CLOSING_LINE = /(^|\n)[ \t]*(Fixes|Closes|Resolves)\b([^\n]*)/gi
+const KEYWORD = { fixes: 'Fixes', closes: 'Closes', resolves: 'Resolves' }
 const BUNDLE_LINE = /(^|\n)[ \t]*Bundle:[ \t]*([^\n]*)/g
 const CARD_IN_TEXT = /#(\d+)\b/g
 const FENCED = /^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[^\n]*$/gm
@@ -28,23 +32,24 @@ function proseOnly(body) {
 
 export const BUNDLE_MAX = 6
 
-/** Every `Fixes` line, its refs in body order, and the refs repeated across lines. */
+/** Every `Fixes`/`Closes`/`Resolves` line, its refs in body order, and the refs repeated across lines. */
 export function parseClosingRefs(body) {
   const refs = []
   const errors = []
   const seen = new Set()
   for (const match of proseOnly(body).matchAll(CLOSING_LINE)) {
-    const value = match[2] ?? ''
+    const keyword = KEYWORD[String(match[2]).toLowerCase()] ?? 'Fixes'
+    const value = match[3] ?? ''
     let found = 0
     for (const card of value.matchAll(CARD_IN_TEXT)) {
       const token = card[0]
       if (!REF.test(token)) {
-        errors.push(`a "Fixes" ref cannot carry a leading zero: "${token}"`)
+        errors.push(`a "${keyword}" ref cannot carry a leading zero: "${token}"`)
         continue
       }
       const number = Number(card[1])
       if (seen.has(number)) {
-        errors.push(`"Fixes" names #${String(number)} more than once`)
+        errors.push(`"${keyword}" names #${String(number)} more than once`)
         continue
       }
       seen.add(number)
@@ -54,7 +59,7 @@ export function parseClosingRefs(body) {
     // A line with no `#` is prose ("Fixes the flaky test by …"), not a claim.
     // One with a `#` but no readable card is a malformed claim and is refused.
     if (found === 0 && value.includes('#')) {
-      errors.push(`a "Fixes" line names no card: "Fixes${value}"`)
+      errors.push(`a "${keyword}" line names no card: "${keyword}${value}"`)
     }
   }
   return { refs, errors, present: refs.length > 0 }

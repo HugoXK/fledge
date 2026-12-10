@@ -772,7 +772,13 @@ Owner approval <40-hex head sha> — by <relay identity> <ISO-8601 instant endin
 
 `Owner approval (retrospective)` is the one accepted prefix variant. The sha must
 equal the head case-insensitively, and the timestamp must parse to a real
-instant. Only comments are an approval corpus; the pull request body never is,
+instant. A real instant is not yet a coherent one: the line's instant must be a
+moment this comment could name. It is refused as `incoherent-instant` when it is
+earlier than the tip commit's committer instant (a sha cannot be approved before
+it exists; the `(retrospective)` variant is written after the fact and is exempt
+from this half only), or later than the comment's own `created_at` by more than
+60 seconds of measurement skew, or when one of those two instants cannot be read
+at all (`#1761`). Only comments are an approval corpus; the pull request body never is,
 whatever identity opened the pull request (`#1555`, amendment 2 of the shape-A
 decision). A line counts only when it sits in a comment whose author is in the
 base policy's relay list (`relay`, or `writers` while no `relay` key exists) and
@@ -835,6 +841,7 @@ Refusal codes, each printed as `approval-line: FAIL — <code>: <reason>`:
 | `impersonated` | the approving line names an identity other than the comment's author |
 | `not-relay` | the approving identity is not in the base policy relay list |
 | `bad-timestamp` | the line carries no timestamp that parses to a real instant |
+| `incoherent-instant` | the instant is earlier than the tip commit (except a retrospective line), later than the comment that carries it by more than 60 s, or one of the two instants is unreadable |
 | `split-across-comments` | the phrase and the sha are in different places — the old greps are not an approval |
 | `api-error` | a GitHub call failed, or a T3 tip has no admitted author, so the evidence could not be read |
 | `truncated-comments` | the comment list was cut short, so the check judged nothing |
@@ -1011,6 +1018,28 @@ a head still warming up — which is how the sweep closes the trigger's own evas
 a head that renames `name: CI` produces no publisher run at all. Intended
 recomputation, not evasion, is why the sweep reads the workflow by *path* rather
 than by name.
+
+A red verdict computed under the *current* policy is final to the sweep: it is
+already the right answer, so republishing it would only add a duplicate. That is
+correct for a policy change and wrong for one shape — a head whose run went green
+after the verdict was written, or whose run can never be repeated, keeps the red
+until a new commit, which voids every review PASS and every approval row bound to
+that sha. #1769 adds the manual entry: `ci-ok-publish.yml` also answers
+`workflow_dispatch` with a required `head` input, and `scripts/ci-ok-recompute.mjs`
+judges that head's newest completed CI run under the same default-branch gate and
+publishes a **new** `ci-ok` check run beside the old one — history is never
+rewritten. It refuses, one line each, a head that is not a 40-character sha, a
+fork's head, a head that is not an open pull request's tip, and a head whose CI
+run has not completed; a cancelled run is not chosen, because a cancelled run
+judged nothing and `scripts/ci-ok-run.mjs` skips it. The dispatch is entered only
+by an account with write access to the repository, and the script re-checks that:
+the Owner passes directly, anyone else needs a readable `admin`, `maintain` or
+`write` permission, and an unreadable permission refuses. `refreshDecision` gains
+one answer for it — a red under the current policy is `recompute-requested`
+(publish) when the dispatch asked, and `already-refreshed` (skip) otherwise — so
+the sweep's own behaviour is unchanged. The job holds `checks: write`,
+`contents: read` and `pull-requests: read`: it merges nothing, pushes nothing and
+changes no file.
 
 The same sweep also asks a second question about the green it finds (#1338): when
 did it start, and when did the base last change a gate input? A `ci-ok` that

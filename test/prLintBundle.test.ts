@@ -291,3 +291,41 @@ test('an inline code span is not a bundle or a closing set', () => {
   assert.deepEqual(parseBundle(body), { present: false, refs: [], errors: [] })
   assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
 })
+
+// --- #1768: GitHub closes on three keywords, and the gate must see all three
+test('#1768 Closes and Resolves are closing keywords beside Fixes', () => {
+  assert.deepEqual(parseClosingRefs('Closes #12'), { refs: [12], errors: [], present: true })
+  assert.deepEqual(parseClosingRefs('Resolves #12'), { refs: [12], errors: [], present: true })
+  assert.deepEqual(parseClosingRefs('closes #12'), { refs: [12], errors: [], present: true })
+})
+
+test('#1768 all three keywords form one set in body order', () => {
+  const parsed = parseClosingRefs(['Fixes #1', 'Closes #2', 'resolves #3'].join('\n'))
+  assert.deepEqual(parsed.refs, [1, 2, 3])
+  assert.deepEqual(parsed.errors, [])
+  assert.equal(parsed.present, true)
+})
+
+test('#1768 one card named under two keywords is still one set with one duplicate error', () => {
+  const parsed = parseClosingRefs('Fixes #1\nCloses #1')
+  assert.deepEqual(parsed.refs, [1])
+  assert.match(parsed.errors.join(' '), /more than once/)
+})
+
+test('#1768 Refs and Part of stay non-closing', () => {
+  for (const body of ['Refs #12', 'Part of #12']) {
+    assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
+  }
+})
+
+test('#1768 a closing line with a leading zero is refused whatever the keyword', () => {
+  const parsed = parseClosingRefs('Closes #01')
+  assert.deepEqual(parsed.refs, [])
+  assert.match(parsed.errors.join(' '), /leading zero/)
+})
+
+test('#1768 a Closes line with a hash but no readable card is refused', () => {
+  const parsed = parseClosingRefs('Resolves #')
+  assert.deepEqual(parsed.refs, [])
+  assert.match(parsed.errors.join(' '), /names no card/)
+})

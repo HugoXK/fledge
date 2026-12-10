@@ -366,3 +366,58 @@ test('#1344: a verdict with no judged start or no judged base cannot prove fresh
     'freshness: ci-ok carries no judged base, so freshness cannot be proven; refusing',
   )
 })
+
+test('#1769: a maintainer dispatch recomputes a red verdict that is already under the current policy', () => {
+  // The stuck shape the card names: the newest verdict is red and names the
+  // current policy, so nothing in the scanner ever re-examines it. A rerun then
+  // went green after the red was written — or the run can never be repeated —
+  // and the head is left with a final red that only a new commit could retire.
+  const red = check({
+    conclusion: 'failure',
+    completed_at: '2026-11-19T10:00:00Z',
+    output: { title: 'a required job failed', summary: summaryOf(identity()) },
+  })
+  const decision = refreshDecision({
+    headSha: 'aa11bb22cc33dd44ee55ff66aa77bb88cc99dd00',
+    policy: identity(),
+    checks: [red],
+    ciCompleted: true,
+    publisherPending: false,
+    recomputeRequested: true,
+  })
+  assert.equal(decision.publish, true)
+  assert.equal(decision.reason, 'recompute-requested')
+  assert.match(decision.detail, /maintainer asked/)
+  assert.match(decision.detail, new RegExp(identity().requiredHash), 'the detail names the policy the recompute runs under')
+})
+
+test('#1769: without the dispatch the same red stays `already-refreshed`, so the scanner never republishes on its own', () => {
+  const red = check({
+    conclusion: 'failure',
+    completed_at: '2026-11-19T10:00:00Z',
+    output: { title: 'a required job failed', summary: summaryOf(identity()) },
+  })
+  const decision = refreshDecision({
+    headSha: 'aa11bb22cc33dd44ee55ff66aa77bb88cc99dd00',
+    policy: identity(),
+    checks: [red],
+    ciCompleted: true,
+    publisherPending: false,
+  })
+  assert.equal(decision.publish, false)
+  assert.equal(decision.reason, 'already-refreshed')
+
+  // A green under the current policy is not recomputed even when one is asked
+  // for: there is nothing for the run to change, and a second green check run
+  // would only duplicate the verdict.
+  const green = refreshDecision({
+    headSha: 'aa11bb22cc33dd44ee55ff66aa77bb88cc99dd00',
+    policy: identity(),
+    checks: [check({ output: { title: 'every required job passed', summary: summaryOf(identity()) } })],
+    ciCompleted: true,
+    publisherPending: false,
+    recomputeRequested: true,
+  })
+  assert.equal(green.publish, false)
+  assert.equal(green.reason, 'current-policy')
+})

@@ -124,6 +124,11 @@ if (refusesUnattributedTip(tier, tipAuthor)) {
   fail('api-error', `the tip commit ${headSha} has no admitted author; refusing to guess who authored it`)
 }
 
+// #1761: the same commit read above carries the instant the tip came into
+// being; the matcher refuses an approval stamped before it, and an approval
+// stamped after the comment that carries it.
+const tipCommittedAt = typeof commit?.commit?.committer?.date === 'string' ? commit.commit.committer.date : ''
+
 const outcome = await evaluateApprovalFromClient({
   client: {
     readPull: async () => ({ body: pulled.body ?? null, headSha }),
@@ -136,6 +141,7 @@ const outcome = await evaluateApprovalFromClient({
   tier,
   relay: relay.relay,
   tipAuthor,
+  tipCommittedAt,
 })
 
 if (outcome.ok) {

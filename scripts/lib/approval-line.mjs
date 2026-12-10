@@ -23,6 +23,7 @@ export const APPROVAL_REFUSALS = {
   PR_AUTHOR: 'pr-author',
   NOT_RELAY: 'not-relay',
   BAD_TIMESTAMP: 'bad-timestamp',
+  INCOHERENT_INSTANT: 'incoherent-instant',
   SPLIT_ACROSS_COMMENTS: 'split-across-comments',
   API_ERROR: 'api-error',
   TRUNCATED_COMMENTS: 'truncated-comments',
@@ -66,10 +67,17 @@ export function classifyChangedFiles(files, rules) {
   return { ok: true, tier: result.tier, basis: result.basis }
 }
 
-const LINE = /^\s*Owner approval(?: \(retrospective\))? ([0-9a-fA-F]{40}) — by (\S+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z) (\S.*?)\s*$/
+// #1761: the retrospective slot is captured because that variant is exempt from
+// "not before the tip commit" — it is written after the fact — and from nothing
+// else.
+const LINE = /^\s*Owner approval( \(retrospective\))? ([0-9a-fA-F]{40}) — by (\S+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z) (\S.*?)\s*$/
 const PHRASE = /\bOwner approval\b/
 const SHA = /\b[0-9a-fA-F]{40}\b/
 const PLACEHOLDER = /[<>]|\bhex\b|\bUTC\b/
+// The relay stamps the line by hand after reading the owner's sentence; the
+// observed skew is one second, so a minute is measurement slack, not approval
+// window (#1761's assumption, `#1758`).
+const MAX_CLOCK_SKEW_MS = 60_000
 
 // Refusals are ranked so a corpus with several bad lines reports the one that
 // says the most about who wrote what. A valid line anywhere wins over all of them.
@@ -78,6 +86,7 @@ const PRECEDENCE = [
   'impersonated',
   'edited-comment',
   'not-relay',
+  'incoherent-instant',
   'bad-timestamp',
   'wrong-sha',
   'placeholder-line',
@@ -221,6 +230,18 @@ export function matchApprovalLine(input) {
   const relay = Array.isArray(input.relay) ? input.relay : []
   const head = typeof input.headSha === 'string' ? input.headSha.toLowerCase() : ''
   const tipAuthor = typeof input.tipAuthor === 'string' ? input.tipAuthor : ''
+  // #1761: a sha is approved at a moment, and that moment can be checked
+  // against the two instants the record already carries — the tip commit and
+  // the comment that posts the line. Without the tip instant there is nothing
+  // to compare, so the check refuses rather than skipping the comparison.
+  const tipCommittedAt = Date.parse(typeof input.tipCommittedAt === 'string' ? input.tipCommittedAt : '')
+  if (!Number.isFinite(tipCommittedAt)) {
+    return {
+      ok: false,
+      code: APPROVAL_REFUSALS.INCOHERENT_INSTANT,
+      reason: 'the tip commit carries no readable committer instant, so an approval line cannot be placed against it',
+    }
+  }
 
   // The approval corpus is the comments, and only the comments (#1555, amendment 2
   // of the shape-A decision): the body is written by whoever opened the pull
@@ -238,6 +259,9 @@ export function matchApprovalLine(input) {
   const refusals = new Set()
   let phraseElsewhere = false
   let shaElsewhere = false
+  // The specific incoherence (which instant is on the wrong side of which)
+  // rides beside the stable code; the code table names the class.
+  let incoherentReason = null
 
   for (const entry of commentEntries) {
     for (const line of lines(entry.body)) {
@@ -259,7 +283,7 @@ export function matchApprovalLine(input) {
         else shaElsewhere = true
         continue
       }
-      const [, sha, who, stamp] = match
+      const [, retrospective, sha, who, stamp] = match
       if (!realInstant(stamp)) {
         refusals.add(APPROVAL_REFUSALS.BAD_TIMESTAMP)
         continue
@@ -292,6 +316,27 @@ export function matchApprovalLine(input) {
         refusals.add(APPROVAL_REFUSALS.EDITED_COMMENT)
         continue
       }
+      // #1761: the line's instant has to be a moment this comment could name.
+      // A sha cannot be approved before it exists (unless the line is the
+      // retrospective variant, which is written after the fact), and a comment
+      // cannot have carried, when it was posted, an instant still in its future.
+      const approvalAt = Date.parse(stamp)
+      const commentAt = Date.parse(typeof entry.createdAt === 'string' ? entry.createdAt : '')
+      if (!Number.isFinite(commentAt)) {
+        refusals.add(APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+        incoherentReason ??= `the comment carrying the line (${entry.where}) has no readable createdAt, so the line's instant cannot be checked`
+        continue
+      }
+      if (retrospective === undefined && approvalAt < tipCommittedAt) {
+        refusals.add(APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+        incoherentReason ??= `the approval instant ${stamp} is earlier than the tip commit ${new Date(tipCommittedAt).toISOString()}, so it cannot approve that commit`
+        continue
+      }
+      if (approvalAt > commentAt + MAX_CLOCK_SKEW_MS) {
+        refusals.add(APPROVAL_REFUSALS.INCOHERENT_INSTANT)
+        incoherentReason ??= `the approval instant ${stamp} is later than the comment that carries it (${String(entry.createdAt)}), so it was not true when posted`
+        continue
+      }
       return { ok: true, required: true, line, author: who, where: entry.where }
     }
   }
@@ -305,6 +350,9 @@ export function matchApprovalLine(input) {
     }
   }
   const code = worst([...refusals])
+  if (code === APPROVAL_REFUSALS.INCOHERENT_INSTANT && incoherentReason !== null) {
+    return { ok: false, code, reason: incoherentReason }
+  }
   return { ok: false, code, reason: reasonFor(code, head) }
 }
 
@@ -324,6 +372,8 @@ function reasonFor(code, head) {
       return 'the approving identity is not in the base policy relay list'
     case APPROVAL_REFUSALS.BAD_TIMESTAMP:
       return 'the approval line carries no timestamp that parses to a real instant'
+    case APPROVAL_REFUSALS.INCOHERENT_INSTANT:
+      return 'the approval instant cannot be a moment this comment names: it is earlier than the tip commit or later than the comment'
     case APPROVAL_REFUSALS.SPLIT_ACROSS_COMMENTS:
       return 'the phrase and the head sha are in different places: the old concatenated greps are not an approval'
     default:
@@ -344,6 +394,7 @@ function reasonFor(code, head) {
  *   tier: string,
  *   relay: string[],
  *   tipAuthor: string,
+ *   tipCommittedAt: string,
  * }} options
  */
 export async function evaluateApprovalFromClient(options) {
@@ -390,5 +441,6 @@ export async function evaluateApprovalFromClient(options) {
     comments: page.items,
     relay: options.relay,
     tipAuthor: options.tipAuthor,
+    tipCommittedAt: options.tipCommittedAt,
   })
 }

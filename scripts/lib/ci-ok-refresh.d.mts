@@ -25,6 +25,7 @@ export type RefreshReason =
   | 'already-refreshed'
   | 'publisher-pending'
   | 'awaiting-ci'
+  | 'recompute-requested'
 
 export interface RefreshDecision {
   publish: boolean
@@ -47,4 +48,7 @@ export function refreshDecision(input: {
   /** #1116: a `ci-ok-publish.yml` run for this head is queued or in progress, so
    *  the verdict is imminent and the in-run aggregate must not be judged. */
   publisherPending?: boolean
+  /** #1769: a maintainer dispatched the manual recompute for this head, so a red
+   *  under the current policy is recomputed rather than read as final. */
+  recomputeRequested?: boolean
 }): RefreshDecision

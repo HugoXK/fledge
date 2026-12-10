@@ -17,9 +17,13 @@
 //
 //   1. Only text outside fenced code blocks is scanned. A card that quotes a
 //      gate line, a stack trace or an API response must not be judged on it.
-//   2. `path:line` and `path:start-end` are collected, path first. A path the
-//      same line declares new (`add`, `adds`, `create`, `new`, `introduce`) is
-//      skipped, because a card that adds a file cites it before it exists.
+//      A fence that is never closed is not evidence of code: the text after it
+//      is still prose and is scanned (#1771).
+//   2. `path:line` and `path:start-end` are collected, path first. A citation
+//      is skipped only when a creation verb introduces this very path
+//      ("adds `src/x.ts`"), because a card that adds a file cites it before it
+//      exists. The word "new" anywhere on a line no longer exempts the line —
+//      "the new tip" is ordinary prose (#1771).
 //   3. The path resolves exactly at the sha, else as exactly one path ending
 //      with `/<path>`. Zero matches is a stale anchor; more than one is a note
 //      and never a verdict, because guessing is how a gate cries wolf.
@@ -29,21 +33,28 @@
 const FENCE = /^\s*(```|~~~)/
 const PIN = /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/i
 const ANCHOR = /([A-Za-z0-9_./-]*[A-Za-z0-9_/-]\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?/g
-const DECLARES_NEW = /\b(add|adds|create|new|introduce)\b/i
+// The verb must introduce the path itself, optionally through an article and
+// the words "new file". Nothing else on the line makes the path a creation.
+const DECLARES_NEW = /\b(?:add|adds|create|creates|introduce|introduces)\s+(?:(?:a|an|the)\s+)?(?:new\s+)?(?:file\s+)?`?\s*$/i
 
-// Lines outside fenced blocks. The fence lines themselves are dropped with the
-// block they open or close.
+// Lines outside fenced blocks. Matched fence lines are dropped with the block
+// they open or close. An opener with no closer drops only itself, so a
+// one-character fence typo cannot silently hide the rest of the body.
 export function unfencedLines(body) {
-  const lines = []
-  let fenced = false
-  for (const line of String(body ?? '').split(/\r?\n/)) {
-    if (FENCE.test(line)) {
-      fenced = !fenced
-      continue
+  const lines = String(body ?? '').split(/\r?\n/)
+  const drop = lines.map(() => false)
+  let openedAt = -1
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!FENCE.test(lines[index])) continue
+    if (openedAt === -1) {
+      openedAt = index
+    } else {
+      for (let inner = openedAt; inner <= index; inner += 1) drop[inner] = true
+      openedAt = -1
     }
-    if (!fenced) lines.push(line)
   }
-  return lines
+  if (openedAt !== -1) drop[openedAt] = true
+  return lines.filter((_line, index) => !drop[index])
 }
 
 // The sha the body names: the first full 40-hex it writes outside a fence. A
@@ -62,13 +73,15 @@ export function pinOf(body) {
 export function anchorsOf(body) {
   const anchors = []
   for (const line of unfencedLines(body)) {
-    if (DECLARES_NEW.test(line)) continue
     for (const match of line.matchAll(ANCHOR)) {
       const path = match[1] ?? ''
       const start = Number(match[2] ?? '')
       const end = match[3] === undefined ? null : Number(match[3])
       if (path === '' || !Number.isInteger(start) || start < 1) continue
       if (end !== null && (!Number.isInteger(end) || end < 1)) continue
+      // The exemption belongs to this citation, not to the whole line: a
+      // creation verb elsewhere on the line does not vouch for this path.
+      if (DECLARES_NEW.test(line.slice(0, match.index ?? 0))) continue
       anchors.push({ path, start, end, ref: end === null ? `${path}:${String(start)}` : `${path}:${String(start)}-${String(end)}` })
     }
   }

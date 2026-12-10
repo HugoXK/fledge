@@ -549,3 +549,36 @@ test('the decision is importable without running the CLI', async () => {
   const module = await import('../scripts/lib/issue-gate.mjs')
   assert.equal(typeof module.judgeIssue, 'function')
 })
+
+// --- #1771: ordinary prose and one missing fence must not switch the scan off
+// "new" is ordinary card prose ("the new tip", "a new head"). It does not make
+// the cited path one the card creates, so the citation below is still judged.
+test('#1771 the word "new" on a line does not exempt that line\'s citation', async () => {
+  const body = cited('the new tip still throws from `src/gateway/notifier.ts:40`, so the guard is bypassed.')
+
+  const result = await runGate({
+    body,
+    files: { 'src/gateway/notifier.ts': lines(29) },
+    comments: [verdictComment({ kind: 'PASS', hash: bodyHash(body), login: 'HugoXK-bot' })],
+  })
+
+  assert.equal(result.code, 8)
+  assert.equal(result.stdout, `issue-gate: stale-anchor #76 ${bodyHash(body)} ref=src/gateway/notifier.ts:40 found=last-line-29\n`)
+  assert.match(result.stderr, /stale anchor src\/gateway\/notifier\.ts:40, last line 29/)
+})
+
+// One missing closing fence is a one-character typo. The text after it is still
+// card prose, not code, so a citation there is judged and refused when stale.
+test('#1771 an unclosed fence does not swallow the rest of the body', async () => {
+  const body = `Written-by: Fledge Platform Product\n\nAt \`main\` \`${PIN}\` the guard is bypassed:\n\n\`\`\`\nThe guard is bypassed here: \`src/gateway/notifier.ts:40\`.\n`
+
+  const result = await runGate({
+    body,
+    files: { 'src/gateway/notifier.ts': lines(29) },
+    comments: [verdictComment({ kind: 'PASS', hash: bodyHash(body), login: 'HugoXK-bot' })],
+  })
+
+  assert.equal(result.code, 8)
+  assert.equal(result.stdout, `issue-gate: stale-anchor #76 ${bodyHash(body)} ref=src/gateway/notifier.ts:40 found=last-line-29\n`)
+  assert.match(result.stderr, /stale anchor src\/gateway\/notifier\.ts:40, last line 29/)
+})
