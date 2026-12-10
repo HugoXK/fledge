@@ -26,6 +26,7 @@
         "docker-compose.yml",
         "src/config.ts",
         "src/db.ts",
+        "src/db/**",
         "src/auth/**",
         "src/gateway/**",
         "src/jobs/**",
