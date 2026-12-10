@@ -329,6 +329,39 @@ test('#1648 acceptance 3: a throw inside transaction() leaves no row and returns
   })
 })
 
+test('#1789: a nested transaction() rides the outer one, so the outer rollback takes its row', postgres, async () => {
+  await withPostgres(async (dialect) => {
+    await dialect.exec('DROP TABLE IF EXISTS pg_nested_tx CASCADE; CREATE TABLE pg_nested_tx (id TEXT PRIMARY KEY, v TEXT NOT NULL)')
+    await dialect.ping()
+    const idleBefore = dialect.pool.idleCount
+    await assert.rejects(dialect.transaction(async () => {
+      await dialect.run('INSERT INTO pg_nested_tx (id, v) VALUES (?, ?)', 'outer', 'A')
+      await dialect.transaction(async () => {
+        await dialect.run('INSERT INTO pg_nested_tx (id, v) VALUES (?, ?)', 'inner', 'B')
+      })
+      throw new Error('outer rollback')
+    }), /outer rollback/)
+    assert.deepEqual(
+      (await dialect.all('SELECT id FROM pg_nested_tx ORDER BY id')).map((row) => (row as { id: string }).id),
+      [],
+      'the outer rollback takes the nested row with it: one connection, one transaction',
+    )
+    await dialect.transaction(async () => {
+      await dialect.run('INSERT INTO pg_nested_tx (id, v) VALUES (?, ?)', 'outer', 'A')
+      await dialect.transaction(async () => {
+        await dialect.run('INSERT INTO pg_nested_tx (id, v) VALUES (?, ?)', 'inner', 'B')
+      })
+    })
+    assert.deepEqual(
+      (await dialect.all('SELECT id FROM pg_nested_tx ORDER BY id')).map((row) => (row as { id: string }).id),
+      ['inner', 'outer'],
+      'the outer commit keeps both rows',
+    )
+    assert.equal(dialect.pool.idleCount, idleBefore, 'no nested call left a connection behind')
+    await dialect.exec('DROP TABLE pg_nested_tx')
+  })
+})
+
 test('#1648 acceptance 4 and 7: the schema version reads the newest migration; the write and the startup both refuse', postgres, async () => {
   await withPostgres(async (dialect) => {
     await applyMigrations(dialect.pool)
