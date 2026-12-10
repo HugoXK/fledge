@@ -991,7 +991,7 @@ Not run: docker
 test('#1806: a section needs the marker word and a colon, not a look-alike word', async () => {
   const { hasRanSection, hasNotRunSection } = await bodyRules()
 
-  const ranAccepted = ['Ran: npm test', 'Ran : npm test', 'Ran\t: npm test', '  Ran  : npm test', 'Ran：npm test', 'Written-by: HugoXK\n\nRan: npm test\n']
+  const ranAccepted = ['Ran: npm test', 'Ran : npm test', 'Ran\t: npm test', '  Ran  : npm test', 'Ran：npm test', 'Ran (author, at tree b231bcb6):', 'Ran (author, at tree b231bcb6): npm test', 'Written-by: HugoXK\n\nRan: npm test\n']
   const ranRefused = ['Random: seed 7', 'Range: 1-5', 'Ran into: it', 'Ranx: y', 'Running: npm test', 'Written-by: HugoXK\n\nRandom: seed 7\n']
   for (const line of ranAccepted) {
     assert.equal(hasRanSection(line), true, `${JSON.stringify(line)} is a Ran: section`)
@@ -1000,7 +1000,7 @@ test('#1806: a section needs the marker word and a colon, not a look-alike word'
     assert.equal(hasRanSection(line), false, `${JSON.stringify(line)} is not a Ran: section`)
   }
 
-  const notRunAccepted = ['Not run: docker', 'not run : docker', 'Not Run: docker', 'Not run\t: docker', 'Not run：docker']
+  const notRunAccepted = ['Not run: docker', 'not run : docker', 'Not Run: docker', 'Not run\t: docker', 'Not run：docker', 'Not run (needs PG):', 'Not run (needs PG): docker']
   const notRunRefused = ['Not running: the docker image', 'Not runner: x', 'Not runx: y', 'Notruns: x', 'Written-by: HugoXK\n\nNot running: the docker image\n']
   for (const line of notRunAccepted) {
     assert.equal(hasNotRunSection(line), true, `${JSON.stringify(line)} is a Not run: section`)
