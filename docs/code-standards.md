@@ -182,7 +182,10 @@ these shapes, each at the start of a line:
   nothing. The success line says so, so the reader can tell the two apart:
   `pr-lint: ok (#603, T3, 10 files; tracks #546, closes nothing)`.
 - `No-issue: <reason>` or `Investigates: <reason>` — no issue stands behind the
-  change.
+  change. The reason cannot be empty: `No-issue:` with nothing after the colon is
+  refused, because a line that looks like a justification and says nothing is
+  worse than no line at all (#1795). One non-blank character is enough — the gate
+  does not judge whether the reason is a good one.
 
 A tracking reference is never read as a close, and `Fixes` keeps its meaning:
 nothing may infer a close from `Part of #N`. A body with none of these fails and

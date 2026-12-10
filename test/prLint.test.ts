@@ -741,6 +741,25 @@ test('No-issue: is still accepted for a pull request with no issue at all', asyn
   })
 })
 
+test('#1795: No-issue: or Investigates: with nothing after the colon is refused', async () => {
+  for (const line of ['No-issue:', 'No-issue:   ', 'Investigates:', 'no-issue:', 'INVESTIGATES:']) {
+    await withFakeGitHub(state({ body: bodyWith(line), files: PR_PATHS }), async (env) => {
+      const result = await runScript(lintScript, ['--pr', '7'], env)
+      assert.equal(result.code, 1, `${line} names no reason and must be refused`)
+      assert.match(result.stderr, /needs a reason/)
+    })
+  }
+})
+
+test('#1795: one non-blank character after the colon is a reason', async () => {
+  for (const line of ['No-issue: x', 'Investigates: because the plugin is gone', 'investigates:   y']) {
+    await withFakeGitHub(state({ body: bodyWith(line), files: PR_PATHS }), async (env) => {
+      const result = await runScript(lintScript, ['--pr', '7'], env)
+      assert.equal(result.code, 0, `${line} carries a reason and must pass: ${result.stderr}`)
+    })
+  }
+})
+
 test('a body with no reference at all still fails, and the message names the new shapes', async () => {
   await withFakeGitHub(state({ body: bodyWith('Written for the release card'), files: PR_PATHS }), async (env) => {
     const result = await runScript(lintScript, ['--pr', '7'], env)

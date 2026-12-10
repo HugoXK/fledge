@@ -119,6 +119,11 @@ const POLICY = await loadPolicy(String(pr.base?.ref ?? 'main'))
 // the count the pull request reports. One reader, so the two checks cannot drift.
 
 const INVESTIGATE_PATH = /(^|\n)\s*(No-issue|Investigates)\s*:/i
+// #1795: the shape these lines promise is `No-issue: <reason>`, and the reason is
+// the whole point — a pull request tied to no card has to say why. Matching only
+// the colon accepted `No-issue:` and `No-issue:   `, which left an audit trail
+// that looks like a justification and says nothing.
+const INVESTIGATE_LINE = /(^|\n)[ \t]*(No-issue|Investigates)[ \t]*:[ \t]*([^\n]*)/gi
 // How a PR ties itself to an issue, without inventing a close: every `Fixes #N`
 // closes a card (the set parser in `scripts/lib/pr-bundle.mjs` owns that
 // reading), `Part of #N` and `Refs #N` say the PR is one slice of an epic and
@@ -171,6 +176,11 @@ const trackingNote = !closing.present && trackingRef !== null ? `; tracks #${tra
 // sees the paths, so a bump is judged there like any other pull request.
 if (!isDependabotBump(body, pr.user?.login) && !INVESTIGATE_PATH.test(body) && !closing.present && trackingRef === null) {
   errors.push('the PR body needs "Fixes #N", "Part of #N", "Refs #N", "No-issue:" or "Investigates:"')
+}
+// #1795: a colon is not the statement, the reason is. The line is quoted back so
+// the author sees which of several such lines was refused.
+for (const [, , keyword, reason] of body.matchAll(INVESTIGATE_LINE)) {
+  if (reason?.trim() === '') errors.push(`a "${keyword}:" line needs a reason after the colon, and this one names none`)
 }
 
 // A bundle is the one shape that closes more than one card, so it is judged
