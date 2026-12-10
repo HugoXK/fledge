@@ -415,8 +415,11 @@ segments minus the trailing empty one. It replaces `ok` and nothing else, so a
 stale PASS, a CHANGES, a `hold` and a missing PASS all keep their own line and
 gain one stderr note per unresolved citation (at most five). Two things it
 deliberately does not do: a bare name that matches several paths is a note and
-never a verdict, and a citation inside a fenced block or on a line that declares
-the file new is not scanned. It cannot tell that a real line now holds a
+never a verdict, and a citation inside a fenced block or sitting directly beside
+the creation verb that brings the path into existence (`adds \`path:line\``) is
+not scanned. The verb is read where the citation is, not anywhere on the line:
+ordinary prose like "the new tip" exempts nothing, and a fence that is never
+closed is a typo, so the lines below it are still read (`#1771`). It cannot tell that a real line now holds a
 different function — the premise stays a human catch, as `docs/autonomous-dev.md`
 already says of the review itself.
 
