@@ -141,7 +141,11 @@ function release() {
     console.error(`changelog: ${CHANGELOG} has no "${marker}" section`)
     process.exit(1)
   }
-  const next = changelog.replace(marker, `${marker}\n\n${section}`)
+  // #1808: a fragment body is the author's prose, so the insert is a function,
+  // not a replacement string — `String.replace` reads `$&`, `` $` ``, `$'` and
+  // `$$` in that prose as substitution patterns, and the release deletes the
+  // fragments afterwards, leaving the mangled text as the only copy.
+  const next = changelog.replace(marker, () => `${marker}\n\n${section}`)
   if (dryRun) {
     console.log(next)
     return

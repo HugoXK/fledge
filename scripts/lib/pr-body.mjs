@@ -23,8 +23,9 @@ const RAN_HEADING = /^[ \t]*#{1,6}[ \t]+Ran\b[^\n]*/im
 const NOT_RUN_HEADING = /^[ \t]*#{1,6}[ \t]+Not run\b[^\n]*/im
 
 // A code fence quotes a shape, so a line inside one is never evidence about what
-// was executed (#1294). The two evidence rules therefore read the body with its
-// fenced blocks removed; everything else in this file reads the body as written.
+// was executed (#1294). The two evidence rules therefore read the prose view,
+// with fenced and indented blocks removed (#1807); everything else in this file
+// reads the body as written.
 //
 // The scan follows CommonMark narrowly: a fence opens with three or more
 // backticks or tildes at up to three spaces of indent — or after one list or
@@ -80,30 +81,33 @@ export function unfenced(body) {
 
 const INLINE_CODE = /`[^`\n]*`/g
 const LIST_ITEM = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)/
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/
 
-// #1793: an indented run is code only where CommonMark opens a code block. It
-// cannot interrupt a paragraph, and a list item's continuation paragraph is
-// prose, so `     Fixes #5` four spaces in under a list is a claim GitHub acts
-// on. Only a run that follows a blank line, outside a list item, is code.
+// #1793/#1813: an indented run is code only where CommonMark opens a code block.
+// It cannot interrupt a paragraph, so a run that continues one stays prose; a
+// heading is not a paragraph, so a run directly under an ATX heading is code
+// without a blank line. Inside a list item the block is measured from the item's
+// content column and needs four more, which keeps a continued paragraph at four
+// spaces in as prose — `     Fixes #5` under a list is a claim GitHub acts on.
 function stripIndentedCode(text) {
   const kept = []
   let listContent = 0
-  let blankBefore = true
+  let blockStart = true
   for (const line of text.split('\n')) {
     if (line.trim() === '') {
       kept.push(line)
-      blankBefore = true
+      blockStart = true
       continue
     }
     const indent = /^[ \t]*/.exec(line)?.[0] ?? ''
     const width = indent.includes('\t') ? indent.length * 4 : indent.length
-    const inList = listContent > 0 && width >= listContent
-    if (blankBefore && width >= 4 && !inList) {
-      blankBefore = false
+    if (blockStart && width >= (listContent > 0 ? listContent + 4 : 4)) {
+      // The block runs until a line indents less, so a dropped line leaves the
+      // next one opening a block too.
       continue
     }
     kept.push(line)
-    blankBefore = false
+    blockStart = ATX_HEADING.test(line)
     const item = LIST_ITEM.exec(line)
     if (item !== null) listContent = item[1].length + item[2].length + item[3].length
     else if (width === 0) listContent = 0
@@ -117,12 +121,15 @@ export function proseOnly(body) {
   return stripIndentedCode(unfenced(body)).replace(INLINE_CODE, '')
 }
 
+// #1807: an indented block quotes a shape exactly as a fence does, so the
+// evidence rules read the prose view too — a `Ran:` that exists only in one is a
+// template, not a run.
 export function hasRanSection(body) {
-  return RAN.test(unfenced(body))
+  return RAN.test(proseOnly(body))
 }
 
 export function hasNotRunSection(body) {
-  return NOT_RUN.test(unfenced(body))
+  return NOT_RUN.test(proseOnly(body))
 }
 
 export function ranHeading(body) {

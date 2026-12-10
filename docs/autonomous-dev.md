@@ -362,7 +362,11 @@ All four:
 The hash is sha256 over the decoded body, first 12 hex. A verdict may name
 either the raw body or the body with trailing whitespace stripped — several
 published verdicts were taken over the stripped form — and the gate honours
-both, printing ` (trimmed)` on any line that matched the stripped form. Any
+both, printing ` (trimmed)` on any line that matched the stripped form. A
+longer spelling (13 to 64 lowercase hex) is the same claim when its first 12
+characters are the live digest, which is how the team's 16-hex writer is read;
+the machine line still prints the 12-digit form, and a longer digest that does
+not begin with the live one is `unreadable-verdict`, not a stale pass. Any
 other byte difference is a material edit and voids the PASS. One definition
 serves both ends: `scripts/lib/issue-body-hash.mjs` is what the gate reads with
 and what `scripts/issue-hash.mjs` prints, so a verdict writer records from the

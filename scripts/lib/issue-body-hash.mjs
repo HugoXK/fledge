@@ -34,11 +34,26 @@ export function bodyHashes(body) {
 
 // Which form a verdict's hash names, if either. `raw` wins when the two forms
 // are equal, so a body with no trailing whitespace never prints a suffix.
+//
+// #1809: the published spelling is 12 hex, but the team's verdict writer emits
+// 16, and 16 is a strict extension of 12 — the first 12 characters are the same
+// digest. A longer spelling therefore names the same claim, and is compared by
+// its first 12; the matched form is returned, so every machine line keeps
+// printing the 12-digit one.
+const DIGEST = /^[0-9a-f]{12,64}$/
+
 export function matchBodyHash(body, hash) {
-  const forms = bodyHashes(body)
+  return matchBodyForms(bodyHashes(body), hash)
+}
+
+// The same comparison over hashes already computed, so a caller that read the
+// body once does not hash it again per verdict comment.
+export function matchBodyForms(forms, hash) {
   const named = String(hash ?? '')
-  if (named === forms.raw) return { form: 'raw', hash: forms.raw }
-  if (named === forms.trimmed) return { form: 'trimmed', hash: forms.trimmed }
+  if (!DIGEST.test(named)) return null
+  const prefix = named.slice(0, 12)
+  if (prefix === forms.raw) return { form: 'raw', hash: forms.raw }
+  if (prefix === forms.trimmed) return { form: 'trimmed', hash: forms.trimmed }
   return null
 }
 

@@ -931,3 +931,55 @@ test('#1795: one non-whitespace character after the colon is a reason', async ()
     })
   }
 })
+
+// --- #1807: an indented block quotes a shape, exactly as a fence does --------
+test('#1807: Ran: and Not run: that exist only in a four-space indented block are not evidence', async () => {
+  const { checkBody, hasRanSection, hasNotRunSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+The template below is quoted, not executed:
+
+    Ran: npm test
+    Not run: docker
+
+Nothing above was actually run.
+`
+  assert.equal(hasRanSection(body), false)
+  assert.equal(hasNotRunSection(body), false)
+  assert.deepEqual(checkBody(body, POLICY), [
+    'the PR body needs a "Ran:" section',
+    'the PR body needs a "Not run:" section',
+  ])
+})
+
+test('#1807: a list continuation line four spaces in is prose, so it stays evidence', async () => {
+  const { checkBody, hasRanSection, hasNotRunSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+- the run:
+
+  - nested:
+      Ran: npm test
+      Not run: docker
+`
+  assert.equal(hasRanSection(body), true)
+  assert.equal(hasNotRunSection(body), true)
+  assert.deepEqual(checkBody(body, POLICY), [])
+})
+
+test('#1807: plain prose after a closing fence is still evidence', async () => {
+  const { hasRanSection, hasNotRunSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+\`\`\`
+Ran: nothing
+Not run: nothing
+\`\`\`
+
+Ran: npm test
+
+Not run: docker
+`
+  assert.equal(hasRanSection(body), true)
+  assert.equal(hasNotRunSection(body), true)
+})

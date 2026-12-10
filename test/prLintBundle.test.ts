@@ -533,3 +533,23 @@ test('#1793: a four-space line that continues a paragraph is prose, not an inden
 test('#1793: a real indented code block at the start of the body is still code', () => {
   assert.deepEqual(parseClosingRefs('\n    Fixes #5\n'), { refs: [], errors: [], present: false })
 })
+
+// --- #1813: an indented run after a heading, or past a list's content column --
+test('#1813: a Fixes line four spaces under an ATX heading is code and closes nothing', () => {
+  const body = 'Written-by: Dev\n\n## Quoted output\n    Fixes #1807\n'
+  assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
+})
+
+test('#1813: a Fixes line four past a list item content column is code and closes nothing', () => {
+  const body = 'Written-by: Dev\n\n- quoted example:\n\n      Fixes #1807\n'
+  assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
+})
+
+test('#1813: the two controls keep their answer', () => {
+  const blankThenFour = 'Written-by: Dev\n\n    Fixes #1807\n'
+  assert.deepEqual(parseClosingRefs(blankThenFour), { refs: [], errors: [], present: false })
+  const paragraphContinuation = 'Written-by: Dev\n\nA sentence that continues\n    Fixes #1807\n'
+  assert.deepEqual(parseClosingRefs(paragraphContinuation).refs, [1807])
+  const listContinuation = 'Written-by: Dev\n\n- item:\n\n    Fixes #1807\n'
+  assert.deepEqual(parseClosingRefs(listContinuation).refs, [1807])
+})
