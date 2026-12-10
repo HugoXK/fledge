@@ -23,6 +23,11 @@ export function parseCalendarDay(value: string | undefined): string | 'invalid' 
   const month = Number(match[2])
   const day = Number(match[3])
   const stamp = new Date(Date.UTC(year, month - 1, day))
+  // `Date.UTC` reads a year below 100 as 1900+year, so 0001-01-01 became
+  // 1901-01-01 and every real day in the first century was refused as a
+  // non-date. The two-digit-year mapping is a Date constructor rule, not a leap
+  // rule, so setting the year back keeps the day arithmetic `Date` is trusted for.
+  if (year < 100) stamp.setUTCFullYear(year)
   if (stamp.getUTCFullYear() !== year || stamp.getUTCMonth() !== month - 1 || stamp.getUTCDate() !== day) return 'invalid'
   return value
 }
