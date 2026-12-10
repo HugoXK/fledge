@@ -17,8 +17,8 @@ export function firstLine(body) {
   )
 }
 
-const RAN = /(^|\n)[ \t]*Ran[^\n:]*[:：]/
-const NOT_RUN = /(^|\n)[ \t]*Not run[^\n:]*[:：]/i
+const RAN = /(^|\n)[ \t]*Ran(?:[ \t]*\([^)\n]*\))?[ \t]*[:：]/
+const NOT_RUN = /(^|\n)[ \t]*Not run(?:[ \t]*\([^)\n]*\))?[ \t]*[:：]/i
 const RAN_HEADING = /^[ \t]*#{1,6}[ \t]+Ran\b[^\n]*/im
 const NOT_RUN_HEADING = /^[ \t]*#{1,6}[ \t]+Not run\b[^\n]*/im
 

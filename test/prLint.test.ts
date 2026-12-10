@@ -983,3 +983,45 @@ Not run: docker
   assert.equal(hasRanSection(body), true)
   assert.equal(hasNotRunSection(body), true)
 })
+
+// --- #1806: the marker is the word, not a word that begins with the word ---
+// `[^\n:]*` between the marker and the colon made any word starting with `Ran`
+// or `Not run` a section, so `Random:` counted as evidence and `Not running:`
+// counted as an unexecuted surface. Both lists below fail on the unbroken tip.
+test('#1806: a section needs the marker word and a colon, not a look-alike word', async () => {
+  const { hasRanSection, hasNotRunSection } = await bodyRules()
+
+  const ranAccepted = ['Ran: npm test', 'Ran : npm test', 'Ran\t: npm test', '  Ran  : npm test', 'Ran：npm test', 'Ran (author, at tree b231bcb6):', 'Ran (author, at tree b231bcb6): npm test', 'Written-by: HugoXK\n\nRan: npm test\n']
+  const ranRefused = ['Random: seed 7', 'Range: 1-5', 'Ran into: it', 'Ranx: y', 'Running: npm test', 'Written-by: HugoXK\n\nRandom: seed 7\n']
+  for (const line of ranAccepted) {
+    assert.equal(hasRanSection(line), true, `${JSON.stringify(line)} is a Ran: section`)
+  }
+  for (const line of ranRefused) {
+    assert.equal(hasRanSection(line), false, `${JSON.stringify(line)} is not a Ran: section`)
+  }
+
+  const notRunAccepted = ['Not run: docker', 'not run : docker', 'Not Run: docker', 'Not run\t: docker', 'Not run：docker', 'Not run (needs PG):', 'Not run (needs PG): docker']
+  const notRunRefused = ['Not running: the docker image', 'Not runner: x', 'Not runx: y', 'Notruns: x', 'Written-by: HugoXK\n\nNot running: the docker image\n']
+  for (const line of notRunAccepted) {
+    assert.equal(hasNotRunSection(line), true, `${JSON.stringify(line)} is a Not run: section`)
+  }
+  for (const line of notRunRefused) {
+    assert.equal(hasNotRunSection(line), false, `${JSON.stringify(line)} is not a Not run: section`)
+  }
+})
+
+test('#1806: a body whose only evidence is a look-alike gets both sections refused', async () => {
+  const { checkBody, hasRanSection, hasNotRunSection } = await bodyRules()
+  const lookAlike = 'Written-by: HugoXK\n\nRandom: seed 7\nNot running: the docker image\n'
+  assert.equal(hasRanSection(lookAlike), false)
+  assert.equal(hasNotRunSection(lookAlike), false)
+  assert.deepEqual(checkBody(lookAlike, POLICY), [
+    'the PR body needs a "Ran:" section',
+    'the PR body needs a "Not run:" section',
+  ])
+
+  const real = 'Written-by: HugoXK\n\nRan: npm test\nNot run: docker\n'
+  assert.equal(hasRanSection(real), true)
+  assert.equal(hasNotRunSection(real), true)
+  assert.deepEqual(checkBody(real, POLICY), [])
+})
