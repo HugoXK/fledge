@@ -846,13 +846,18 @@ rotation rests on: only the old value can answer `401` for itself, and the other
 channels are refused in the same file under `#71` — argv and the environment at
 `:6-9`, the `0600` file only at `:104-105`. A child process or a `curl` rewrite
 would hide the dataflow and leave the alert true while removing the proof, so the
-disposition is a **signed exception on the alert-139 card (`#1359`)**, not a
-dismissal: the owner records `Signed-off-by:` with a date there, and a Dev never
-writes alert state — the alert stays open. The exception is bounded by the
-controls in this file: the token file is `0600` and owner-readable before it is
-read, the destination is fixed against the allowlist **before** the file is
-opened (`:115`), no value reaches stdout, stderr or a failure message (the
-JSON-error path reports a position only), the old value counts as dead only on a
+disposition is a **bounded exception recorded on the alert-139 card (`#1359`)**,
+not a dismissal, and a Dev never writes alert state — the alert stays open. The
+card's disposition record as of `2026-12-08` is issue comment `7522287964`
+(`2026-12-08T15:45:22Z`, `Decided-by: Chief (Owner delegation)`): that is a
+delegation record, **not a signature**, and no text in this tree claims the
+exception is signed. The owner's sign-off line, the one that carries the date,
+belongs on that card, posted by the owner or by the Chief, never written by a
+Dev and never copied here. The exception is bounded by the controls in this
+file: the token file is `0600` and owner-readable before it is read, the
+destination is fixed against the allowlist **before** the file is opened
+(`:115`), no value reaches stdout, stderr or a failure message (the JSON-error
+path reports a position only), the old value counts as dead only on a
 `401`+`200` pair inside one run, and the backup is removed only on that pair. An
 entry is refused unless its old value is a **non-blank string** — mere presence
 is not enough — with `the GITHUB_TOKEN entry has no value; nothing was proven`.
@@ -860,7 +865,13 @@ The guard is `typeof entry.value !== 'string' || entry.value.trim() === ''`, not
 a conversion: `String(...)` would turn a JSON `0`, `false`, `{}` or `[1]` into
 `'0'`, `'false'`, `'[object Object]'` or `'1'`, all non-blank, and those reach
 `probe(...)` as unauthenticated requests GitHub answers `401` — as does
-`probe('')` for a blank string — which is the very pair the proof rests on.
+`probe('')` for a blank string — which is the very pair the proof rests on. A
+**padded** old value is refused the same way: `'  tok  '` is still a non-blank
+string, `probe(...)` sends the stored bytes exactly as stored, and the reply is
+an unauthenticated `401` that pairs with the new value's `200` — the proof forged
+again. The check is `previous !== previous.trim()` and the message is
+`the GITHUB_TOKEN entry has whitespace around its value; nothing was proven`;
+repairing the value here would prove a credential the file does not hold.
 
 Exit codes of `npm run secret:scan`, the tool this section documents:
 
