@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 // ever written.
 
 const SCRIPT = fileURLToPath(new URL('../scripts/changelog.mjs', import.meta.url))
+const VERSION_SCRIPT = fileURLToPath(new URL('../scripts/version.mjs', import.meta.url))
 const PREVIOUS = '1.2.2'
 const PLANNED = '1.2.3'
 const PREVIOUS_DATE = '2026-11-11'
@@ -45,7 +46,10 @@ function fixture(): string {
     `${JSON.stringify({ name: 'fixture', version: PREVIOUS, packages: { '': { version: PREVIOUS } } }, null, 2)}\n`,
   )
   writeFileSync(join(dir, 'docker-compose.yml'), `services:\n  app:\n    image: fledge:${PREVIOUS}\n`)
-  writeFileSync(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n')
+  // A released section below `Unreleased`, so `scripts/version.mjs check` can be
+  // run on the same tree after a refused release (#1799): a half-applied release
+  // moves the newest section ahead of package.json and that check goes red.
+  writeFileSync(join(dir, 'CHANGELOG.md'), `# Changelog\n\n## [Unreleased]\n\n## [${PREVIOUS}] \u2014 ${PREVIOUS_DATE}\n`)
   writeFileSync(join(dir, 'changelog.d', 'fixture.added.md'), 'A fixture fragment.\n')
   writeFileSync(join(dir, 'README.md'), README)
   writeFileSync(join(dir, 'README.zh.md'), README_ZH)
@@ -144,6 +148,121 @@ test('the release writer leaves the READMEs alone when the version is already pl
     assert.equal(result.status, 0, `the release of an already-planned version exited ${result.status}: ${result.stderr}`)
     assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), README, 'README.md moved although the version did not')
     assert.equal(readFileSync(join(dir, 'README.zh.md'), 'utf8'), README_ZH, 'README.zh.md moved although the version did not')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// #1799: `release()` wrote `CHANGELOG.md` and deleted every fragment *before*
+// `bumpVersions()` read the two README status lines, so a README it could not
+// rewrite left the fragments gone, the changelog a version ahead of
+// `package.json` and the failure line claiming "nothing was written". The three
+// cases below are the ones that path never had: every refusal happens before the
+// first write, the fragments survive it, and a rerun reports the same cause
+// instead of `no fragments to release`.
+function treeBytes(dir: string): Record<string, string> {
+  const files: Record<string, string> = {}
+  for (const name of ['package.json', 'package-lock.json', 'docker-compose.yml', 'CHANGELOG.md', 'README.md', 'README.zh.md']) {
+    files[name] = readFileSync(join(dir, name), 'utf8')
+  }
+  for (const name of readdirSync(join(dir, 'changelog.d')).sort()) {
+    files[`changelog.d/${name}`] = readFileSync(join(dir, 'changelog.d', name), 'utf8')
+  }
+  return files
+}
+
+function runRelease(dir: string, args: string[] = [PLANNED, '--date', PLANNED_DATE]) {
+  return spawnSync(process.execPath, [SCRIPT, 'release', ...args], { cwd: dir, encoding: 'utf8' })
+}
+
+test('a release that cannot rewrite a README status line writes nothing', () => {
+  const dir = fixture()
+  try {
+    // The status line disappears the way it does in real life: a format change or
+    // a translation drift. `scripts/changelog.mjs` still has to refuse before the
+    // first write, because the caller reads exit 1 as "this run did nothing".
+    writeFileSync(join(dir, 'README.md'), '# Fixture\n\nNo status line here.\n')
+    const before = treeBytes(dir)
+    const first = runRelease(dir)
+    assert.notEqual(first.status, 0, `a release with no status line in README.md exited ${String(first.status)}`)
+    assert.match(first.stderr, /README\.md/, 'the refusal names the README it cannot rewrite')
+    assert.match(first.stderr, /nothing was written/, 'the refusal still claims nothing was written')
+    assert.deepEqual(
+      treeBytes(dir),
+      before,
+      'the refused release changed the tree, so "nothing was written" is false: CHANGELOG.md, ' +
+        'changelog.d/ and the version files must be byte-identical after a refusal',
+    )
+
+    const version = spawnSync(process.execPath, [VERSION_SCRIPT, 'check'], { cwd: dir, encoding: 'utf8' })
+    assert.equal(version.status, 0, `scripts/version.mjs check is red after the refusal: ${version.stderr}`)
+    assert.match(version.stdout, /version: 1\.2\.2 ok/, 'the tree still names the release it started from')
+
+    const second = runRelease(dir)
+    assert.notEqual(second.status, 0, 'the rerun has to refuse as well')
+    assert.match(second.stderr, /README\.md/, 'the rerun has to report the cause, not a side effect of the damage')
+    assert.doesNotMatch(
+      second.stderr,
+      /no fragments to release/,
+      'the rerun fell into the destroyed-directory path instead of naming the file it cannot rewrite',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('every README status line shape a release cannot rewrite is refused before the first write', () => {
+  // The class, not the message: no line at all, a line with nothing after the
+  // marker, and a line whose version token cannot be read. `rewriteStatusLine`
+  // returns null for all three, and the release must refuse before it writes on
+  // all three (#1799).
+  const shapes: Array<[string, string]> = [
+    ['no line', '# Fixture\n\nNo status line here.\n'],
+    ['blank line', `# Fixture\n\n> **Status:**\n\nSome prose.\n`],
+    ['unreadable version', `# Fixture\n\n> **Status:** latest release (${PREVIOUS_DATE}).\n`],
+  ]
+  for (const [label, readme] of shapes) {
+    const dir = fixture()
+    try {
+      writeFileSync(join(dir, 'README.md'), readme)
+      const before = treeBytes(dir)
+      const run = runRelease(dir)
+      assert.notEqual(run.status, 0, `${label}: the release exited ${String(run.status)} instead of refusing`)
+      assert.match(run.stderr, /README\.md/, `${label}: the refusal has to name the README it cannot rewrite`)
+      assert.deepEqual(treeBytes(dir), before, `${label}: the refused release changed the tree`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('a release that cannot rewrite the compose image line writes nothing', () => {
+  const dir = fixture()
+  try {
+    writeFileSync(join(dir, 'docker-compose.yml'), 'services:\n  app:\n    build: .\n')
+    const before = treeBytes(dir)
+    const run = runRelease(dir)
+    assert.notEqual(run.status, 0, `a release with no compose image line exited ${String(run.status)}`)
+    assert.match(run.stderr, /docker-compose\.yml/, 'the refusal names the compose file it cannot rewrite')
+    assert.deepEqual(
+      treeBytes(dir),
+      before,
+      'the refused release changed the tree: the compose image line is checked before the first write, ' +
+        'so the changelog, the fragments and the version files must all survive',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('--dry-run prints the planned section and writes nothing', () => {
+  const dir = fixture()
+  try {
+    const before = treeBytes(dir)
+    const run = runRelease(dir, [PLANNED, '--date', PLANNED_DATE, '--dry-run'])
+    assert.equal(run.status, 0, `--dry-run exited ${String(run.status)}: ${run.stderr}`)
+    assert.match(run.stdout, /## \[1\.2\.3\]/, '--dry-run prints the section it would add')
+    assert.deepEqual(treeBytes(dir), before, '--dry-run touched the tree')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

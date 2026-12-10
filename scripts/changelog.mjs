@@ -77,41 +77,64 @@ function arg(name, fallback) {
   return process.argv[index + 1] ?? fallback
 }
 
-function bumpVersions(version, date) {
+function refuse(message) {
+  console.error(`changelog: ${message}; nothing was written`)
+  process.exit(1)
+}
+
+function parseJson(file, raw) {
+  try {
+    return JSON.parse(String(raw))
+  } catch {
+    refuse(`${file} is not valid JSON`)
+  }
+}
+
+// #1799: every refusal a release can produce is decided here, by reading only,
+// before the caller writes anything. `release()` used to write `CHANGELOG.md` and
+// delete every fragment first and call this routine afterwards, so a README it
+// could not rewrite destroyed `changelog.d/` and moved the newest changelog
+// section a version ahead of `package.json` while printing "nothing was written".
+// The same routine returned nothing; it now returns the exact writes to apply,
+// and `release()` applies them before it removes a single fragment.
+function planBump(version, date) {
   const pkgRaw = readFileSync('package.json', 'utf8')
-  const previous = String(JSON.parse(pkgRaw).version ?? '')
-  if (previous === version) return
-  // #348: both README status lines belong to the release tree, because the suite
-  // the release pull request lands with requires them to name the version in
-  // package.json. Check them before the first write, so a README this routine
-  // cannot rewrite fails the run with the file named instead of leaving a
-  // half-bumped tree that no green check can describe.
+  const previous = String(parseJson('package.json', pkgRaw).version ?? '')
+  if (!/^\d+\.\d+\.\d+$/.test(previous)) {
+    refuse(`package.json has no version like "1.2.3" (it reads ${JSON.stringify(previous)})`)
+  }
+  // Bumping to the version the tree already names stays a no-op, as it always was:
+  // the READMEs and the version files are left untouched and only the changelog
+  // section and the fragments move.
+  if (previous === version) return []
+  const escaped = previous.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const versionField = new RegExp(`"version":\\s*"${escaped}"`)
+  if (!versionField.test(pkgRaw)) {
+    refuse(`package.json names ${JSON.stringify(previous)} but has no "version" field carrying it`)
+  }
   const readmes = STATUS_FILES.map((file) => ({ file, marker: STATUS_MARKERS[file], text: readFileSync(file, 'utf8') }))
   for (const entry of readmes) {
     if (rewriteStatusLine(entry.text, entry.marker, version, date) === null) {
-      console.error(`changelog: ${entry.file} has no status line starting with ${JSON.stringify(entry.marker)}; nothing was written`)
-      process.exit(1)
+      refuse(`${entry.file} has no status line starting with ${JSON.stringify(entry.marker)}`)
     }
   }
-  const escaped = previous.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  writeFileSync('package.json', pkgRaw.replace(new RegExp(`"version":\\s*"${escaped}"`), `"version": "${version}"`))
   const lockRaw = readFileSync('package-lock.json', 'utf8')
+  parseJson('package-lock.json', lockRaw)
+  const composeRaw = readFileSync('docker-compose.yml', 'utf8')
+  if (!/(image:\s*fledge:)[^\s]+/.test(composeRaw)) {
+    refuse('docker-compose.yml has no "image: fledge:<version>" line')
+  }
   let seen = 0
-  const next = lockRaw.replace(new RegExp(`"version":\\s*"${escaped}"`, 'g'), (match) => {
+  const lockNext = lockRaw.replace(new RegExp(`"version":\\s*"${escaped}"`, 'g'), (match) => {
     seen += 1
     return seen <= 2 ? `"version": "${version}"` : match
   })
-  writeFileSync('package-lock.json', next)
-  const compose = readFileSync('docker-compose.yml', 'utf8').replace(/(image:\s*fledge:)[^\s]+/, `$1${version}`)
-  writeFileSync('docker-compose.yml', compose)
-  // The status lines take the version this function just wrote into package.json,
-  // not the argument: one source, so a replacement that did not land cannot leave
-  // the READMEs a release ahead of the file the suite compares them against.
-  const written = String(JSON.parse(readFileSync('package.json', 'utf8')).version ?? '')
-  for (const entry of readmes) {
-    const line = rewriteStatusLine(entry.text, entry.marker, written, date)
-    if (line !== null) writeFileSync(entry.file, line)
-  }
+  return [
+    { file: 'package.json', text: pkgRaw.replace(versionField, `"version": "${version}"`) },
+    { file: 'package-lock.json', text: lockNext },
+    { file: 'docker-compose.yml', text: composeRaw.replace(/(image:\s*fledge:)[^\s]+/, `$1${version}`) },
+    ...readmes.map((entry) => ({ file: entry.file, text: rewriteStatusLine(entry.text, entry.marker, version, date) })),
+  ]
 }
 
 function release() {
@@ -146,9 +169,13 @@ function release() {
     console.log(next)
     return
   }
+  // #1799: plan first, write second, remove fragments last. A tree this release
+  // cannot finish is refused on a read, so the fragments it would have folded are
+  // still on disk for the next attempt and `version.mjs check` stays green.
+  const bump = planBump(version, date)
   writeFileSync(CHANGELOG, next)
+  for (const write of bump) writeFileSync(write.file, write.text)
   for (const fragment of list) unlinkSync(join(DIR, fragment.name))
-  bumpVersions(version, date)
   console.log(`changelog: released ${version} (${list.length} fragments); versions bumped to ${version}`)
 }
 
