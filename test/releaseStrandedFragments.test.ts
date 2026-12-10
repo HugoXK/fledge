@@ -496,3 +496,16 @@ test('a re-run of one tag posts no second line on #80', () => {
   assert.doesNotMatch(run.commands, /^issue comment /m, 'no comment when the marker is the last line on the issue')
   assert.match(run.summary, /already commented/, 'the summary says why nothing was posted')
 })
+
+// #1808: a fragment body is the author's prose, so the release must not read `$`
+// patterns in it. `String.replace` with a string replacement substitutes `$&`
+// (the matched `## [Unreleased]` header) and collapses `$$` to `$`, and the
+// release deletes the fragments afterwards, so the mangled text is the only copy.
+test('#1808: a release publishes "$&" and "$$" in a fragment body literally', () => {
+  const body = 'The quota page now prints the matched text as $& and the literal dollar as $$ in one sentence.'
+  const tree = fixture({ fragments: { '999.fixed.md': body } })
+  const released = runChangelog(tree.dir, ['release', '0.9.9', '--date', '2026-12-10', '--dry-run'])
+  assert.equal(released.status, 0, released.stderr)
+  assert.ok(released.stdout.includes(`- ${body}`), released.stdout)
+  assert.ok(!released.stdout.includes('- The quota page now prints the matched text as ## [Unreleased]'), 'the header must not be substituted into the entry')
+})

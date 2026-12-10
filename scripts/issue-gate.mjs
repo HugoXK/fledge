@@ -45,8 +45,9 @@
 // check broke"; folding them together would make an outage look like a verdict.
 //
 // Exit 9 exists because "unreadable" and "absent" are different facts: a line
-// that starts `Issue-review:` but names another issue, a hash that is not 12 hex
-// or a missing slot is refused and its comment id is printed, instead of being
+// that starts `Issue-review:` but names another issue, a hash that is neither 12
+// lowercase hex nor a longer spelling whose first 12 match the live body (#1809),
+// or a missing slot, is refused and its comment id is printed, instead of being
 // skipped while an older verdict answers. It only fires when that line is the
 // newest claim — a readable verdict after it is the newer conclusion.
 //

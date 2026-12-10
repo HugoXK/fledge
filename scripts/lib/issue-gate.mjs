@@ -13,10 +13,12 @@
 // tell that apart from a verdict.
 
 import { readFileSync } from 'node:fs'
-import { trimmedSuffix } from './issue-body-hash.mjs'
+import { matchBodyForms, trimmedSuffix } from './issue-body-hash.mjs'
 import { anchorsOf, lastLineOf, pinOf, resolvePath, staleFound } from './issue-anchor.mjs'
 
-const VERDICT = /^Issue-review: (PASS|CHANGES) at issue #(\d+) body ([0-9a-f]{12})$/
+// The hash is read as a token and matched by `matchBodyForms`, which is the one
+// place that knows a longer spelling is the same claim (#1809).
+const VERDICT = /^Issue-review: (PASS|CHANGES) at issue #(\d+) body (\S+)$/
 const MAX_PAGES = 100
 
 function nextPage(link) {
@@ -146,7 +148,18 @@ export async function judgeIssue({ api, repo, issueNumber, hash, policyPath = '.
         claims.push({ unreadable: String(comment?.id ?? 'unknown') })
         continue
       }
-      const verdict = { kind: match[1], hash: match[3], login: String(comment?.user?.login ?? '') }
+      const token = match[3]
+      const atLive = matchBodyForms(hashes, token)
+      // #1809: a 12-hex token that names another body is a readable claim about
+      // an older body, which `stale-pass` decides below. Any other shape — a
+      // longer spelling that does not begin with the live digest, a non-hex
+      // character, a short token — is unreadable: a refused spelling must never
+      // be read as an absent verdict.
+      if (atLive === null && !/^[0-9a-f]{12}$/.test(token)) {
+        claims.push({ unreadable: String(comment?.id ?? 'unknown') })
+        continue
+      }
+      const verdict = { kind: match[1], hash: atLive?.hash ?? token, form: atLive?.form ?? null, login: String(comment?.user?.login ?? '') }
       verdicts.push(verdict)
       claims.push({ readable: verdict })
     }
@@ -186,14 +199,9 @@ export async function judgeIssue({ api, repo, issueNumber, hash, policyPath = '.
 
   // The latest verdict at the live body decides, whoever wrote it — a later
   // refusal beats an earlier approval, which is what makes the Lead's rule safe.
-  // A verdict matches if it names either form; the form it named is carried so
-  // every line that matched can say which one it was.
-  const atBody = verdicts
-    .map((verdict) => {
-      const form = verdict.hash === hashes.raw ? 'raw' : verdict.hash === hashes.trimmed ? 'trimmed' : null
-      return form === null ? null : { ...verdict, form }
-    })
-    .filter((verdict) => verdict !== null)
+  // The form a verdict named was decided beside the hash it read (#1809), so the
+  // machine lines print the 12-digit form whatever the author spelled.
+  const atBody = verdicts.filter((verdict) => verdict.form !== null)
   const latestAtBody = atBody.at(-1)
   if (latestAtBody !== undefined) {
     if (latestAtBody.login !== requiredPass) {

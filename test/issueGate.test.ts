@@ -745,3 +745,33 @@ test('#1798: a list that fits in the cap still reads its newest verdict', async 
   assert.equal(result.code, 4)
   assert.equal(result.stdout, `issue-gate: changes #76 ${hash}\n`)
 })
+
+// --- #1809: a longer digest that begins with the live one is the same claim ---
+test('#1809: a 13- to 64-hex digest whose first 12 match the live body is a PASS', async () => {
+  const body = 'Goal: read a longer spelling of the same digest.\n'
+  const hash = bodyHash(body)
+  const longer = `${hash}${'ab'.repeat(26)}`
+  assert.equal(longer.length, 64)
+
+  const sixteen = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash: `${hash}${'c0de'}`, login: 'HugoXK-bot' })] })
+  assert.equal(sixteen.code, 0)
+  assert.equal(sixteen.stdout, `issue-gate: ok #76 ${hash}\n`)
+
+  const sixtyFour = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash: longer, login: 'HugoXK-bot' })] })
+  assert.equal(sixtyFour.code, 0)
+  assert.equal(sixtyFour.stdout, `issue-gate: ok #76 ${hash}\n`)
+})
+
+test('#1809: a longer digest that does not begin with the live one is unreadable', async () => {
+  const body = 'Goal: refuse a digest that names another body.\n'
+  const other = bodyHash('A different body.\n')
+  assert.notEqual(other, bodyHash(body))
+
+  const disagrees = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash: `${other}ffff`, login: 'HugoXK-bot' })] })
+  assert.equal(disagrees.code, 9)
+  assert.match(disagrees.stdout, /^issue-gate: unreadable-verdict #76 comment /m)
+
+  const stray = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash: `${bodyHash(body)}ffffg`, login: 'HugoXK-bot' })] })
+  assert.equal(stray.code, 9)
+  assert.match(stray.stdout, /^issue-gate: unreadable-verdict #76 comment /m)
+})

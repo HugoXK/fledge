@@ -17,4 +17,5 @@ export declare function hashBody(body: string): string
 export declare function rstripBody(body: string): string
 export declare function bodyHashes(body: string): BodyHashes
 export declare function matchBodyHash(body: string, hash: string): BodyHashMatch | null
+export declare function matchBodyForms(forms: BodyHashes, hash: string): BodyHashMatch | null
 export declare function trimmedSuffix(form: BodyHashForm): string
