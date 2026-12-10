@@ -12,7 +12,11 @@ const REF = /^#([1-9]\d*)$/
 // #1768: GitHub closes a card on `Fixes`, `Closes` and `Resolves`, in any case.
 // Reading only `Fixes` meant a body like `Fixes #1\nCloses #2` passed the gate as
 // one card while the merge closed two — the second close was unpoliced.
-const CLOSING_LINE = /(^|\n)[ \t]*(fixes|closes|resolves)\b([^\n]*)/gi
+// #1794: GitHub also closes on the singular and the past tense, nine forms in all
+// (`close`/`closed`/`closes`, `fix`/`fixed`/`fixes`, `resolve`/`resolved`/`resolves`).
+// Reading three of them meant `Fixes #1\nFix #2` still tied one card to the gate
+// while the merge closed two.
+const CLOSING_LINE = /(^|\n)[ \t]*(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b([^\n]*)/gi
 // #1787: the header follows the closing keyword's case rule. `Bundle:` matched
 // case-sensitively while `Fixes` did not, so a body written `bundle: #1, #2` was
 // read as having no header at all: the gate refused it for a line that was right

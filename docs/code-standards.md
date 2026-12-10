@@ -177,7 +177,11 @@ design and must keep blocking — deleting it would let a stale green stand.
 these shapes, each at the start of a line:
 
 - `Fixes #N` — the pull request closes that issue. GitHub reads this itself at
-  merge time; the gate only accepts it.
+  merge time; the gate only accepts it. GitHub closes on nine spellings, and the
+  gate reads the same nine: `close`, `closed`, `closes`, `fix`, `fixed`, `fixes`,
+  `resolve`, `resolved`, `resolves`, in any case and at the start of a line. A
+  form the gate misses is a close it never policed: `Fixes #1` beside `Fix #2`
+  would tie one card to the gate and close two at merge (#1794).
 - `Part of #N` or `Refs #N` — the pull request is one slice of an epic and closes
   nothing. The success line says so, so the reader can tell the two apart:
   `pr-lint: ok (#603, T3, 10 files; tracks #546, closes nothing)`.

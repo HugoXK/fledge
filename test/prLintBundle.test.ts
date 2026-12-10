@@ -329,6 +329,38 @@ test('#1768: a card named twice across two keywords is still refused', () => {
   assert.match(parsed.errors.join(' '), /more than once/)
 })
 
+// --- #1794: the nine forms GitHub closes on ---------------------------------
+//
+// #1768 widened `Fixes` to `Closes`/`Resolves` but left the singular and the past
+// tense out. GitHub closes on all nine, so a body writing `Fixes #1` and `Fix #2`
+// tied one card to the gate and closed two at merge: the second card carried no
+// PASS, no area check and no cross-PR uniqueness check.
+test('#1794: every inflected closing keyword is a closing keyword', () => {
+  const forms = ['close', 'closed', 'closes', 'fix', 'fixed', 'fixes', 'resolve', 'resolved', 'resolves']
+  for (const form of forms) {
+    const spellings = [form, form.toUpperCase(), form[0]!.toUpperCase() + form.slice(1)]
+    for (const spelling of spellings) assert.deepEqual(parseClosingRefs(`${spelling} #7`).refs, [7], spelling)
+  }
+})
+
+test('#1794: Fixes #1 and Fix #2 are two cards, so the bundle header is required', async () => {
+  assert.deepEqual(parseClosingRefs('Fixes #1\nFix #2').refs, [1, 2])
+  const cards = new Map<number, Card>([
+    [1, passed('card one')],
+    [2, passed('card two')],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1\nFix #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /a 2-card bundle needs a "Bundle:" line: #1, #2/)
+})
+
+test('#1794: prose and a bare keyword keep their old meaning', () => {
+  assert.equal(parseClosingRefs('Fixes the flaky test by writing it first').present, false)
+  assert.equal(parseClosingRefs('Fixed this by hand').present, false)
+  assert.match(parseClosingRefs('Fix #').errors.join(' '), /a "Fix" line names no card/)
+  assert.match(parseClosingRefs('Closed #01').errors.join(' '), /a "Closed" ref cannot carry a leading zero/)
+})
+
 test('#1768: a refusal names the keyword the body used', () => {
   assert.match(parseClosingRefs('Closes #01').errors.join(' '), /a "Closes" ref cannot carry a leading zero/)
   assert.match(parseClosingRefs('Resolves #').errors.join(' '), /a "Resolves" line names no card/)
