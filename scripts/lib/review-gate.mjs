@@ -70,13 +70,35 @@ const FENCE = /^\s*```/
 // word. Prose that mentions a CLI ("I did not run npm today") and an API call
 // (`GET /repos/...`) do not count, while a bare `- npm ci`, a backticked
 // command and a `$ <cmd>` line do.
+// #1819: a step may carry env assignments ahead of the command
+// (`TMPDIR=/tmp/x npx tsx --test …`). A leading `NAME=value` token and an
+// `env` wrapper are position, not prose, so they are stripped before the
+// COMMAND_FIRST test. Only a shell name is an assignment — `--flag=1` and
+// `$(pwd)` stay in place — and the strip runs before the command test, so
+// `- TMPDIR=/tmp/x review-gate` is still prose, not a command.
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=\S*/
+function stripEnvPrefix(text) {
+  let rest = text
+  if (/^env(?:\s|$)/.test(rest)) {
+    rest = rest.slice(3).trim()
+    while (/^-\S+/.test(rest)) rest = rest.replace(/^-\S+\s*/, '')
+  }
+  for (;;) {
+    const match = ASSIGNMENT.exec(rest)
+    if (match === null) return rest
+    rest = rest.slice(match[0].length).trim()
+  }
+}
+
 function ranCommand(text) {
-  const first = String(text)
-    .trim()
-    .replace(/^[-*]\s+/, '')
-    .replace(/^`+/, '')
-    .replace(/^\$\s+/, '')
-    .trim()
+  const first = stripEnvPrefix(
+    String(text)
+      .trim()
+      .replace(/^[-*]\s+/, '')
+      .replace(/^`+/, '')
+      .replace(/^\$\s+/, '')
+      .trim(),
+  )
   return COMMAND_FIRST.test(first)
 }
 

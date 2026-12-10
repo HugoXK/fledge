@@ -1603,6 +1603,28 @@ test('hasRan counts an unmarked command and a bare $ command', () => {
   assert.equal(hasRan(['Ran:', '$ npm run check', '', 'Not run: Docker image'].join('\n')), true)
 })
 
+test('hasRan counts a step that begins with an env assignment', () => {
+  const body = ['Ran:', '- `TMPDIR=/tmp/x npx tsx --test test/a.test.ts` - pass', '', 'Not run: Docker image'].join('\n')
+  assert.equal(hasRan(body), true)
+})
+
+test('hasRan counts several assignments and an env wrapper', () => {
+  assert.equal(hasRan(['Ran:', '- A=1 B=2 npm test', '', 'Not run: Docker image'].join('\n')), true)
+  assert.equal(hasRan(['Ran:', '- env TMPDIR=/tmp/x node x.mjs', '', 'Not run: Docker image'].join('\n')), true)
+  assert.equal(hasRan(['Ran:', '- env -i TMPDIR=/tmp/x node x.mjs', '', 'Not run: Docker image'].join('\n')), true)
+})
+
+test('hasRan still refuses a step that is only an assignment', () => {
+  for (const step of ['- TMPDIR=/tmp/x review-gate', '- FOO=bar', '- X=1', '- env', '- env -i']) {
+    assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), false, step)
+  }
+})
+
+test('hasRan does not read a flag or a substitution as an assignment', () => {
+  assert.equal(hasRan(['Ran:', '- --flag=1 npm test', '', 'Not run: Docker image'].join('\n')), false)
+  assert.equal(hasRan(['Ran:', '- $(pwd)/npm test', '', 'Not run: Docker image'].join('\n')), false)
+})
+
 test('hasRan counts a fenced command', () => {
   const body = ['Ran:', '```', 'npm ci', '```', '', 'Not run: Docker image'].join('\n')
   assert.equal(hasRan(body), true)
