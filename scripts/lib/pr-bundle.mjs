@@ -7,12 +7,18 @@
 // request claims to close together). Nothing here touches the network; the
 // per-card verdict and the cross-PR inventory are the caller's work.
 
+// #1793: one body, one fence reader. `scripts/lib/pr-body.mjs` owns the
+// CommonMark scan (`unfenced`, container prefixes, unterminated fences), so a
+// quoted grammar block is code here exactly where it is code for `Ran:`.
+import { proseOnly } from './pr-body.mjs'
+
 /** A ref is `#` and digits with no leading zero, so one card has one spelling. */
 const REF = /^#([1-9]\d*)$/
-// #1768: GitHub closes a card on `Fixes`, `Closes` and `Resolves`, in any case.
-// Reading only `Fixes` meant a body like `Fixes #1\nCloses #2` passed the gate as
-// one card while the merge closed two — the second close was unpoliced.
-const CLOSING_LINE = /(^|\n)[ \t]*(fixes|closes|resolves)\b([^\n]*)/gi
+// #1768/#1794: GitHub closes a card on all nine inflections of close, fix and
+// resolve, in any case. Reading only the three plural forms meant a body like
+// `Fixes #1\nFix #2` passed the gate as one card while the merge closed two —
+// the second close was unpoliced.
+const CLOSING_LINE = /(^|\n)[ \t]*(fix(?:es|ed)?|close[sd]?|resolve[sd]?)\b([^\n]*)/gi
 // #1787: the header follows the closing keyword's case rule. `Bundle:` matched
 // case-sensitively while `Fixes` did not, so a body written `bundle: #1, #2` was
 // read as having no header at all: the gate refused it for a line that was right
@@ -20,19 +26,6 @@ const CLOSING_LINE = /(^|\n)[ \t]*(fixes|closes|resolves)\b([^\n]*)/gi
 // captured so a refusal quotes the word the author typed.
 const BUNDLE_LINE = /(^|\n)[ \t]*(bundle):[ \t]*([^\n]*)/gi
 const CARD_IN_TEXT = /#(\d+)\b/g
-const FENCED = /^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[^\n]*$/gm
-const INDENTED = /^(?: {4}|\t).*$/gm
-const INLINE_CODE = /`[^`\n]*`/g
-
-/**
- * The body without code. A doc block that quotes the grammar — including the
- * `Bundle:` example this repository teaches — is not a claim, and neither is a
- * sentence that opens with the word `Fixes` in prose. Parsing the prose keeps
- * the gate additive: it reacts to the grammar, not to English.
- */
-function proseOnly(body) {
-  return body.replace(FENCED, '').replace(INDENTED, '').replace(INLINE_CODE, '')
-}
 
 export const BUNDLE_MAX = 6
 

@@ -7,7 +7,7 @@
 
 import { appendFileSync, readFileSync } from 'node:fs'
 import { mechanicalRelease } from './lib/mechanical-release.mjs'
-import { checkBody, isDependabotBump } from './lib/pr-body.mjs'
+import { checkBody, isDependabotBump, proseOnly } from './lib/pr-body.mjs'
 import { incompleteList, paginate } from './lib/review-gate.mjs'
 import { bundleMismatch, parseBundle, parseClosingRefs } from './lib/pr-bundle.mjs'
 import { judgeIssue } from './lib/issue-gate.mjs'
@@ -118,14 +118,32 @@ const POLICY = await loadPolicy(String(pr.base?.ref ?? 'main'))
 // absurdity guard, and the completeness check below proves the list whole against
 // the count the pull request reports. One reader, so the two checks cannot drift.
 
-const INVESTIGATE_PATH = /(^|\n)\s*(No-issue|Investigates)\s*:/i
+const INVESTIGATE_PATH = /(^|\n)[ \t]*(No-issue|Investigates)[ \t]*:[ \t]*([^\n]*)/gi
 // How a PR ties itself to an issue, without inventing a close: every `Fixes #N`
 // closes a card (the set parser in `scripts/lib/pr-bundle.mjs` owns that
 // reading), `Part of #N` and `Refs #N` say the PR is one slice of an epic and
 // closes nothing, and `No-issue:`/`Investigates:` say there is no issue. GitHub
 // reads `Fixes` itself at merge time, so nothing may infer a close from a
 // tracking reference; `#\d+\b` keeps `Part of #544x` out.
-const TRACKING_REF = /(^|\n)\s*(?:Part of|Refs) #(\d+)\b/
+const TRACKING_REF = /(^|\n)[ \t]*(?:Part of|Refs) #(\d+)\b/
+
+// #1795: the shape is `No-issue: <reason>`; the reason is the whole point, so an
+// empty one is refused. One non-whitespace character is a reason — the gate does
+// not judge how good it is. The word is captured as written so a refusal quotes
+// the author's line.
+function readInvestigate(text) {
+  const claims = []
+  for (const match of text.matchAll(INVESTIGATE_PATH)) {
+    const word = `${match[2] ?? ''}:`
+    claims.push({
+      word,
+      line: `${match[2] ?? ''}:${match[3] ?? ''}`,
+      reason: (match[3] ?? '').trim(),
+    })
+  }
+  return { present: claims.some((claim) => claim.reason !== ''), empty: claims.filter((claim) => claim.reason === '') }
+}
+
 const DOCS_GROUPS = [
   { match: /^src\/(auth|users|email)\//, docs: ['docs/security.md'] },
   { match: /^src\/gateway\//, docs: ['docs/quota.md'] },
@@ -158,9 +176,17 @@ const mechanical = mechanicalRelease({ branch: pr.head?.ref, title: pr.title, fi
 
 const errors = checkBody(body, POLICY, String(pr.user?.login ?? ''))
 
+// #1793: every reference rule reads the body through the one fence view in
+// `pr-body.mjs`, so a quoted `Fixes #N`, `Refs #N` or `Large-PR:` is code for all
+// of them, and a list continuation line is prose for all of them.
+const prose = proseOnly(body)
 const closing = parseClosingRefs(body)
 const bundle = parseBundle(body)
-const trackingRef = TRACKING_REF.exec(body)
+const investigate = readInvestigate(prose)
+for (const claim of investigate.empty) {
+  errors.push(`the ${JSON.stringify(claim.word)} line needs a reason after the colon: ${JSON.stringify(claim.line)}`)
+}
+const trackingRef = TRACKING_REF.exec(prose)
 errors.push(...closing.errors)
 // `Fixes` wins when both are present: the PR closes something and also belongs
 // to an epic, so the reader is told what it closes, not that it closes nothing.
@@ -169,7 +195,7 @@ const trackingNote = !closing.present && trackingRef !== null ? `; tracks #${tra
 // the body rules (author login plus the `Bumps ` first line, #982) exempts it
 // from the reference too. Every later rule — changelog, docs, size, tier — still
 // sees the paths, so a bump is judged there like any other pull request.
-if (!isDependabotBump(body, pr.user?.login) && !INVESTIGATE_PATH.test(body) && !closing.present && trackingRef === null) {
+if (!isDependabotBump(body, pr.user?.login) && !investigate.present && !closing.present && trackingRef === null) {
   errors.push('the PR body needs "Fixes #N", "Part of #N", "Refs #N", "No-issue:" or "Investigates:"')
 }
 
@@ -273,7 +299,7 @@ for (const group of mechanical.mechanical ? [] : DOCS_GROUPS) {
 // deletions count. `>` not `>=`.
 const changedFiles = Number(pr.changed_files ?? files.length)
 const changedLines = Number(pr.additions ?? 0) + Number(pr.deletions ?? 0)
-if (!mechanical.mechanical && (changedFiles > 20 || changedLines > 800) && !/(^|\n)\s*Large-PR\s*:/i.test(body)) {
+if (!mechanical.mechanical && (changedFiles > 20 || changedLines > 800) && !/(^|\n)\s*Large-PR\s*:/i.test(prose)) {
   errors.push(`a PR over 20 files or 800 changed lines needs a "Large-PR:" line (${String(changedFiles)} files, ${String(changedLines)} changed lines)`)
 }
 

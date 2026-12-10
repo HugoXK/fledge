@@ -48,7 +48,12 @@ function fenceText(line) {
   return line.replace(CONTAINER_PREFIX, '')
 }
 
-function unfenced(body) {
+// #1793: the one fence view every reference rule reads. `pr-lint` used to read
+// the same body three ways — this scanner for `Ran:`, one regex in
+// `pr-bundle.mjs`, and the raw body for the tracking/no-issue/size rules — so a
+// quoted `Fixes #N` was a claim in one place and code in another. Exporting the
+// scan makes the scanner, not the caller, the definition.
+export function unfenced(body) {
   const kept = []
   let fence = null
   for (const line of String(body ?? '').split(/\r?\n/)) {
@@ -71,6 +76,45 @@ function unfenced(body) {
     if (close !== null && close[1][0] === fence.char && close[1].length >= fence.length) fence = null
   }
   return kept.join('\n')
+}
+
+const INLINE_CODE = /`[^`\n]*`/g
+const LIST_ITEM = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)/
+
+// #1793: an indented run is code only where CommonMark opens a code block. It
+// cannot interrupt a paragraph, and a list item's continuation paragraph is
+// prose, so `     Fixes #5` four spaces in under a list is a claim GitHub acts
+// on. Only a run that follows a blank line, outside a list item, is code.
+function stripIndentedCode(text) {
+  const kept = []
+  let listContent = 0
+  let blankBefore = true
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') {
+      kept.push(line)
+      blankBefore = true
+      continue
+    }
+    const indent = /^[ \t]*/.exec(line)?.[0] ?? ''
+    const width = indent.includes('\t') ? indent.length * 4 : indent.length
+    const inList = listContent > 0 && width >= listContent
+    if (blankBefore && width >= 4 && !inList) {
+      blankBefore = false
+      continue
+    }
+    kept.push(line)
+    blankBefore = false
+    const item = LIST_ITEM.exec(line)
+    if (item !== null) listContent = item[1].length + item[2].length + item[3].length
+    else if (width === 0) listContent = 0
+  }
+  return kept.join('\n')
+}
+
+// The body as prose: fenced blocks and indented code blocks removed, then inline
+// code spans, which also quote a shape rather than state one.
+export function proseOnly(body) {
+  return stripIndentedCode(unfenced(body)).replace(INLINE_CODE, '')
 }
 
 export function hasRanSection(body) {

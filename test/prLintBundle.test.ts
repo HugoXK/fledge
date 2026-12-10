@@ -458,3 +458,78 @@ test('#1788: a readable bundle that shares a card is still refused as before', a
   assert.equal(code, 1)
   assert.match(output, /#9 already bundles #2/)
 })
+
+// --- #1794: GitHub closes on all nine inflections, so the gate reads all nine -
+//
+// `CLOSING_LINE` read only `fixes|closes|resolves`. A body that wrote `Fixes #1`
+// and `Fix #2` closed two cards at merge time while the gate counted one, so the
+// second close had no PASS check, no area check and no bundle header.
+test('#1794: every closing inflection GitHub honours is a closing line', () => {
+  const words = ['fix', 'fixes', 'fixed', 'close', 'closes', 'closed', 'resolve', 'resolves', 'resolved']
+  for (const word of words) {
+    for (const spelling of [word, word.toUpperCase(), `${word[0]?.toUpperCase() ?? ''}${word.slice(1)}`]) {
+      assert.deepEqual(parseClosingRefs(`${spelling} #7`), { refs: [7], errors: [], present: true }, spelling)
+    }
+  }
+})
+
+test('#1794: mixed inflections close in body order as one set', () => {
+  const parsed = parseClosingRefs('Fixes #1\nFix #2\nClosed #3\nResolved #4')
+  assert.deepEqual(parsed.refs, [1, 2, 3, 4])
+  assert.deepEqual(parsed.errors, [])
+})
+
+test('#1794: two cards closed through two inflections still need a Bundle: line', async () => {
+  const { code, output } = await lintWith(fixture(signed('Fixes #1\nFix #2'), new Map()))
+  assert.equal(code, 1)
+  assert.match(output, /2-card bundle needs a "Bundle:" line: #1, #2/)
+})
+
+test('#1794: both cards of a two-inflection body enter the per-card checks', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one', ['area:ci'])],
+    [2, { body: 'two', labels: ['area:ci'], verdicts: [] }],
+  ])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1\nFix #2', 'Bundle: #1, #2'), cards))
+  assert.equal(code, 1)
+  assert.match(output, /#2 in the bundle: issue-gate: no-pass #2/)
+})
+
+test('#1794: an inflected line with no readable card is still refused', () => {
+  assert.match(parseClosingRefs('Fixed #').errors.join(' '), /a "Fixed" line names no card/)
+  assert.match(parseClosingRefs('Closed #01').errors.join(' '), /a "Closed" ref cannot carry a leading zero/)
+})
+
+// --- #1793: one CommonMark fence reader decides every reference ------------
+//
+// `pr-lint` read one body three ways: `pr-body.mjs` scanned CommonMark for
+// `Ran:`, `pr-bundle.mjs` used a single regex, and the tracking, no-issue and
+// size rules read the raw body. A quoted `Fixes #N` counted as a claim in one
+// reader and as code in another.
+test('#1793: a closing ref inside an unterminated fence is not a claim', () => {
+  const body = 'Written-by: x\n\n```\nFixes #111\n'
+  assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
+})
+
+test('#1793: a Bundle: header inside an unterminated fence is not a header', () => {
+  const body = '```\nBundle: #1, #2\nFixes #1, #2\n'
+  assert.deepEqual(parseBundle(body), { present: false, refs: [], errors: [] })
+})
+
+test('#1793: a fence inside a block quote or a list item is still code', () => {
+  for (const body of ['> ```\n> Fixes #5\n> ```\n', '- ```\n  Fixes #5\n  ```\n']) {
+    assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false }, body)
+  }
+})
+
+test('#1793: a closing ref on a list continuation line is prose, not code', () => {
+  assert.deepEqual(parseClosingRefs('- the cards:\n    Fixes #5\n'), { refs: [5], errors: [], present: true })
+})
+
+test('#1793: a four-space line that continues a paragraph is prose, not an indented code block', () => {
+  assert.deepEqual(parseClosingRefs('this closes:\n    Fixes #5\n'), { refs: [5], errors: [], present: true })
+})
+
+test('#1793: a real indented code block at the start of the body is still code', () => {
+  assert.deepEqual(parseClosingRefs('\n    Fixes #5\n'), { refs: [], errors: [], present: false })
+})

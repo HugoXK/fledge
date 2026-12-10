@@ -26,6 +26,8 @@
 //   6  the gate could not run (arguments, policy, HTTP, no token)
 //   7  issue-gate: hold #<N> <hash>[ (trimmed)]
 //   8  issue-gate: stale-anchor #<N> <hash> ref=<path>:<line>[-<end>] found=<missing-path|last-line-<n>>
+//   9  issue-gate: unreadable-verdict #<N> comment <id>
+//  10  issue-gate: partial-verdicts #<N> pages=<n>
 //
 // `stale-anchor` is the second question the gate answers: a body can be the one
 // a PASS named and still cite a `path:line` that does not exist at the sha the
@@ -42,9 +44,19 @@
 // Exit 6 exists so a caller can tell "the card is blocked" apart from "the
 // check broke"; folding them together would make an outage look like a verdict.
 //
-// A verdict is a comment whose FIRST LINE is
-// `Issue-review: (PASS|CHANGES) at issue #<N> body <12-hex>` — a quoted line
-// further down the body is not a verdict. Only `requiredPass` from
+// Exit 9 exists because "unreadable" and "absent" are different facts: a line
+// that starts `Issue-review:` but names another issue, a hash that is not 12 hex
+// or a missing slot is refused and its comment id is printed, instead of being
+// skipped while an older verdict answers. It only fires when that line is the
+// newest claim — a readable verdict after it is the newer conclusion.
+//
+// Exit 10 is the page cap. The comment reader stops after 100 pages; if a
+// `rel="next"` link is still in hand, the newest verdict may be past it, and the
+// gate refuses rather than decide on a prefix. The line carries the page count.
+//
+// A verdict is a comment whose FIRST LINE, trimmed like the review gate trims
+// it, is `Issue-review: (PASS|CHANGES) at issue #<N> body <12-hex>` — a quoted
+// line further down the body is not a verdict. Only `requiredPass` from
 // .github/agent/review-policy.json may approve; the author of the body cannot.
 //
 // The known limit, stated rather than papered over: GitHub exposes no body-edit

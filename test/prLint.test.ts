@@ -805,3 +805,85 @@ test('a dependabot bump is still labelled against the tier its paths compute', a
     },
   )
 })
+
+// --- #1793: every reference rule reads the body through the same fence view --
+
+test('#1793: a tie that lives only inside an unclosed fence does not satisfy the reference rule', async () => {
+  const body = `Written-by: HugoXK\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker\n\n\`\`\`\nFixes #111\n`
+  await withFakeGitHub(state({ body, files: PR_PATHS }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1, 'a fenced quote must not land a PR with no card')
+    assert.match(result.stderr, /the PR body needs/)
+    assert.doesNotMatch(result.stderr, /Bundle:/)
+  })
+})
+
+test('#1793: a closed fence around the only tie is judged the same way', async () => {
+  const body = `Written-by: HugoXK\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker\n\n\`\`\`\nFixes #111\n\`\`\`\n`
+  await withFakeGitHub(state({ body, files: PR_PATHS }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /the PR body needs/)
+  })
+})
+
+test('#1793: a Refs line inside a fence does not count as a tracking reference', async () => {
+  const body = `Written-by: HugoXK\n\n\`\`\`\nRefs #540\n\`\`\`\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker\n`
+  await withFakeGitHub(state({ body, files: PR_PATHS }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /the PR body needs/)
+    assert.doesNotMatch(result.stdout, /tracks #540/)
+  })
+})
+
+test('#1793: a Large-PR: line inside a fence does not satisfy the size rule', async () => {
+  const files = Array.from({ length: 21 }, (_, index) => `scripts/file-${String(index)}.mjs`)
+  const body = `Written-by: HugoXK\n\nFixes #79\n\n\`\`\`\nLarge-PR: quoted from another body\n\`\`\`\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker\n`
+  await withFakeGitHub(state({ body, files, size: { changed_files: 21, additions: 10, deletions: 5 } }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /Large-PR:/)
+  })
+})
+
+test('#1793: a closing ref on a list continuation line is read as a close', async () => {
+  const body = `Written-by: HugoXK\n\n- cards this closes:\n    Fixes #544\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker\n`
+  await withFakeGitHub(state({ body, files: PR_PATHS }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /pr-lint: ok \(#7, T3, 2 files\)/)
+  })
+})
+
+// --- #1795: No-issue: and Investigates: need a reason after the colon -------
+//
+// The shape exists so a PR with no card says why. An empty reason reads like an
+// audit trail that was filled in and was not, so it is refused rather than kept.
+test('#1795: an empty or blank No-issue: or Investigates: reason is refused and quoted', async () => {
+  const cases: Array<[string, RegExp]> = [
+    ['No-issue:', /the "No-issue:" line needs a reason after the colon/],
+    ['No-issue:   ', /the "No-issue:" line needs a reason after the colon/],
+    ['no-issue:\t', /the "no-issue:" line needs a reason after the colon/],
+    ['Investigates:', /the "Investigates:" line needs a reason after the colon/],
+    ['INVESTIGATES:  ', /the "INVESTIGATES:" line needs a reason after the colon/],
+  ]
+  for (const [tie, message] of cases) {
+    await withFakeGitHub(state({ body: bodyWith(tie), files: PR_PATHS }), async (env) => {
+      const result = await runScript(lintScript, ['--pr', '7'], env)
+      assert.equal(result.code, 1, `${tie} must be refused`)
+      assert.match(result.stderr, message)
+      assert.match(result.stderr, /the PR body needs/, 'an empty reason must not satisfy the reference rule either')
+    })
+  }
+})
+
+test('#1795: one non-whitespace character after the colon is a reason', async () => {
+  for (const tie of ['No-issue: x', 'Investigates: 理由', 'no-issue:\tcleanup']) {
+    await withFakeGitHub(state({ body: bodyWith(tie), files: PR_PATHS }), async (env) => {
+      const result = await runScript(lintScript, ['--pr', '7'], env)
+      assert.equal(result.code, 0, `${tie}: ${result.stderr}`)
+      assert.match(result.stdout, /pr-lint: ok/)
+    })
+  }
+})
