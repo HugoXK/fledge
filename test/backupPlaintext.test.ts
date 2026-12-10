@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { Store } from '../src/db.js'
@@ -271,18 +271,29 @@ interface CheckedRun extends ChildResult {
   existedAtExit: boolean | null
 }
 
-function runWriter(args: string[], env: Record<string, string>, onClose?: (path: string) => void): Promise<CheckedRun> {
+function runWriter(args: string[], env: Record<string, string>, onClose?: (path: string) => void, onExit?: () => void): Promise<CheckedRun> {
   const child = spawn(process.execPath, [backupScript, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(env) })
+  const dirArg = args.indexOf('--backup-dir')
+  const backupDir = dirArg === -1 ? null : args[dirArg + 1] ?? null
   let stdout = ''
   let stderr = ''
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
   return new Promise((resolve) => {
+    // #1792: read at the moment this run ends, not after both end. `exit` is the
+    // process end; `close` waits for stdio to drain, and a concurrent `--keep 1`
+    // prune lands in that gap. The report itself can still arrive after `exit`
+    // (289 of 300 local runs saw it at `exit`), so the exit sample is the set of
+    // copies then on disk and the printed path is checked against that set.
+    let copiesAtExit: Set<string> | null = null
+    child.on('exit', () => {
+      copiesAtExit = backupDir === null ? null : new Set(names(backupDir))
+      onExit?.()
+    })
     child.on('close', (code, signal) => {
       const reported = /^backup=(.+)$/m.exec(stdout)?.[1] ?? null
-      // Read at the moment this run ends, not after both end: a later run
-      // pruning an older copy is the retention policy working, not this defect.
-      const existedAtExit = reported === null ? null : existsSync(reported)
+      const existedAtExit =
+        reported === null ? null : copiesAtExit === null ? existsSync(reported) : copiesAtExit.has(basename(reported))
       if (reported !== null) onClose?.(reported)
       resolve({ code, signal, stdout, stderr, reported, existedAtExit })
     })
@@ -412,4 +423,32 @@ test('two overlapping writers never report a copy that is gone and never crash',
     assertHonestRun(`round ${round}: the first writer`, a)
     assertHonestRun(`round ${round}: the second writer`, b)
   }
+})
+
+// #1792: the natural race is too narrow to assert anything (3/3 clean locally,
+// 1 in ~50 CI runs), so this test forces the window the fix is about: the prune
+// lands in the gap between the writer's `exit` and its `close`. Sampling at
+// `close` reads the retention policy's work as this writer's dishonesty every
+// run; sampling at `exit` reads the state the writer actually left.
+test('a prune that lands after exit is the retention policy, not a dishonest run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fledge-plaintext-'))
+  const dbPath = join(root, 'live', 'fledge.db')
+  const backupDir = join(root, 'backups')
+  seed(dbPath)
+  const args = ['--db', dbPath, '--backup-dir', backupDir, '--keep', '1']
+
+  const run = await runWriter(args, {}, undefined, () => {
+    for (const name of names(backupDir).filter((candidate) => candidate.startsWith('fledge-') && candidate.endsWith('.db'))) {
+      rmSync(join(backupDir, name), { force: true })
+    }
+  })
+
+  assert.equal(run.code, 0, run.stderr)
+  assert.equal(run.existedAtExit, true, 'the copy existed when this writer exited')
+  assert.deepEqual(
+    names(backupDir).filter((candidate) => candidate.startsWith('fledge-') && candidate.endsWith('.db')),
+    [],
+    'the test must leave the copy gone, or it proves nothing',
+  )
+  assertHonestRun('the pruned run', run)
 })
