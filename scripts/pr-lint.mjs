@@ -179,6 +179,8 @@ const errors = checkBody(body, POLICY, String(pr.user?.login ?? ''))
 // #1793: every reference rule reads the body through the one fence view in
 // `pr-body.mjs`, so a quoted `Fixes #N`, `Refs #N` or `Large-PR:` is code for all
 // of them, and a list continuation line is prose for all of them.
+// #1805: the two declarations are reference rules like those, so they read
+// `prose` too; read off the raw body, a quoted example satisfied the obligation.
 const prose = proseOnly(body)
 const closing = parseClosingRefs(body)
 const bundle = parseBundle(body)
@@ -281,14 +283,14 @@ if (bundle.present) {
 }
 
 const fragmentAdded = files.some((file) => file.status === 'added' && /^changelog\.d\/[^/]+\.(added|changed|deprecated|removed|fixed|security)\.md$/.test(file.filename))
-if (!mechanical.mechanical && paths.some((path) => path.startsWith('src/')) && !fragmentAdded && !/(^|\n)\s*Changelog-not-needed\s*:/i.test(body)) {
+if (!mechanical.mechanical && paths.some((path) => path.startsWith('src/')) && !fragmentAdded && !/(^|\n)\s*Changelog-not-needed\s*:/i.test(prose)) {
   errors.push('a src/ change needs a changelog.d fragment or "Changelog-not-needed:"')
 }
 
 for (const group of mechanical.mechanical ? [] : DOCS_GROUPS) {
   if (!paths.some((path) => group.match.test(path))) continue
   if (group.docs.some((doc) => paths.some((path) => covers(path, doc)))) continue
-  if (/(^|\n)\s*Docs-not-needed\s*:/i.test(body)) continue
+  if (/(^|\n)\s*Docs-not-needed\s*:/i.test(prose)) continue
   errors.push(`the changed module owns ${group.docs.join(' or ')}; update it or add "Docs-not-needed:"`)
 }
 

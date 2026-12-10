@@ -701,6 +701,50 @@ test('a Large-PR: line makes a 21-file PR pass, and it does not cap the size', a
   })
 })
 
+// --- the two declarations read the fence view, like Large-PR: (#1805) ------
+
+// The body the issue reproduced with: both declarations, either quoted in a
+// fence or stated in prose, and a `src/auth/` change that owns
+// `docs/security.md` and owes a changelog fragment.
+function declarationsBody(where: 'fence' | 'prose'): string {
+  const declarations = ['Docs-not-needed: the doc already says this', 'Changelog-not-needed: internal only']
+  return [
+    'Written-by: Fledge Platform Dev-1',
+    'Bot: Fledge Platform Dev-1',
+    '',
+    'Fixes #1803',
+    '',
+    'The refusal in #1794 quoted a body built like this:',
+    '',
+    ...(where === 'fence' ? ['```', ...declarations, '```'] : declarations),
+    '',
+    'Ran:',
+    '- `npm run check` — pass',
+    '',
+    'Not run: Docker image',
+    '',
+  ].join('\n')
+}
+
+test('a fenced Changelog-not-needed: and Docs-not-needed: satisfy neither rule', async () => {
+  const files = ['src/auth/session.ts']
+  await withFakeGitHub(state({ body: declarationsBody('fence'), files }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1, 'a fenced line is a quotation, not a declaration')
+    assert.match(result.stderr, /a src\/ change needs a changelog\.d fragment or "Changelog-not-needed:"/)
+    assert.match(result.stderr, /the changed module owns docs\/security\.md; update it or add "Docs-not-needed:"/)
+  })
+})
+
+test('the same two declarations in prose satisfy both rules', async () => {
+  const files = ['src/auth/session.ts']
+  await withFakeGitHub(state({ body: declarationsBody('prose'), files }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /pr-lint: ok/)
+  })
+})
+
 // --- the issue tie: closing, tracking, and neither (#602) ------------------
 
 const bodyWith = (tie: string): string =>
