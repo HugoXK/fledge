@@ -77,16 +77,34 @@ const FENCE = /^\s*```/
 // `$(pwd)` stay in place — and the strip runs before the command test, so
 // `- TMPDIR=/tmp/x review-gate` is still prose, not a command.
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=\S*/
+// #1832: `env` takes three options that consume the next word (`-u/--unset
+// NAME`, `-C/--chdir DIR`, `-S/--split-string STRING`), and a long form may carry
+// its argument in the same token (`--unset=FOO`). Deleting options without their
+// argument left `FOO` as the first token, so a real `env -u FOO npm test` was
+// refused. The wrapper is also re-examined after assignments now, because
+// `FOO=1 env npm test` is the same run in the other order.
+const ENV_ARG_OPTION = /^(?:-[uCS]|--(?:unset|chdir|split-string))$/
+function stripEnvOption(rest) {
+  const token = /^\S+/.exec(rest)?.[0] ?? ''
+  if (token === '') return ''
+  const after = rest.slice(token.length).trim()
+  if (!ENV_ARG_OPTION.test(token)) return after
+  if (token.includes('=')) return after
+  if (!token.startsWith('--') && token.length > 2) return after
+  const value = /^\S+/.exec(after)?.[0]
+  return value === undefined ? '' : after.slice(value.length).trim()
+}
 function stripEnvPrefix(text) {
-  let rest = text
-  if (/^env(?:\s|$)/.test(rest)) {
-    rest = rest.slice(3).trim()
-    while (/^-\S+/.test(rest)) rest = rest.replace(/^-\S+\s*/, '')
-  }
+  let rest = text.trim()
   for (;;) {
     const match = ASSIGNMENT.exec(rest)
-    if (match === null) return rest
-    rest = rest.slice(match[0].length).trim()
+    if (match !== null) {
+      rest = rest.slice(match[0].length).trim()
+      continue
+    }
+    if (!/^env(?:\s|$)/.test(rest)) return rest
+    rest = rest.slice(3).trim()
+    while (rest.startsWith('-')) rest = stripEnvOption(rest)
   }
 }
 
