@@ -1614,6 +1614,76 @@ test('hasRan counts several assignments and an env wrapper', () => {
   assert.equal(hasRan(['Ran:', '- env -i TMPDIR=/tmp/x node x.mjs', '', 'Not run: Docker image'].join('\n')), true)
 })
 
+// #1832: the strip read `env` only as the first token and deleted every
+// `-`-leading token without its argument, so `env -u FOO npm test` left `FOO` as
+// the first token and `FOO=1 env npm test` never re-examined `env`. Both are real
+// runs, so both were false negatives.
+test('hasRan counts an env option that takes a value', () => {
+  for (const step of [
+    '- env -u FOO npm test',
+    '- env -u FOO -u BAR npm test',
+    '- env -C /tmp npm test',
+    '- env --unset FOO npm test',
+    '- env --chdir=/tmp npm test',
+    '- env -uFOO npm test',
+    '- env -- npm test',
+    '- env -u FOO -- npm test',
+  ]) {
+    assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), true, step)
+  }
+})
+
+// `-S/--split-string` is one argument that `env` splits into a fresh argument
+// list, so options inside it are honoured: both spellings are the same run.
+test('hasRan reads the split string as the command it becomes', () => {
+  for (const step of [
+    '- env -S "npm test"',
+    "- env -S 'npm test'",
+    '- env -S npm test',
+    '- env --split-string "npm test"',
+    '- env -S "-u FOO npm test"',
+    '- env -S -u FOO npm test',
+    '- env -S "FOO=1 npm test"',
+    '- env -S "-- npm test"',
+  ]) {
+    assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), true, step)
+  }
+})
+
+// `--` ends `env`'s own option parsing: the next word is the command name, so
+// `-u` there is a command the shell cannot exec and the suite never ran.
+test('hasRan refuses a step that env would fail to exec after --', () => {
+  for (const step of ['- env -- -u FOO npm test']) {
+    assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), false, step)
+  }
+})
+
+test('hasRan counts an env wrapper after a leading assignment', () => {
+  for (const step of [
+    '- FOO=1 env npm test',
+    '- FOO=1 env -u BAR npm test',
+    '- FOO=1 BAR=2 env -C /tmp npx tsx --test test/a.test.ts',
+  ]) {
+    assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), true, step)
+  }
+})
+
+test('hasRan still refuses prose that only looks like an env step', () => {
+  for (const step of [
+    '- env',
+    '- env -i',
+    '- env -u',
+    '- X=',
+    '- TMPDIR=/tmp/x review-gate',
+    '- Note: TMPDIR=/tmp npm test',
+    '- --flag=1 npm test',
+    '- $(pwd)/npm test',
+    '- X=npm test',
+  ]) {
+    assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), false, step)
+  }
+})
+
 test('hasRan still refuses a step that is only an assignment', () => {
   for (const step of ['- TMPDIR=/tmp/x review-gate', '- FOO=bar', '- X=1', '- env', '- env -i']) {
     assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), false, step)

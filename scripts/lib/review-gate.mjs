@@ -77,16 +77,61 @@ const FENCE = /^\s*```/
 // `$(pwd)` stay in place — and the strip runs before the command test, so
 // `- TMPDIR=/tmp/x review-gate` is still prose, not a command.
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=\S*/
-function stripEnvPrefix(text) {
-  let rest = text
-  if (/^env(?:\s|$)/.test(rest)) {
-    rest = rest.slice(3).trim()
-    while (/^-\S+/.test(rest)) rest = rest.replace(/^-\S+\s*/, '')
-  }
+// #1832: `env` takes three options that consume the next word (`-u/--unset
+// NAME`, `-C/--chdir DIR`, `-S/--split-string STRING`), each of which may carry
+// its argument in the same token (`-uFOO`, `--unset=FOO`). Deleting options
+// without their argument left `FOO` as the first token, so a real
+// `env -u FOO npm test` was refused. The wrapper is also re-examined after
+// assignments now, because `FOO=1 env npm test` is the same run in reverse.
+// `-S` is special: its argument is a string `env` splits into a fresh argument
+// list, options and `--` included, so `-S "-u FOO npm test"` unsets `FOO` and
+// runs `npm test`; consuming the argument as a value would refuse that run.
+const ENV_WORD_OPTION = /^(?:-[uC]|--(?:unset|chdir))$/
+const ENV_ATTACHED_OPTION = /^(?:-[uC].+|--(?:unset|chdir)=.+)$/
+const ENV_SPLIT_OPTION = /^(?:-S.*|--split-string(?:=.*)?)$/
+function stripQuotes(text) {
+  return text.replace(/^(['"])([\s\S]*)\1$/, '$2')
+}
+function stripEnvOption(rest) {
+  const token = /^\S+/.exec(rest)?.[0] ?? ''
+  if (token === '') return ''
+  const after = rest.slice(token.length).trim()
+  if (ENV_ATTACHED_OPTION.test(token)) return after
+  if (!ENV_WORD_OPTION.test(token)) return after
+  const value = /^\S+/.exec(after)?.[0]
+  return value === undefined ? '' : after.slice(value.length).trim()
+}
+
+function stripAssignments(rest) {
   for (;;) {
     const match = ASSIGNMENT.exec(rest)
     if (match === null) return rest
     rest = rest.slice(match[0].length).trim()
+  }
+}
+
+function stripEnvOptions(rest) {
+  for (;;) {
+    if (!rest.startsWith('-')) return rest
+    // `--` ends the option list: the next word is the command name.
+    if (/^--(?:\s|$)/.test(rest)) return rest.slice(2).trim()
+    const token = /^\S+/.exec(rest)?.[0] ?? ''
+    if (ENV_SPLIT_OPTION.test(token)) {
+      // The split string is a new argument list, so it goes back through the
+      // loop: its own options and `--` are parsed the way `env` parses them.
+      const inline = /^(?:-S|--split-string)=?(.+)$/.exec(token)?.[1] ?? ''
+      rest = stripQuotes([inline, rest.slice(token.length).trim()].filter(Boolean).join(' '))
+      continue
+    }
+    rest = stripEnvOption(rest)
+  }
+}
+
+function stripEnvPrefix(text) {
+  let rest = stripAssignments(text.trim())
+  for (;;) {
+    if (!/^env(?:\s|$)/.test(rest)) return rest
+    rest = stripAssignments(stripEnvOptions(rest.slice(3).trim()))
   }
 }
 
