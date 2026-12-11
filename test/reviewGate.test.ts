@@ -1633,18 +1633,27 @@ test('hasRan counts an env option that takes a value', () => {
   }
 })
 
-// `-S/--split-string` is one argument that `env` re-splits into argv, so the
-// quoted and unquoted forms are the same run and both count.
+// `-S/--split-string` is one argument that `env` splits into a fresh argument
+// list, so options inside it are honoured: both spellings are the same run.
 test('hasRan reads the split string as the command it becomes', () => {
-  for (const step of ['- env -S "npm test"', "- env -S 'npm test'", '- env -S npm test', '- env --split-string "npm test"']) {
+  for (const step of [
+    '- env -S "npm test"',
+    "- env -S 'npm test'",
+    '- env -S npm test',
+    '- env --split-string "npm test"',
+    '- env -S "-u FOO npm test"',
+    '- env -S -u FOO npm test',
+    '- env -S "FOO=1 npm test"',
+    '- env -S "-- npm test"',
+  ]) {
     assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), true, step)
   }
 })
 
-// `--` ends `env`'s option parsing: the next word is the command name, so `-u`
-// there is a command the shell cannot exec and the suite never ran.
+// `--` ends `env`'s own option parsing: the next word is the command name, so
+// `-u` there is a command the shell cannot exec and the suite never ran.
 test('hasRan refuses a step that env would fail to exec after --', () => {
-  for (const step of ['- env -- -u FOO npm test', '- env -S -u FOO npm test']) {
+  for (const step of ['- env -- -u FOO npm test']) {
     assert.equal(hasRan(['Ran:', step, '', 'Not run: Docker image'].join('\n')), false, step)
   }
 })

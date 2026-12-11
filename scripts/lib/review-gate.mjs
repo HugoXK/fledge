@@ -83,8 +83,9 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=\S*/
 // without their argument left `FOO` as the first token, so a real
 // `env -u FOO npm test` was refused. The wrapper is also re-examined after
 // assignments now, because `FOO=1 env npm test` is the same run in reverse.
-// `-S` is special: its argument is the argv `env` re-splits, so `-S "npm test"`
-// is the run `npm test`; treating the argument as consumed would refuse it.
+// `-S` is special: its argument is a string `env` splits into a fresh argument
+// list, options and `--` included, so `-S "-u FOO npm test"` unsets `FOO` and
+// runs `npm test`; consuming the argument as a value would refuse that run.
 const ENV_WORD_OPTION = /^(?:-[uC]|--(?:unset|chdir))$/
 const ENV_ATTACHED_OPTION = /^(?:-[uC].+|--(?:unset|chdir)=.+)$/
 const ENV_SPLIT_OPTION = /^(?:-S.*|--split-string(?:=.*)?)$/
@@ -95,10 +96,6 @@ function stripEnvOption(rest) {
   const token = /^\S+/.exec(rest)?.[0] ?? ''
   if (token === '') return ''
   const after = rest.slice(token.length).trim()
-  if (ENV_SPLIT_OPTION.test(token)) {
-    const inline = /^(?:-S|--split-string)=?(.+)$/.exec(token)?.[1] ?? ''
-    return stripQuotes([inline, after].filter(Boolean).join(' '))
-  }
   if (ENV_ATTACHED_OPTION.test(token)) return after
   if (!ENV_WORD_OPTION.test(token)) return after
   const value = /^\S+/.exec(after)?.[0]
@@ -120,9 +117,11 @@ function stripEnvOptions(rest) {
     if (/^--(?:\s|$)/.test(rest)) return rest.slice(2).trim()
     const token = /^\S+/.exec(rest)?.[0] ?? ''
     if (ENV_SPLIT_OPTION.test(token)) {
-      // The split string is argv, not more options, so it is returned as-is.
+      // The split string is a new argument list, so it goes back through the
+      // loop: its own options and `--` are parsed the way `env` parses them.
       const inline = /^(?:-S|--split-string)=?(.+)$/.exec(token)?.[1] ?? ''
-      return stripQuotes([inline, rest.slice(token.length).trim()].filter(Boolean).join(' '))
+      rest = stripQuotes([inline, rest.slice(token.length).trim()].filter(Boolean).join(' '))
+      continue
     }
     rest = stripEnvOption(rest)
   }
