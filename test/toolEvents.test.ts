@@ -49,6 +49,12 @@ test('every malformed entry is refused and names its own field', () => {
     [[{ name: 'read_file', callId: '' }], 'toolEvents[0].callId must match'],
     [[{ name: 'read_file', callId: 'c1', outcome: 'maybe' }], 'toolEvents[0].outcome must be one of ok, error'],
     [[{ name: 'read_file', callId: 'c1', outcome: '' }], 'toolEvents[0].outcome must be one of ok, error'],
+    // #1625: the `at` shapes main already refuses stay refused; pinned by name
+    // instead of re-implemented, because #1598 landed the rule.
+    [[event({ at: '' })], 'toolEvents[0].at'],
+    [[event({ at: 'yesterday' })], 'toolEvents[0].at'],
+    [[event({ at: '2026-12-05T20:00:00' })], 'toolEvents[0].at'],
+    [[event({ at: 'x'.repeat(10_000) })], 'toolEvents[0].at'],
     [Array.from({ length: 201 }, (_, index) => event({ callId: `c${index}` })), 'toolEvents must carry at most 200 entries'],
   ]
   for (const [input, message] of cases) {
@@ -360,5 +366,48 @@ test('AC 5: a valid future at still falls back to now, so the fallback cannot be
     const startedMs = Number(span.startTimeUnixNano) / 1e6
     assert.ok(Math.abs(startedMs - measureFrom) < 60_000, `a future at is read as now, got ${new Date(startedMs).toISOString()}`)
     assert.ok(startedMs < Date.parse(future) - 60_000, 'the future instant itself is never used')
+  })
+})
+
+// #1625: the callback's `at` accepts RFC 3339's numeric offset as well as `Z`,
+// and the accepted instant is stored in one form — a `Z` string — so the record
+// and the span never carry two spellings of the same instant.
+test('AC 1: an offset timestamp is accepted and stored as its UTC instant', () => {
+  const cases: Array<[string, string]> = [
+    ['2026-12-05T20:00:00+08:00', '2026-12-05T12:00:00Z'],
+    ['2026-12-05T20:00:00.500-05:00', '2026-12-06T01:00:00.500Z'],
+    ['2026-12-05T00:00:00+00:00', '2026-12-05T00:00:00Z'],
+  ]
+  for (const [at, stored] of cases) {
+    const parsed = parseToolEvents([event({ at })])
+    assert.equal(parsed.ok, true, `${at}: ${parsed.ok ? '' : parsed.error}`)
+    if (parsed.ok) assert.equal(parsed.events[0]?.at, stored, `${at} is stored in one form`)
+  }
+})
+
+test('AC 2: an offset does not excuse a rolled date or a malformed offset', () => {
+  const refused = ['2026-02-31T00:00:00+08:00', '2026-12-05T20:00:00+24:00', '2026-12-05T20:00:00+08:60', '2026-12-05T20:00:00+8:00']
+  for (const at of refused) {
+    const parsed = parseToolEvents([event({ at })])
+    assert.equal(parsed.ok, false, `${at} must be refused`)
+    if (!parsed.ok) assert.ok(parsed.error.includes('toolEvents[0].at'), `${at}: ${parsed.error}`)
+  }
+})
+
+test('AC 3: an offset instant starts the span at that instant, not at the callback arrival', async () => {
+  await withHarness('tool-offset-at', async (context, harness) => {
+    const sent = await harness.jobs.handleCallback(context.job.id, context.callback.secret, {
+      status: 'running',
+      toolEvents: [event({ callId: 'call-offset', at: '2026-12-05T20:00:00+08:00' })],
+    })
+    assert.deepEqual(sent, { ok: true }, 'an offset instant is accepted')
+    return { status: 'succeeded', summary: 'ok' }
+  }, async (harness) => {
+    const result = await harness.jobs.enqueue(harness.store.getRepo(harness.repoId)!, 'manual')
+    assert.equal(result.ok, true, JSON.stringify(result))
+    await flushOtel()
+    const span = harness.spans.find((candidate) => candidate.name === 'execute_tool read_file')
+    assert.ok(span !== undefined, 'the accepted call opens its span')
+    assert.equal(Number(span.startTimeUnixNano) / 1e6, Date.parse('2026-12-05T12:00:00Z'), 'the span starts at the reported instant')
   })
 })

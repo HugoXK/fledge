@@ -42,24 +42,48 @@ const MAX_EVENTS = 200
 // tomorrow.
 const UTC_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z$/
 
+// #1625: RFC 3339's numeric offset. An offset is a spelling of the instant, not a
+// second stored form: the parser normalises it to `Z` so the record and the span
+// hold one form. The offset is bounded to a real clock (hour <= 23, minute <= 59).
+const OFFSET_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?([+-])(\d{2}):(\d{2})$/
+
+/** The wall-clock fields of `match` as a UTC millisecond value, or null when they
+ *  name no real calendar instant (`#1598`: 2026-02-31 is not 2026-03-03). */
+function wallClock(match: RegExpExecArray): number | null {
+  const [, year, month, day, hour, minute, second, fraction] = match
+  const millis = fraction === undefined ? 0 : Number(fraction)
+  const instant = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second), millis))
+  const matches = instant.getUTCFullYear() === Number(year)
+    && instant.getUTCMonth() === Number(month) - 1
+    && instant.getUTCDate() === Number(day)
+    && instant.getUTCHours() === Number(hour)
+    && instant.getUTCMinutes() === Number(minute)
+    && instant.getUTCSeconds() === Number(second)
+    && instant.getUTCMilliseconds() === millis
+  return matches ? instant.getTime() : null
+}
+
 export function isUtcInstant(value: string): boolean {
   const match = UTC_INSTANT.exec(value)
-  if (match === null) return false
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  const hour = Number(match[4])
-  const minute = Number(match[5])
-  const second = Number(match[6])
-  const millis = match[7] === undefined ? 0 : Number(match[7])
-  const instant = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millis))
-  return instant.getUTCFullYear() === year
-    && instant.getUTCMonth() === month - 1
-    && instant.getUTCDate() === day
-    && instant.getUTCHours() === hour
-    && instant.getUTCMinutes() === minute
-    && instant.getUTCSeconds() === second
-    && instant.getUTCMilliseconds() === millis
+  return match !== null && wallClock(match) !== null
+}
+
+/**
+ * #1625: the canonical UTC form of a reported instant, or null when `value` is
+ * not one. `Z` input keeps its bytes (`#1598`); a `±hh:mm` input is normalised
+ * to `Z`, because storage and the span compare one form.
+ */
+export function toUtcInstant(value: string): string | null {
+  if (isUtcInstant(value)) return value
+  const match = OFFSET_INSTANT.exec(value)
+  if (match === null) return null
+  const wall = wallClock(match)
+  const hours = Number(match[9])
+  const minutes = Number(match[10])
+  if (wall === null || hours > 23 || minutes > 59) return null
+  const offset = (match[8] === '-' ? -1 : 1) * (hours * 60 + minutes) * 60_000
+  const canonical = new Date(wall - offset).toISOString()
+  return match[7] === undefined ? canonical.replace('.000Z', 'Z') : canonical
 }
 
 /**
@@ -84,8 +108,8 @@ export function parseToolEvents(raw: unknown): ParsedToolEvents {
     if (!(TOOL_OUTCOMES as readonly string[]).includes(outcome)) {
       return { ok: false, error: `toolEvents[${index}].outcome must be one of ${TOOL_OUTCOMES.join(', ')}` }
     }
-    const at = typeof value.at === 'string' ? value.at : ''
-    if (!isUtcInstant(at)) return { ok: false, error: `toolEvents[${index}].at must be a real UTC instant` }
+    const at = typeof value.at === 'string' ? toUtcInstant(value.at) : null
+    if (at === null) return { ok: false, error: `toolEvents[${index}].at must be a real UTC instant` }
     events.push({ name, callId, outcome: outcome as ToolOutcome, at })
   }
   return { ok: true, events }

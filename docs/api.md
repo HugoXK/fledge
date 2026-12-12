@@ -980,8 +980,10 @@ the attribute, so a path, or an `Authorization` header in its usual
 It is a shape check, not a secrecy check — a bare token that fits the alphabet
 still passes (a header written without the space is one token and does fit), so
 the bridge must not send one),
-`outcome` `ok` or `error`, and `at` a real UTC instant of the form
-`YYYY-MM-DDTHH:MM:SS[.mmm]Z`. The instant must round-trip: an impossible
+`outcome` `ok` or `error`, and `at` a real instant of the form
+`YYYY-MM-DDTHH:MM:SS[.mmm]Z`, or the same with a numeric offset, which is
+accepted and stored as its `Z` form (`2026-12-05T20:00:00+08:00` becomes
+`2026-12-05T12:00:00Z`). The instant must round-trip: an impossible
 calendar date such as `2026-02-31T00:00:00Z` (which `Date.parse` would roll to
 March 3) and the `T24:00:00Z` alias are refused rather than moved to another
 day, and an absent or unreadable `at` is refused too, so a tool call is never
