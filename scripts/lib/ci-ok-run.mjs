@@ -202,6 +202,42 @@ export function pendingRequired(needs, required = REQUIRED_JOBS) {
   return required.filter((name) => object[name]?.result === PENDING)
 }
 
+const PUBLISHED_CONCLUSIONS = new Set(Object.values(CHECK_CONCLUSIONS))
+
+function completedAtOf(run) {
+  const at = Date.parse(String(run?.completed_at ?? ''))
+  return Number.isFinite(at) ? at : -1
+}
+
+/** #1828: one publication per (head, conclusion). `existing` is the head's
+ *  published `ci-ok` runs, or null when that read failed; the newest completed
+ *  conclusion stands. A different one is a new run that names its predecessor —
+ *  there is no update path, so the plan never returns one. */
+export function publicationPlan({ existing, conclusion } = {}) {
+  if (!PUBLISHED_CONCLUSIONS.has(conclusion)) {
+    throw new Error(`the conclusion must be success or failure, got ${JSON.stringify(String(conclusion))}`)
+  }
+  if (existing === null) return { publish: true, reason: 'existing-unreadable', supersedes: null }
+  const published = (Array.isArray(existing) ? existing : []).filter(
+    (run) => run?.name === REQUIRED_CHECK && run?.status === CHECK_STATUS && PUBLISHED_CONCLUSIONS.has(run?.conclusion),
+  )
+  if (published.length === 0) return { publish: true, reason: 'first-publication', supersedes: null }
+  const newest = published.reduce((left, right) => {
+    const order = completedAtOf(left) - completedAtOf(right)
+    if (order !== 0) return order > 0 ? left : right
+    return Number(left?.id ?? 0) > Number(right?.id ?? 0) ? left : right
+  })
+  if (newest.conclusion === conclusion) return { publish: false, reason: 'conclusion-unchanged', supersedes: null }
+  return { publish: true, reason: 'conclusion-changed', supersedes: Number.isSafeInteger(newest.id) && newest.id > 0 ? newest.id : null }
+}
+
+/** #1828: the payload is copied with `supersedes: <id>` appended to its output. */
+export function withSupersedes(payload, supersedes) {
+  if (supersedes === null || supersedes === undefined) return payload
+  if (!Number.isSafeInteger(supersedes) || supersedes <= 0) throw new Error('a supersedes link needs a positive integer run id')
+  return { ...payload, output: { ...payload.output, summary: `${String(payload.output?.summary ?? '')}\nsupersedes: ${String(supersedes)}` } }
+}
+
 /**
  * The verdict itself: the base branch's required list over the finished run's
  * job results, with the base branch's classifier deciding whether a skipped
