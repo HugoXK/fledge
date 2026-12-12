@@ -27,7 +27,7 @@ Fledge 是一个自托管的小平台，做的是**可审查的仓库成长**。
 bridge 把任务交给 FlyBot 代理；代理先写失败测试，做最小修复，开一个 PR，再回调
 平台。Fledge 不会推默认分支、不会自动合并、也不会在本地执行用户仓库。
 
-> **状态：** 最新发布是 `v0.6.2`（2026-12-05）：<https://fledge.hugoxk.online/>。
+> **状态：** 最新发布是 `v0.7.0`（2026-12-12）：<https://fledge.hugoxk.online/>。
 > 每周五晚上（Asia/Shanghai 20:00）发一次；UTC 周内第一次发布 bump minor，同周后续发布 bump patch。登录走 GitHub OAuth：生产 OAuth App 已配置，token 登录兜底已关闭。文档在
 > <https://docs.fledge.hugoxk.online/>；项目主页和 Guide 在
 > <https://hugoxk.online/fledge/>。
