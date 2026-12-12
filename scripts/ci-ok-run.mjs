@@ -63,15 +63,18 @@ import { REQUIRED_JOBS } from './ci-ok.mjs'
 import { closurePolicyIdentity } from './lib/ci-ok-refresh.mjs'
 import { allGateChanges } from './lib/ciChanges.mjs'
 import {
+  REQUIRED_CHECK,
   acceptedLines,
   checkRunPayload,
   lostItsBase,
   mergedPullRequestOf,
   pendingRequired,
+  publicationPlan,
   runIdFrom,
   skipDetail,
   skipReason,
   verdict,
+  withSupersedes,
 } from './lib/ci-ok-run.mjs'
 import { GATE_COMPARE_FILE, compareGate } from './lib/gate-compare.mjs'
 
@@ -329,6 +332,18 @@ async function publish(payload) {
   await api(`/repos/${REPO}/check-runs`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
+// #1828: the head's published `ci-ok` runs. A failed read is null, never an empty
+// list: the plan records `existing-unreadable` instead of claiming a first publication.
+async function publishedChecks(headSha) {
+  try {
+    const body = await api(`/repos/${REPO}/commits/${headSha}/check-runs?check_name=${REQUIRED_CHECK}&filter=all&per_page=100`)
+    return Array.isArray(body?.check_runs) ? body.check_runs : []
+  } catch (error) {
+    console.error(`ci-ok-run: could not read the existing ${REQUIRED_CHECK} runs for ${headSha}: ${error.message}`)
+    return null
+  }
+}
+
 // The head a squashed or merged pull request used to have is not on the default
 // branch, so reachability says nothing here: the commit's own pull request list
 // says whether the merge is what removed the base. The lookup is made only for
@@ -438,8 +453,17 @@ async function main() {
     console.log(`ci-ok-run: pending — run ${String(run.id)} has unsettled required job(s): ${decision.pending.join(', ')}; no check run is created`)
     return
   }
-  await publish(decision.payload)
-  console.log(`ci-ok-run: ${decision.payload.conclusion} at ${decision.payload.head_sha} (${decision.payload.output.title})`)
+  // #1828: read what the head already carries, so a re-judge cannot publish a
+  // second contradictory conclusion. No update path: a change is a new run.
+  const existing = await publishedChecks(String(run.head_sha))
+  const plan = publicationPlan({ existing, conclusion: decision.payload.conclusion })
+  if (!plan.publish) {
+    console.log(`ci-ok-run: unchanged — ${decision.payload.conclusion} is already published for ${String(run.head_sha)} (reason=${plan.reason}); no check run is created`)
+    return
+  }
+  const payload = withSupersedes(decision.payload, plan.supersedes)
+  await publish(payload)
+  console.log(`ci-ok-run: ${payload.conclusion} at ${payload.head_sha} (${payload.output.title}; reason=${plan.reason}${plan.supersedes === null ? '' : ` supersedes=${String(plan.supersedes)}`})`)
   for (const line of result.lines) console.log(line)
   for (const line of accepted) console.log(line)
   for (const problem of result.problems) console.error(problem)

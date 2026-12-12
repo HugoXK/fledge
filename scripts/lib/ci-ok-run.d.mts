@@ -50,6 +50,13 @@ export interface CheckRunPayload {
   output: { title: string; summary: string }
 }
 
+/** #1828: what to do with a head that already carries a `ci-ok` run. */
+export interface PublicationPlan {
+  publish: boolean
+  reason: string
+  supersedes: number | null
+}
+
 export interface FinishedRun {
   conclusion?: string | null
   event?: string
@@ -75,6 +82,12 @@ export declare function needsFromJobs(jobs: FinishedJob[], required?: string[]):
 /** The required contexts whose evidence is unsettled; non-empty means the
  *  publisher creates no check run. */
 export declare function pendingRequired(needs: Record<string, JobResult> | null | undefined | unknown, required?: string[]): string[]
+/** #1828: one publication per (head, conclusion); `existing: null` is unreadable. */
+export declare function publicationPlan(input: {
+  existing: Array<{ id?: number; name?: string; status?: string; conclusion?: string | null; completed_at?: string | null }> | null
+  conclusion: string
+}): PublicationPlan
+export declare function withSupersedes(payload: CheckRunPayload, supersedes: number | null | undefined): CheckRunPayload
 export declare function verdict(input: AggregateInput): AggregateVerdict
 
 /**
