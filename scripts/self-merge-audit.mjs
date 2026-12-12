@@ -31,9 +31,13 @@ function instant(value, name) {
 const repo = arg(process.argv, '--repo', process.env.GITHUB_REPOSITORY ?? '')
 if (TOKEN === '') fail('GITHUB_TOKEN is empty, and the audit reads the API with it')
 if (!/^[^/]+\/[^/]+$/.test(repo)) fail('--repo must be owner/name')
-const since = instant(arg(process.argv, '--since'), 'since')
+const sinceArg = arg(process.argv, '--since')
+const since = instant(sinceArg, 'since')
 const untilArg = arg(process.argv, '--until')
 const until = untilArg === undefined ? Date.now() : instant(untilArg, 'until')
+// An empty or inverted window is a typo, not a scan: refuse before the first
+// request and echo both instants so the wrong one is visible.
+if (since >= until) fail(`--since ${sinceArg} is not earlier than --until ${untilArg ?? new Date(until).toISOString()}`)
 
 // `updated_at` never precedes `merged_at`, so a page whose updates all fall
 // before the window has nothing older left to offer and the walk can stop.
@@ -45,9 +49,11 @@ async function mergedPulls() {
       const merged = pull.merged_at == null ? Number.NaN : Date.parse(pull.merged_at)
       if (merged >= since && merged < until) found.push(pull)
     }
-    if (batch.length < 100 || batch.every((pull) => Date.parse(pull.updated_at ?? '') < since)) break
+    if (batch.length < 100 || batch.every((pull) => Date.parse(pull.updated_at ?? '') < since)) return found
   }
-  return found
+  // #862: a full last page means the walk stopped on its guard, so the totals
+  // would describe a prefix. Refuse instead of printing a number over it.
+  return fail(`the walk reached MAX_PAGES (${String(MAX_PAGES)}) with a full page, so the totals would describe a prefix; narrow the window with --since/--until`)
 }
 
 // The latest object wins: a required check is judged on the newest status per
@@ -77,9 +83,15 @@ async function audit(pull) {
   const approval = latest(approvals, 'submitted_at')
   const note = fenceNote(tag, rows)
   const reasons = []
-  if (mergedBy !== '' && approval?.user?.login === mergedBy) reasons.push(`authored APPROVED review ${String(approval.id)}`)
-  if (mergedBy !== '' && fence?.creator?.login === mergedBy) reasons.push(`created ${FENCE} ${String(fence.id)}`)
-  if (reasons.length > 0) return { kind: 'flagged', line: `${tag} self-signed: merged by ${mergedBy}, who also ${reasons.join(' and ')}`, note }
+  // The approval half is the sound one: the credential that merged also wrote
+  // the APPROVED review at the merged head. The fence only corroborates it when
+  // the same credential minted it; a fence minted by the merging credential with
+  // the review written by another one is the delegated press, not a self-merge
+  // (#1833).
+  const authoredApproval = mergedBy !== '' && approval?.user?.login === mergedBy
+  if (authoredApproval) reasons.push(`authored APPROVED review ${String(approval.id)}`)
+  if (authoredApproval && fence?.creator?.login === mergedBy) reasons.push(`created ${FENCE} ${String(fence.id)}`)
+  if (reasons.length > 0) return { kind: 'flagged', line: `${tag} self-signed: the credential that merged (${mergedBy}) also ${reasons.join(' and ')}`, note }
   const missing = []
   if (mergedBy === '') missing.push('the merge has no readable actor')
   if (approval === undefined) missing.push('no APPROVED review at the merged head')

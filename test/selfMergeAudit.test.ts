@@ -23,8 +23,10 @@ const pull = (over: Record<string, unknown> = {}) => ({ number: 1815, merged_at:
 const review = (over: Record<string, unknown> = {}) => ({ id: 6281752787, state: 'APPROVED', commit_id: HEAD_1815, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:27:50Z', ...over })
 const fence = (over: Record<string, unknown> = {}) => ({ id: 61217472720, context: 'chief-merge-authorization', state: 'success', creator: { login: 'HugoXK-bot' }, created_at: '2026-12-10T14:37:01Z', description: FENCE_TEXT[1815], ...over })
 
-async function runScript(routes: { pulls: Array<Record<string, unknown>>; reviews: Record<string, unknown[]>; statuses: Record<string, unknown[]> }): Promise<{ code: number; stdout: string }> {
+async function runScript(routes: { pulls: Array<Record<string, unknown>>; reviews: Record<string, unknown[]>; statuses: Record<string, unknown[]> }, window: { since?: string; until?: string } = {}): Promise<{ code: number; stdout: string; stderr: string; requests: number }> {
+  let requests = 0
   const server = await startFakeServer((request: IncomingMessage, response: ServerResponse) => {
+    requests += 1
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     // The real list endpoint omits `merged_by`; only the pull itself carries it.
     if (url.pathname === '/repos/o/r/pulls') {
@@ -49,11 +51,11 @@ async function runScript(routes: { pulls: Array<Record<string, unknown>>; review
     json(response, 404, { message: `unexpected ${url.pathname}` })
   })
   try {
-    const { stdout } = await execFileAsync(process.execPath, [script, '--repo', 'o/r', '--since', SINCE, '--until', UNTIL], { env: { ...process.env, GITHUB_TOKEN: 'test-token', GITHUB_API_URL: server.url } })
-    return { code: 0, stdout }
+    const { stdout } = await execFileAsync(process.execPath, [script, '--repo', 'o/r', '--since', window.since ?? SINCE, '--until', window.until ?? UNTIL], { env: { ...process.env, GITHUB_TOKEN: 'test-token', GITHUB_API_URL: server.url } })
+    return { code: 0, stdout, stderr: '', requests }
   } catch (error) {
-    const failed = error as { code?: number; stdout?: string }
-    return { code: failed.code ?? -1, stdout: failed.stdout ?? '' }
+    const failed = error as { code?: number; stdout?: string; stderr?: string }
+    return { code: failed.code ?? -1, stdout: failed.stdout ?? '', stderr: failed.stderr ?? '', requests }
   } finally {
     await server.close()
   }
@@ -62,7 +64,7 @@ async function runScript(routes: { pulls: Array<Record<string, unknown>>; review
 test('#1820: the incident merge is flagged on both signatures', async () => {
   const result = await runScript({ pulls: [pull()], reviews: { 1815: [review()] }, statuses: { [HEAD_1815]: [fence()] } })
   assert.equal(result.code, 1)
-  assert.match(result.stdout, /#1815 bf0123c0 self-signed: merged by HugoXK-bot, who also authored APPROVED review 6281752787 and created chief-merge-authorization 61217472720/)
+  assert.match(result.stdout, /#1815 bf0123c0 self-signed: the credential that merged \(HugoXK-bot\) also authored APPROVED review 6281752787 and created chief-merge-authorization 61217472720/)
   assert.doesNotMatch(result.stdout, /multi-fence/)
 })
 
@@ -92,4 +94,44 @@ test('#1820: a merge with a missing object is unattributable, never clean', asyn
   assert.match(result.stdout, /#1831 4e61411c unattributable: no successful chief-merge-authorization status at the merged head/)
   assert.match(result.stdout, /#1817 bf0123c0 unattributable: no APPROVED review at the merged head/)
   assert.match(result.stdout, /self-merge-audit: 2 merged pull request\(s\); 0 self-signed; 2 unattributable/)
+})
+
+// #1820 rework: `#1833` is the delegated path — the owner mints the fence and
+// merges, the bot writes the APPROVED review. It is authorised, not self-signed,
+// and it must still be counted. The conflated fence signature called it a
+// self-merge (comment 7620927214).
+const HEAD_1833 = '85013b3ed50c185694d72804743967715ef15d20'
+test('#1820: an owner press with a bot approval is authorised, not self-signed (#1833)', async () => {
+  const merged = pull({ number: 1833, head: { sha: HEAD_1833 }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-11T11:49:43Z', updated_at: '2026-12-11T11:49:43Z' })
+  const mint = 'PASS at 85013b3e — verdict 6297954046 — by Lead (delegated) — 2026-12-11T11:49Z — fledge#1833'
+  const result = await runScript(
+    {
+      pulls: [merged],
+      reviews: { 1833: [review({ id: 6297954046, commit_id: HEAD_1833, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-11T11:43:05Z' })] },
+      statuses: { [HEAD_1833]: [fence({ id: 61315205012, creator: { login: 'HugoXK' }, created_at: '2026-12-11T11:49:30Z', description: mint })] },
+    },
+    { since: '2026-12-11T00:00:00Z', until: '2026-12-11T12:00:00Z' },
+  )
+  assert.equal(result.code, 0, result.stdout)
+  assert.doesNotMatch(result.stdout, /self-signed:/)
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 0 unattributable/)
+})
+
+// #1820 rework: a full final page means the walk stopped on its guard, so the
+// totals describe a prefix. That is a failure (exit 2), never a number (#862).
+test('#1820: a full final page is a failure, not a window', async () => {
+  const page = Array.from({ length: 100 }, (_, index) => ({ number: 2000 + index, merged_at: null, updated_at: '2026-12-10T17:59:00Z', head: { sha: HEAD_1829 } }))
+  const result = await runScript({ pulls: page, reviews: {}, statuses: {} })
+  assert.equal(result.code, 2, result.stdout)
+  assert.match(result.stderr, /narrow/i)
+  assert.equal(result.stdout.includes('merged pull request(s)'), false)
+})
+
+// #1820 rework: an inverted window is refused before the first request, and both
+// values are echoed so the typo is visible.
+test('#1820: an inverted window exits 2 before any request', async () => {
+  const result = await runScript({ pulls: [pull()], reviews: { 1815: [review()] }, statuses: { [HEAD_1815]: [fence()] } }, { since: UNTIL, until: UNTIL })
+  assert.equal(result.code, 2)
+  assert.equal(result.requests, 0)
+  assert.match(result.stderr, /2026-12-10T18:00:00Z/)
 })
