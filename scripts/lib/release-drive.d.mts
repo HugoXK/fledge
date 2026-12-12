@@ -56,9 +56,10 @@ export interface CiOkObservation {
   ciOkRun?: { id?: number; status?: string; conclusion?: string | null }
 }
 
-/** Reads before the `ci-ok` re-read gives up, and the pause between them (#864). */
-export declare const CI_OK_READS: number
+/** The `ci-ok` re-read (#864): a poll every `CI_OK_INTERVAL_MS` until `CI_OK_BUDGET_MS` (#1836). */
 export declare const CI_OK_INTERVAL_MS: number
+export declare const CI_OK_BUDGET_MS: number
+export declare const CI_OK_READS: number
 
 export declare function decideDrive(state: DriveState): DriveDecision
 

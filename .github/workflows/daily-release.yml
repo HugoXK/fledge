@@ -91,8 +91,8 @@ jobs:
     # its own RELEASE_OPEN_TOKEN and no required reviewers; before that the nightly
     # fails loudly at the opener step instead of opening its pull request.
     environment: release
-    # #864: the decide step re-reads `ci-ok` for up to ten minutes when CI is
-    # still running, so the job keeps room for the waits plus the push, the
+    # #864: the decide step re-reads `ci-ok` for up to thirteen minutes when CI
+    # is still running, so the job keeps room for the waits plus the push, the
     # opener and the comment that follow.
     timeout-minutes: 30
     # #1557: `actions: read` lets the plan step decide whether the newest tag's
@@ -276,9 +276,9 @@ jobs:
         # Same rule as Plan: the drive reads the state and the plan files, so a
         # failed collect step must be reported once, not again as a missing file.
         if: ${{ steps.state.outcome == 'success' }}
-        # #864: the step may sit through the bounded `ci-ok` re-read (three reads
-        # five minutes apart), so it states a budget of its own rather than
-        # inheriting the job's.
+        # #864: the step may sit through the bounded `ci-ok` re-read (a
+        # one-minute poll stopped at thirteen minutes, #1836), so it states a
+        # budget of its own rather than inheriting the job's.
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

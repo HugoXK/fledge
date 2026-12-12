@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { CI_OK_BUDGET_MS, CI_OK_INTERVAL_MS } from '../scripts/lib/release-drive.mjs'
+
 // The contract of issue #80, as a structural test: the file may carry no stored
 // secret, no file-level permissions block, no pull-request creation or release
 // command and no local tag command. Since #1127 it also carries no auto-merge:
@@ -490,9 +492,10 @@ test('the decide step re-reads ci-ok at the tip the plan was made from', () => {
 })
 
 test('the decide step can wait out the ci-ok bound without the job killing it', () => {
-  // #864: the retry is at most three reads five minutes apart, so ~10 minutes of
-  // sleeping. The step and the job timeouts must both leave room for the waits,
-  // or the fix would trade a missed release for a cancelled run.
+  // #864: the retry sleeps through the `ci-ok` window. #1836 made that window a
+  // one-minute poll stopped at thirteen minutes, so the step's own fifteen-minute
+  // timeout must still leave a minute for the reads and the exit; the job keeps
+  // room for the push, the opener and the comment after it.
   const jobText = job('release')
   const jobMinutes = /timeout-minutes: (\d+)/.exec(jobText)
   assert.notEqual(jobMinutes, null, 'the release job states its timeout')
@@ -500,7 +503,10 @@ test('the decide step can wait out the ci-ok bound without the job killing it', 
   const step = between('      - name: Decide', '      - name: Trigger')
   const stepMinutes = /timeout-minutes: (\d+)/.exec(step)
   assert.notEqual(stepMinutes, null, 'the decide step states its own timeout')
-  assert.ok(Number(stepMinutes?.[1] ?? '0') >= 15, 'the decide step budget covers three reads five minutes apart')
+  assert.ok(
+    Number(stepMinutes?.[1] ?? '0') * 60_000 - CI_OK_BUDGET_MS >= CI_OK_INTERVAL_MS,
+    'the decide step budget covers the ci-ok poll and leaves a minute inside its own timeout',
+  )
 })
 
 test('the run writes the counts and the decision to the job summary', () => {
