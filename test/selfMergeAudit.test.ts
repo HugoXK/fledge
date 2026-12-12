@@ -135,3 +135,46 @@ test('#1820: an inverted window exits 2 before any request', async () => {
   assert.equal(result.requests, 0)
   assert.match(result.stderr, /2026-12-10T18:00:00Z/)
 })
+
+// #1831 review 6310066793: a head where APPROVED is followed by
+// CHANGES_REQUESTED must never read clean. The newest conclusion at the merged
+// head is the refusal, and the run has to name it.
+const HEAD_SUPERSEDED = '0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f'
+test('#1831: an approval superseded by a refusal at the same head is unattributable', async () => {
+  const merged = pull({ number: 1840, head: { sha: HEAD_SUPERSEDED }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-11T11:40:00Z', updated_at: '2026-12-11T11:40:00Z' })
+  const mint = 'PASS at 0f0f0f0f — verdict 6297954046 — by Lead (delegated) — 2026-12-11T11:30Z — fledge#1840'
+  const result = await runScript(
+    {
+      pulls: [merged],
+      reviews: {
+        1840: [
+          review({ id: 6297954046, commit_id: HEAD_SUPERSEDED, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-11T10:00:00Z' }),
+          review({ id: 6297954047, state: 'CHANGES_REQUESTED', commit_id: HEAD_SUPERSEDED, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-11T11:00:00Z' }),
+        ],
+      },
+      statuses: { [HEAD_SUPERSEDED]: [fence({ id: 61315205012, creator: { login: 'HugoXK' }, created_at: '2026-12-11T11:30:00Z', description: mint })] },
+    },
+    { since: '2026-12-11T00:00:00Z', until: '2026-12-11T12:00:00Z' },
+  )
+  assert.equal(result.code, 1, result.stdout)
+  assert.match(result.stdout, /#1840 0f0f0f0f unattributable: the newest review at the merged head is CHANGES_REQUESTED/)
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 1 unattributable/)
+})
+
+// #1831 review 6310066793: the fence is a pre-merge object. One minted after
+// `merged_at` cannot be that merge's authorisation, so the merge is booked rather
+// than cleaned.
+test('#1831: a fence minted after the merge authorises nothing', async () => {
+  const merged = pull({ number: 1841, head: { sha: HEAD_SUPERSEDED }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-11T11:40:00Z', updated_at: '2026-12-11T11:40:00Z' })
+  const result = await runScript(
+    {
+      pulls: [merged],
+      reviews: { 1841: [review({ id: 6297954046, commit_id: HEAD_SUPERSEDED, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-11T10:00:00Z' })] },
+      statuses: { [HEAD_SUPERSEDED]: [fence({ id: 61330000001, creator: { login: 'HugoXK' }, created_at: '2026-12-11T12:30:00Z' })] },
+    },
+    { since: '2026-12-11T00:00:00Z', until: '2026-12-11T13:00:00Z' },
+  )
+  assert.equal(result.code, 1, result.stdout)
+  assert.match(result.stdout, /#1841 0f0f0f0f unattributable: the chief-merge-authorization status 61330000001 was created after the merge, so it authorised nothing/)
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 1 unattributable/)
+})

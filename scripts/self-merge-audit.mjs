@@ -76,11 +76,21 @@ async function audit(pull) {
   const mergedBy = pull.merged_by?.login ?? (await api(`/repos/${repo}/pulls/${String(pull.number)}`)).merged_by?.login ?? ''
   const tag = `${repo}#${String(pull.number)} ${head.slice(0, 8)}`
   const reviews = await api(`/repos/${repo}/pulls/${String(pull.number)}/reviews?per_page=100`)
-  const approvals = reviews.filter((review) => review.state === 'APPROVED' && review.commit_id === head)
+  // The newest review at the merged head decides authorisation, the same way
+  // review-gate reads it. Filtering to APPROVED first hides the merge that most
+  // needs booking: an approval a later CHANGES_REQUESTED superseded authorised
+  // nothing, and the run would print no line at all (#1831 review 6310066793).
+  const atHead = reviews.filter((review) => review.commit_id === head)
+  const newest = latest(atHead, 'submitted_at')
+  const approval = newest?.state === 'APPROVED' ? newest : undefined
   const statuses = await api(`/repos/${repo}/commits/${head}/statuses?per_page=100`)
   const rows = statuses.filter((status) => status.context === FENCE)
-  const fence = latest(rows.filter((status) => status.state === 'success'), 'created_at')
-  const approval = latest(approvals, 'submitted_at')
+  const minted = latest(rows.filter((status) => status.state === 'success'), 'created_at')
+  // A fence is a pre-merge object: one minted after `merged_at` cannot have
+  // authorised that merge, so the ordering is booked instead of counted.
+  const mergedAt = Date.parse(pull.merged_at ?? '')
+  const lateFence = minted !== undefined && Number.isFinite(mergedAt) && Date.parse(minted.created_at) > mergedAt
+  const fence = lateFence ? undefined : minted
   const note = fenceNote(tag, rows)
   const reasons = []
   // The approval half is the sound one: the credential that merged also wrote
@@ -94,8 +104,9 @@ async function audit(pull) {
   if (reasons.length > 0) return { kind: 'flagged', line: `${tag} self-signed: the credential that merged (${mergedBy}) also ${reasons.join(' and ')}`, note }
   const missing = []
   if (mergedBy === '') missing.push('the merge has no readable actor')
-  if (approval === undefined) missing.push('no APPROVED review at the merged head')
-  if (fence === undefined) missing.push(`no successful ${FENCE} status at the merged head`)
+  if (approval === undefined) missing.push(newest === undefined ? 'no APPROVED review at the merged head' : `the newest review at the merged head is ${String(newest.state)}`)
+  if (lateFence) missing.push(`the ${FENCE} status ${String(minted.id)} was created after the merge, so it authorised nothing`)
+  else if (fence === undefined) missing.push(`no successful ${FENCE} status at the merged head`)
   if (missing.length > 0) return { kind: 'unattributable', line: `${tag} unattributable: ${missing.join('; ')}`, note }
   return { kind: 'clean', note }
 }
