@@ -60,7 +60,7 @@ test('#1828: the output names the superseded run, and the payload is copied', ()
   assert.doesNotMatch(PAYLOAD.output.summary, /supersedes:/)
 })
 
-async function runPublisher(existing: Array<ReturnType<typeof published>>) {
+async function runPublisher(existing: Array<ReturnType<typeof published>> | null) {
   const requests: Array<{ method: string; path: string; body: string }> = []
   const server = createServer((request, response) => {
     let body = ''
@@ -74,7 +74,7 @@ async function runPublisher(existing: Array<ReturnType<typeof published>>) {
       } else if (request.method === 'GET' && path.startsWith(`/repos/o/r/actions/runs/${String(RUN_ID)}/jobs`)) {
         response.end(JSON.stringify({ jobs: SUCCESS_JOBS }))
       } else if (request.method === 'GET' && path.startsWith(`/repos/o/r/commits/${HEAD}/check-runs`)) {
-        response.end(JSON.stringify({ total_count: existing.length, check_runs: existing }))
+        response.end(JSON.stringify(existing === null ? {} : { total_count: existing.length, check_runs: existing }))
       } else if (request.method === 'POST' && path === '/repos/o/r/check-runs') {
         response.statusCode = 201
         response.end(JSON.stringify({ id: 1 }))
@@ -117,4 +117,12 @@ test('#1828: a changed conclusion is one new POST that names the run it supersed
   assert.match(stdout, /supersedes=9002/)
   assert.equal(requests.some((request) => request.method === 'PATCH'), false, 'nothing is rewritten')
   assert.equal(requests.some((request) => /\/check-runs\/\d+/.test(request.path)), false, 'no per-run endpoint is touched')
+})
+
+test('#1828: a 2xx without a check_runs array is unreadable, not a first publication', async () => {
+  const { code, stdout, stderr, requests } = await runPublisher(null)
+  assert.equal(code, 0, stderr)
+  assert.match(stdout, /reason=existing-unreadable/, 'the contract-violating 200 is booked as unreadable')
+  assert.doesNotMatch(JSON.stringify(requests), /supersedes:/, 'an unreadable list cannot name a predecessor')
+  assert.equal(requests.some((request) => request.method === 'PATCH' || /\/check-runs\/\d+/.test(request.path)), false)
 })

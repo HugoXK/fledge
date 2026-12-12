@@ -337,7 +337,10 @@ async function publish(payload) {
 async function publishedChecks(headSha) {
   try {
     const body = await api(`/repos/${REPO}/commits/${headSha}/check-runs?check_name=${REQUIRED_CHECK}&filter=all&per_page=100`)
-    return Array.isArray(body?.check_runs) ? body.check_runs : []
+    // #1828: a 2xx without a `check_runs` array is a body this reader does not
+    // understand; `[]` would read as a first publication (review finding 1).
+    if (!Array.isArray(body?.check_runs)) throw new Error('the response carried no check_runs array')
+    return body.check_runs
   } catch (error) {
     console.error(`ci-ok-run: could not read the existing ${REQUIRED_CHECK} runs for ${headSha}: ${error.message}`)
     return null
