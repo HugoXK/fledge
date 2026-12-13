@@ -449,12 +449,14 @@ run that started at the same moment as `ci.yml` saw `missing` and ended the slot
 with `none`; `0.3.7` was refused that way. `scripts/lib/release-drive.mjs` now
 keeps the two facts apart: `failure` (and any other concluded non-success) still
 blocks at once, while `missing` returns `wait-ci` and the decide step re-reads
-`ci-ok` at the *same* tip the plan was computed from — three reads, five minutes
-apart, so at most ten minutes of waiting. The bound is in the module
-(`CI_OK_READS`, `CI_OK_INTERVAL_MS`), the step summary prints the run id, the
-status and how many reads were made, and a tip that never concludes ends the slot
-with `none` and that run id in the reason. A dry run never waits: it reports what
-a real run would have done.
+`ci-ok` at the *same* tip the plan was computed from — one poll a minute until a
+thirteen-minute budget, which leaves the Decide step's own fifteen-minute
+timeout two minutes to write its outputs. The bound is a deadline, not a count:
+`CI_OK_BUDGET_MS` and `CI_OK_INTERVAL_MS` in the module, with `CI_OK_READS`
+derived from them (14 reads, the first one being the collect step's). The step
+summary prints the run id, the status and how many reads were made, and a tip
+that never concludes ends the slot with `ci-ok-unsettled` and that run id in the
+reason. A dry run never waits: it reports what a real run would have done.
 
 #### Superadmin one-click release (#897)
 

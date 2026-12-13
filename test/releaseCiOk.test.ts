@@ -78,6 +78,29 @@ test('the re-read stops at the bound and names what it last saw', async () => {
   assert.match(decision.reason, new RegExp(`after ${String(CI_OK_READS)} reads`), 'the reason states the bound it stopped at')
 })
 
+test('a ci-ok that concludes 632 s after the first read still releases', async () => {
+  // #1836: the 2026-12-11 slot read `ci-ok` at 04:39:41Z and the run concluded
+  // success at 04:50:13Z — 632 s late. The old bound slept 600 s, the last read
+  // landed 32 s before the conclusion, and the slot shipped nothing.
+  const waits: number[] = []
+  let reads = 0
+  const decision = await decideWithCiRetry({
+    state: { plan: PLAN_OK, tags: [], ...running },
+    readCiOk: async () => {
+      reads += 1
+      const elapsed = waits.reduce((total, ms) => total + ms, 0)
+      return elapsed >= 632_000 ? greenNow : running
+    },
+    wait: async (ms: number) => {
+      waits.push(ms)
+    },
+  })
+  assert.equal(decision.action, 'open-pr', `a conclusion 10 m 32 s late must still release, got ${JSON.stringify(decision)}`)
+  assert.equal(decision.ciOkWaitedMs, 660_000, 'the poll asks again past the old 600 s bound and sees the conclusion')
+  assert.equal(decision.ciOkReads, 12, 'the state read plus eleven one-minute polls')
+  assert.equal(reads, 11, 'eleven re-reads, each one after a fresh interval')
+})
+
 test('a concluded failure blocks at once and is never re-read', async () => {
   const decision = await decideWithCiRetry({
     state: { plan: PLAN_OK, tags: [], ciOk: 'failure', ciOkRun: { id: 77, status: 'completed', conclusion: 'failure' } },

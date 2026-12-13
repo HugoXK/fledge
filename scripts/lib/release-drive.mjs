@@ -190,13 +190,19 @@ export function decideDrive(state) {
   return { ...decision, dryRun: true }
 }
 
-// The bound on the re-read (#864): three reads in all — the first is the one the
-// workflow's collect step already made — five minutes apart, so the decide step
-// sleeps at most ten minutes of a twenty-minute slot. A reader that is injected
-// and a wait that is injected keep the loop testable without a clock, which is
-// how the `missing -> success` transition is asserted rather than approximated.
-export const CI_OK_READS = 3
-export const CI_OK_INTERVAL_MS = 5 * 60 * 1000
+// The bound on the re-read (#864, widened in #1836). It is a deadline, not a
+// count: the Decide step in `.github/workflows/daily-release.yml` states
+// `timeout-minutes: 15`, so the poll stops at thirteen minutes and leaves the
+// step two minutes to write its outputs and exit. The old bound was three reads
+// five minutes apart — ten minutes — and the 2026-12-11 slot lost its verdict by
+// 28 seconds (first read 04:39:41Z, `ci-ok` concluded 04:50:13Z), so the poll is
+// one minute apart: a conclusion that late is seen, and the reason still names
+// the read count. A reader that is injected and a wait that is injected keep the
+// loop testable without a clock, which is how the `missing -> success` transition
+// is asserted rather than approximated.
+export const CI_OK_INTERVAL_MS = 60 * 1000
+export const CI_OK_BUDGET_MS = 13 * 60 * 1000
+export const CI_OK_READS = CI_OK_BUDGET_MS / CI_OK_INTERVAL_MS + 1
 
 /**
  * Decide, and when the only thing missing is a conclusion for `ci-ok`, wait and

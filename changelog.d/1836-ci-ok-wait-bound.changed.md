@@ -1,0 +1,1 @@
+The daily release now waits up to thirteen minutes for a `ci-ok` conclusion on the tip it plans to release, polling once a minute, instead of three reads five minutes apart; a verdict that lands just after the old ten-minute bound no longer leaves the slot with `blocked-missing-ci-ok`.
