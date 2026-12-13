@@ -10,7 +10,8 @@
 // publishes a red `ci-ok` wherever the newest published verdict was computed under
 // a different policy, or where the CI workflow finished, the publisher is not
 // running, and no verdict naming a policy exists. It changes no file and merges
-// nothing: it only writes a check run.
+// nothing: it writes the required context and nothing else — the check run and,
+// since #1828, the commit status beside it.
 //
 //   GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/ci-ok-refresh.mjs --repo .
 //   ... --dry-run
@@ -35,6 +36,7 @@ import {
   skipReason,
   verdict,
 } from './lib/ci-ok-run.mjs'
+import { publishStatus } from './lib/ci-ok-status.mjs'
 import { GATE_COMPARE_FILE, compareGate } from './lib/gate-compare.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
@@ -180,11 +182,30 @@ function payloadFor(headSha, policy, decision) {
 }
 
 async function publish(payload) {
+  const headSha = String(payload.head_sha)
+  const conclusion = String(payload.conclusion)
   if (DRY_RUN) {
     console.log(JSON.stringify(payload, null, 2))
+    const planned = await publishStatus({ api, repo: REPO, headSha, conclusion, title: payload.output?.title, dryRun: true })
+    console.log(JSON.stringify({ status: planned.payload }, null, 2))
     return
   }
   await api(`/repos/${REPO}/check-runs`, { method: 'POST', body: JSON.stringify(payload) })
+  // #1828: a red that existed only as a check run could stand beside a green
+  // commit status from an earlier verdict, and the channel a rerun cannot shadow
+  // would then be the one saying the gate passed. The sweep writes both, through
+  // the same function the verdict publisher uses, so the two channels agree.
+  const status = await publishStatus({
+    api,
+    repo: REPO,
+    headSha,
+    conclusion,
+    title: payload.output?.title,
+    warn: (message) => {
+      console.error(`ci-ok-refresh: ${message}`)
+    },
+  })
+  if (status.error !== null) throw new Error(status.error)
 }
 
 // The freshness decision, exported so `test/ciOkRefreshEntry.test.ts` can import

@@ -327,7 +327,9 @@ test('#1116: the scanner is out of band on push-to-main, least privilege, and ru
   assert.match(workflow, /checks: write/)
   assert.match(workflow, /run: node scripts\/ci-ok-refresh\.mjs --repo \./)
   assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/, 'the gate is the default branch, never the pull request tree')
-  const unpinned = [...workflow.matchAll(/uses:\s*(\S+)/g)].filter((match) => !/@[0-9a-f]{40}$/.test(match[1] ?? ''))
+  // #1828: the anchor matters — `statuses: write` contains the characters
+  // `uses:` and an unanchored pattern read that permission as an action ref.
+  const unpinned = [...workflow.matchAll(/^\s*uses:\s*(\S+)/gm)].filter((match) => !/@[0-9a-f]{40}$/.test(match[1] ?? ''))
   assert.deepEqual(unpinned.map((match) => match[1]), [], 'every action is pinned to a full commit sha')
 
   const script = readFileSync('scripts/ci-ok-refresh.mjs', 'utf8')
@@ -335,7 +337,12 @@ test('#1116: the scanner is out of band on push-to-main, least privilege, and ru
   assert.match(script, /PUBLISH_WORKFLOW_PATH = '\.github\/workflows\/ci-ok-publish\.yml'/, 'the publisher is recognised by the same path rule')
   assert.match(script, /check-runs\?check_name=ci-ok/, 'the head is judged on its published ci-ok runs')
   assert.match(script, /publisherPending/, 'the sweep tells the decision whether a publisher run is in flight')
-  assert.match(script, /method: 'POST', body: JSON\.stringify\(payload\)/, 'the sweep publishes check runs and nothing else')
+  assert.match(script, /method: 'POST', body: JSON\.stringify\(payload\)/, 'the sweep publishes the check run itself')
+  // #1828: and the required context's second channel, through the one shared
+  // path the verdict publisher uses — a red that only one channel carried could
+  // stand beside a green the other channel still held.
+  assert.match(script, /publishStatus\(\{/)
+  assert.doesNotMatch(script, /\/statuses\/\$\{/, 'the sweep does not hand-roll the status POST')
   assert.doesNotMatch(script, /--force|git push|pulls\/\$\{[^}]*\}\/merge/, 'it must not push or merge')
 })
 

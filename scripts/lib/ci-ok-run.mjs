@@ -231,6 +231,75 @@ export function publicationPlan({ existing, conclusion } = {}) {
   return { publish: true, reason: 'conclusion-changed', supersedes: Number.isSafeInteger(newest.id) && newest.id > 0 ? newest.id : null }
 }
 
+/** #1828 (the suite half): the required context as a commit status.
+ *
+ *  A check run belongs to a check suite. On `#1818` `2a54a47e` the head carried a
+ *  `ci-ok` run reporting `completed/success` inside suite `131296016912`, whose
+ *  own `updated_at=14:58:44Z` preceded the run's `started_at=15:22:04Z`; merge
+ *  evaluation answered `"ci-ok" is expected` for the next 46 minutes, four
+ *  presses and an armed auto-merge. A commit status is keyed by `(sha,
+ *  context)` and read from the combined status, which has no suite to be left
+ *  behind, so the second channel is what makes a settled verdict on an unchanged
+ *  head satisfiable again.
+ *
+ *  The context is the required check's own name: branch protection resolves the
+ *  required set against statuses and check runs alike, and a different context
+ *  would gate nothing. */
+export const STATUS_CONTEXT = REQUIRED_CHECK
+
+/** The status API's vocabulary for the two verdicts. A conclusion the gate can
+ *  reach — and the status API cannot express — is refused rather than mapped
+ *  onto a neighbouring state. */
+const STATUS_STATES = Object.freeze({ success: 'success', failure: 'failure' })
+
+/** The status API caps `description` at 140 characters; a longer title is cut,
+ *  never rejected, so a verbose refusal still publishes the context. */
+const STATUS_DESCRIPTION_LIMIT = 140
+
+/** #1828: the commit status body for one verdict. It carries the same statement
+ *  the check run does — the state, the required context and, when the argument is
+ *  a URL, the run it was judged from — and no file, no job object and no policy
+ *  text: a status has room for a sentence, and the run it links to carries the
+ *  rest. */
+export function statusPayload({ headSha, conclusion, title, runUrl }) {
+  if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/.test(headSha)) {
+    throw new Error('the commit status needs the judged head sha as a 40-character lowercase hex sha')
+  }
+  const state = STATUS_STATES[conclusion]
+  if (state === undefined) {
+    throw new Error(`the conclusion must be success or failure, got ${JSON.stringify(String(conclusion))}`)
+  }
+  const source = typeof runUrl === 'string' && RUN_URL.test(runUrl) ? runUrl : undefined
+  const description = typeof title === 'string' && title !== '' ? title.slice(0, STATUS_DESCRIPTION_LIMIT) : undefined
+  return {
+    state,
+    context: STATUS_CONTEXT,
+    ...(description === undefined ? {} : { description }),
+    ...(source === undefined ? {} : { target_url: source }),
+  }
+}
+
+/** #1828: one status per (head, conclusion), the same contract `publicationPlan`
+ *  enforces for the check run and for the same reason — one tip carries one
+ *  conclusion. `existing` is the head's newest status for this context: a status
+ *  object, `undefined` when the read worked and the head carries none, or `null`
+ *  when the read itself failed.
+ *
+ *  An unreadable read publishes. Skipping would be the aggregate reading
+ *  `missing` for a head whose verdict was in fact computed, and a status POST is
+ *  append-only: the worst case is a second identical entry, never a retraction of
+ *  one that already stood. */
+export function statusPlan({ existing, conclusion } = {}) {
+  if (STATUS_STATES[conclusion] === undefined) {
+    throw new Error(`the conclusion must be success or failure, got ${JSON.stringify(String(conclusion))}`)
+  }
+  if (existing === null) return { publish: true, reason: 'existing-unreadable' }
+  const standing = existing?.state
+  if (standing === undefined) return { publish: true, reason: 'first-publication' }
+  if (standing === STATUS_STATES[conclusion]) return { publish: false, reason: 'conclusion-unchanged' }
+  return { publish: true, reason: 'conclusion-changed' }
+}
+
 /** #1828: the payload is copied with `supersedes: <id>` appended to its output. */
 export function withSupersedes(payload, supersedes) {
   if (supersedes === null || supersedes === undefined) return payload

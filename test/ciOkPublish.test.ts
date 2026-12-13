@@ -93,6 +93,7 @@ test('the verdict is published by a workflow_run workflow, never by the pull req
   assert.match(publish, /workflows: \[CI\]/, 'it must watch the CI workflow')
   assert.match(publish, /types: \[completed\]/, 'a verdict is published for a finished run')
   assert.match(publish, /checks: write/, 'publishing a check run needs checks: write')
+  assert.match(publish, /statuses: write/, 'publishing the same verdict as a commit status needs statuses: write (#1828)')
   assert.match(publish, /actions: read/, 'reading the finished run and its jobs needs actions: read')
   assert.match(publish, /node base\/scripts\/ci-ok-run\.mjs/, 'the evaluator runs from the default-branch checkout')
   assert.doesNotMatch(publish, /node scripts\/ci-ok-run\.mjs/, 'the head copy of the evaluator must never run')

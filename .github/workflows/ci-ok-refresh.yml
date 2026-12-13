@@ -25,6 +25,9 @@ permissions:
   contents: read
   actions: read
   checks: write
+  # #1828: the same verdict also goes out as a commit status, the one channel a
+  # rerun cannot leave behind in a check suite that never advanced.
+  statuses: write
   pull-requests: read
 
 concurrency:
@@ -43,6 +46,7 @@ jobs:
       contents: read
       actions: read
       checks: write
+      statuses: write
       pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

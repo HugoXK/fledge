@@ -528,6 +528,17 @@ never the one under test. The aggregate job inside `ci.yml` is `ci-ok-head` sinc
 `#1273`, so the required context has one producer; every check run at the head sha
 counts, so the head's green cannot retire the publisher's red. See
 [Gate integrity](#gate-integrity-the-evaluator-runs-from-the-base-branch).
+Since `#1828` the same verdict is also published as a commit status carrying the
+same context. A check run belongs to a check suite, and a rerun can write a fresh
+run into a suite that never advances: on `#1818` `2a54a47e` the head carried a
+`completed/success` `ci-ok` inside suite `131296016912`, whose own `updated_at`
+preceded that run's `started_at`, and merge evaluation answered `"ci-ok" is
+expected` for 46 minutes against a context that had reported. A status is keyed
+by `(sha, context)` and read from the combined status, so no suite can shadow it.
+Both producers — the verdict publisher and the `ci-ok-refresh` sweep — write it
+through `scripts/lib/ci-ok-status.mjs`, so the newer conclusion replaces the older
+on both channels, and a status write GitHub refuses ends that run non-zero rather
+than leaving one channel green beside the other's red.
 
 `ci-ok` is green only when all of these are green at the same tip:
 
