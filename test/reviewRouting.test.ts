@@ -321,6 +321,89 @@ test('an incomplete changed-file list queues without recording a partial decisio
   }
 })
 
+// #1864: the skip branch for a repository whose jobs are busy returned without a
+// row and without an audit. The merge gate reads an absent row as
+// `OWNERSHIP_APPROVAL_MISSING`, so the pull request could never merge and no
+// record named the busy job. The skip is now an audit plus a parked request; the
+// tick pass that replays it is exercised in `test/jobs.test.ts`.
+test('#1864: a routing skipped for an active job is audited and parked, not dropped', async () => {
+  const fixture = routingFixture()
+  try {
+    const user = makeUser(fixture.store, { login: 'routing-skip-user', status: 'approved' })
+    const holder = fixture.store.createJob({ id: 'job_routing_holder', repoId: fixture.repoId, userId: user.id, trigger: 'manual', goal: 'holder', callbackHash: 'holder', platformTokenHash: '', kind: 'iterate' })
+    let enqueued = 0
+    await queueRoutedReview({
+      store: fixture.store,
+      jobId: fixture.jobId,
+      reader: fixture.reader,
+      enqueue: async () => {
+        enqueued += 1
+        return { ok: true }
+      },
+    })
+    assert.equal(enqueued, 0, 'a busy repository queues nothing yet')
+    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'a skip is not a routing-unavailable row')
+    const skipped = fixture.store.listAudit(50).filter((row) => row.action === 'review.routing_skipped')
+    assert.equal(skipped.length, 1, 'the skip is recorded exactly once')
+    const detail = skipped[0]?.detail ?? ''
+    assert.ok(detail.includes(fixture.repoId), `the audit names the repository: ${detail}`)
+    assert.ok(detail.includes(fixture.prUrl), `the audit names the pull request: ${detail}`)
+    assert.ok(detail.includes(holder.id), `the audit names the job that held the repository: ${detail}`)
+    assert.equal(fixture.store.getSetting(`pending_review_routing:${fixture.repoId}:${fixture.jobId}`), fixture.prUrl, 'the request is parked for the next free pass')
+  } finally {
+    fixture.store.close()
+  }
+})
+
+test('#1864: the three refusals that were never "should have routed" stay silent', async () => {
+  const silent: Array<[string, () => { store: Store; repoId: string; jobId: string; prUrl: string }]> = [
+    ['not an iterate job', () => {
+      const store = new Store(':memory:')
+      const user = makeUser(store, { login: 'routing-silent-kind', status: 'approved' })
+      const repo = store.createRepo({ id: 'repo_routing_silent_kind', userId: user.id, owner: 'octo', name: 'kind', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: true })
+      const prUrl = 'https://github.com/octo/kind/pull/2'
+      const job = makeTerminalJob(store, { id: 'job_routing_silent_kind', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'h', platformTokenHash: '', kind: 'verify' })
+      store.updateJob(job.id, { pr_url: prUrl })
+      return { store, repoId: repo.id, jobId: job.id, prUrl }
+    }],
+    ['no pull request URL', () => {
+      const store = new Store(':memory:')
+      const user = makeUser(store, { login: 'routing-silent-url', status: 'approved' })
+      const repo = store.createRepo({ id: 'repo_routing_silent_url', userId: user.id, owner: 'octo', name: 'url', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: true })
+      const job = makeTerminalJob(store, { id: 'job_routing_silent_url', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'h', platformTokenHash: '', kind: 'iterate' })
+      return { store, repoId: repo.id, jobId: job.id, prUrl: 'https://github.com/octo/url/pull/2' }
+    }],
+    ['reviews not enabled', () => {
+      const store = new Store(':memory:')
+      const user = makeUser(store, { login: 'routing-silent-off', status: 'approved' })
+      const repo = store.createRepo({ id: 'repo_routing_silent_off', userId: user.id, owner: 'octo', name: 'off', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: false })
+      const job = makeTerminalJob(store, { id: 'job_routing_silent_off', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'h', platformTokenHash: '', kind: 'iterate' })
+      store.updateJob(job.id, { pr_url: 'https://github.com/octo/off/pull/2' })
+      return { store, repoId: repo.id, jobId: job.id, prUrl: 'https://github.com/octo/off/pull/2' }
+    }],
+  ]
+  for (const [label, build] of silent) {
+    const fixture = build()
+    try {
+      let enqueued = 0
+      await queueRoutedReview({
+        store: fixture.store,
+        jobId: fixture.jobId,
+        reader: { codeowners: async () => AUTH, changedPaths: async () => ({ paths: ['src/auth/session.ts'], complete: true }), headSha: async () => TIP },
+        enqueue: async () => {
+          enqueued += 1
+          return { ok: true }
+        },
+      })
+      assert.equal(enqueued, 0, `${label} queues nothing`)
+      assert.equal(fixture.store.listAudit(50).filter((row) => row.action === 'review.routing_skipped').length, 0, `${label} is not a skipped routing`)
+      assert.equal(fixture.store.getSetting(`pending_review_routing:${fixture.repoId}:${fixture.jobId}`), undefined, `${label} parks nothing`)
+    } finally {
+      fixture.store.close()
+    }
+  }
+})
+
 // #1495: `listPullRequestFiles` -> `ChangedPaths` is one production mapping,
 // `changedPathsFromListing`. The end-to-end case above injects a reader, so it
 // binds the refusal and not the mapping: with the flag hard-coded to `true`
