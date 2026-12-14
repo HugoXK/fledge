@@ -576,7 +576,10 @@ test('the tip author may never PASS its own tip, not even the reviewer identity'
 
 test('the gate fails a T2 tip whose newest verdict is a rejection', async () => {
   const state = initialState()
-  state.comments = [{ body: REJECT_BODY, created_at: '2026-11-09T07:00:00Z', user: { login: 'HugoXK-bot' }, author_association: 'COLLABORATOR' }]
+  // A review object: the conclusion is still read from the body, so the review
+  // `state` alone would be no candidate at all. The comment-shaped path closed
+  // on 2026-12-14 and would refuse the shape rather than the rejection.
+  state.reviews = [{ body: REJECT_BODY, state: 'CHANGES_REQUESTED', submitted_at: '2026-11-09T07:00:00Z', user: { login: 'HugoXK-bot' }, author_association: 'COLLABORATOR' }]
   await withFakeGitHub(state, async (env) => {
     const result = await runScript(gateScript, ['--pr', '7'], env)
     assert.equal(result.code, 1)

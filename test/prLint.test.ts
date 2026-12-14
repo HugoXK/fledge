@@ -631,9 +631,12 @@ test('pr-lint names the Ran: heading instead of claiming the section is missing'
 })
 
 test('the gate still refuses a verdict written by a bot name in the attribution list', async () => {
+  // The verdict is a review object, so the identity comes from `user.login` and
+  // the only thing left to refuse is the `Written-by:` name. As a comment it
+  // would hit the closed comment-shaped path instead, which is not this rule.
   const verdict = `Verdict: PASS at ${SHA}\nWritten-by: Fledge Platform Dev-1\nPosted-by: HugoXK-bot\n\nBot: Fledge Platform Dev-1\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker image\n`
-  const comments = [{ body: verdict, user: { login: 'HugoXK-bot' }, author_association: 'MEMBER', created_at: '2026-11-09T00:00:00Z' }]
-  await withFakeGitHub(state({ files: ['src/app.ts'], comments }), async (env) => {
+  const reviews = [{ body: verdict, state: 'APPROVED', submitted_at: '2026-11-09T00:00:00Z', user: { login: 'HugoXK-bot' }, author_association: 'MEMBER' }]
+  await withFakeGitHub(state({ files: ['src/app.ts'], reviews }), async (env) => {
     const result = await runScript(gateScript, ['--pr', '7'], env)
     assert.equal(result.code, 1)
     assert.match(result.stderr, /writer "Fledge Platform Dev-1" is not in the review policy/)
@@ -642,8 +645,8 @@ test('the gate still refuses a verdict written by a bot name in the attribution 
 
 test('the same tip passes when the verdict is written by a writer', async () => {
   const verdict = `Verdict: PASS at ${SHA}\nWritten-by: HugoXK-bot\nPosted-by: HugoXK-bot\n\nRan:\n- \`npm run check\` — pass\n\nNot run: Docker image\n`
-  const comments = [{ body: verdict, user: { login: 'HugoXK-bot' }, author_association: 'MEMBER', created_at: '2026-11-09T00:00:00Z' }]
-  await withFakeGitHub(state({ files: ['src/app.ts'], comments }), async (env) => {
+  const reviews = [{ body: verdict, state: 'APPROVED', submitted_at: '2026-11-09T00:00:00Z', user: { login: 'HugoXK-bot' }, author_association: 'MEMBER' }]
+  await withFakeGitHub(state({ files: ['src/app.ts'], reviews }), async (env) => {
     const result = await runScript(gateScript, ['--pr', '7'], env)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /review-gate: PASS/)
