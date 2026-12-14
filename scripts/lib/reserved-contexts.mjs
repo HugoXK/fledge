@@ -22,6 +22,13 @@
 // spot is written down beside the rule in `docs/code-standards.md`; the red it
 // posts still blocks a merge.
 //
+// #1843 adds the two contexts a T3 merge also reads. `approval-line` has one
+// producer, `approval-line.yml`. `chief-merge-authorization` has none in this
+// tree: ruleset 28843040 requires it and the admitted minter posts it through
+// the status API, which is the same blind spot as the refresh red above — so
+// its producer list is empty and any workflow job publishing that name is a
+// finding. An empty list is the finding; it does not mean "any file may".
+//
 // Line-based parsing, like `scripts/lib/workflow-injection.mjs`: the repository
 // carries no YAML dependency. Two rules keep the line parser from skipping the
 // shape it does not recognise (the bypass the first review of #963 found):
@@ -46,6 +53,8 @@ export const RESERVED_CONTEXTS = {
   'ci-ok': ['ci-ok-publish.yml'],
   'review-gate': ['review-gate.yml'],
   'pr-lint': ['pr-lint.yml'],
+  'approval-line': ['approval-line.yml'],
+  'chief-merge-authorization': [],
 }
 
 const JOB_ID = /^[A-Za-z_][A-Za-z0-9_-]*$/

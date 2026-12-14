@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // #1820: book every merged pull request whose merge was signed by the same
 // credential that approved it, or by the one that minted its fence.
-//   GITHUB_TOKEN=... node scripts/self-merge-audit.mjs --since <ISO> [--until <ISO>] [--repo owner/name]
+//   GITHUB_TOKEN=... node scripts/self-merge-audit.mjs --since <ISO> [--until <ISO>] [--repo owner/name] [--base main]
 //
 // #1815 is the incident: merge, APPROVED review `6281752787` and head fence all
 // booked to `HugoXK-bot`, so the credential that owed the second pair of eyes
@@ -9,7 +9,14 @@
 // after the merge, so this audits, it cannot gate. No APPROVED review or no
 // successful fence at the head makes a merge `unattributable`, never clean, and
 // any signature match flags it. Exit 1 on a finding, 2 on a bad invocation.
+//
+// #1844: the fence also has to come from an admitted credential. The base copy
+// of `.github/agent/review-policy.json` names them (`relay`, falling back to
+// `writers`); a fence minted by a login outside that list authorised nothing
+// this audit can attribute, and a policy that names nobody refuses instead of
+// admitting everyone.
 import { apiClient, arg } from './lib/gate-env.mjs'
+import { relayIdentities } from './lib/approval-line.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
 const API = process.env.GITHUB_API_URL ?? 'https://api.github.com'
@@ -38,6 +45,21 @@ const until = untilArg === undefined ? Date.now() : instant(untilArg, 'until')
 // An empty or inverted window is a typo, not a scan: refuse before the first
 // request and echo both instants so the wrong one is visible.
 if (since >= until) fail(`--since ${sinceArg} is not earlier than --until ${untilArg ?? new Date(until).toISOString()}`)
+const base = arg(process.argv, '--base', process.env.GITHUB_BASE_REF ?? 'main')
+if (base.trim() === '') fail('--base must name the base branch the review policy is read from')
+
+// #1844: the admitted minters come from the base copy of the policy, once per
+// run and before the walk: a pull request cannot widen the list from its own
+// tree, and a policy that names nobody is a refusal, not an admission.
+async function admittedMinters() {
+  const file = await api(`/repos/${repo}/contents/.github/agent/review-policy.json?ref=${encodeURIComponent(base)}`)
+  if (file?.encoding !== 'base64' || typeof file?.content !== 'string') {
+    return fail(`the review policy at ${base} is not a base64 file object, so the admitted minters cannot be read`)
+  }
+  const relay = relayIdentities(Buffer.from(file.content, 'base64').toString('utf8'))
+  if (!relay.ok) fail(`${relay.reason} at ${base}, so the audit cannot tell an admitted mint from a foreign one`)
+  return relay.relay
+}
 
 // `updated_at` never precedes `merged_at`, so a page whose updates all fall
 // before the window has nothing older left to offer and the walk can stop.
@@ -70,7 +92,7 @@ function fenceNote(tag, rows) {
   return `${tag} multi-fence: ${rows.map((row) => `${String(row.id)} ${row.creator?.login ?? '?'} ${String(row.created_at)} ${said(row)}`).join('; ')}`
 }
 
-async function audit(pull) {
+async function audit(pull, admitted) {
   const head = pull.head?.sha ?? ''
   // The list endpoint omits `merged_by`, so the actor is read from the pull itself.
   const mergedBy = pull.merged_by?.login ?? (await api(`/repos/${repo}/pulls/${String(pull.number)}`)).merged_by?.login ?? ''
@@ -92,6 +114,14 @@ async function audit(pull) {
   const lateFence = minted !== undefined && Number.isFinite(mergedAt) && Date.parse(minted.created_at) > mergedAt
   const fence = lateFence ? undefined : minted
   const note = fenceNote(tag, rows)
+  // #1844: advisory only. A fence minted by an admitted identity that is
+  // neither the merger nor the owner is a fact about the record, not a ruling
+  // on who may mint — that stays with #1827 — so it prints and changes nothing.
+  const creator = typeof fence?.creator?.login === 'string' ? fence.creator.login : ''
+  const advisory =
+    fence !== undefined && admitted.includes(creator) && creator !== mergedBy && creator !== 'HugoXK'
+      ? `${tag} third-party fence: ${FENCE} ${String(fence.id)} minted by ${creator}, merged by ${mergedBy}, head ${head}`
+      : undefined
   const reasons = []
   // The approval half is the sound one: the credential that merged also wrote
   // the APPROVED review at the merged head. The fence only corroborates it when
@@ -101,20 +131,23 @@ async function audit(pull) {
   const authoredApproval = mergedBy !== '' && approval?.user?.login === mergedBy
   if (authoredApproval) reasons.push(`authored APPROVED review ${String(approval.id)}`)
   if (authoredApproval && fence?.creator?.login === mergedBy) reasons.push(`created ${FENCE} ${String(fence.id)}`)
-  if (reasons.length > 0) return { kind: 'flagged', line: `${tag} self-signed: the credential that merged (${mergedBy}) also ${reasons.join(' and ')}`, note }
+  if (reasons.length > 0) return { kind: 'flagged', line: `${tag} self-signed: the credential that merged (${mergedBy}) also ${reasons.join(' and ')}`, note, advisory }
   const missing = []
   if (mergedBy === '') missing.push('the merge has no readable actor')
   if (approval === undefined) missing.push(newest === undefined ? 'no APPROVED review at the merged head' : `the newest review at the merged head is ${String(newest.state)}`)
   if (lateFence) missing.push(`the ${FENCE} status ${String(minted.id)} was created after the merge, so it authorised nothing`)
   else if (fence === undefined) missing.push(`no successful ${FENCE} status at the merged head`)
-  if (missing.length > 0) return { kind: 'unattributable', line: `${tag} unattributable: ${missing.join('; ')}`, note }
-  return { kind: 'clean', note }
+  else if (creator === '') missing.push(`the ${FENCE} status ${String(fence.id)} carries no readable creator, so it cannot be attributed to an admitted identity`)
+  else if (!admitted.includes(creator)) missing.push(`the ${FENCE} status ${String(fence.id)} was minted by ${creator}, who is not in the base policy relay list`)
+  if (missing.length > 0) return { kind: 'unattributable', line: `${tag} unattributable: ${missing.join('; ')}`, note, advisory }
+  return { kind: 'clean', note, advisory }
 }
 
 let results
 try {
+  const admitted = await admittedMinters()
   results = []
-  for (const pull of await mergedPulls()) results.push(await audit(pull))
+  for (const pull of await mergedPulls()) results.push(await audit(pull, admitted))
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error))
 }
@@ -122,6 +155,7 @@ const flagged = results.filter((result) => result.kind === 'flagged').length
 const unattributable = results.filter((result) => result.kind === 'unattributable').length
 for (const result of results) {
   if (result.line !== undefined) console.log(result.line)
+  if (result.advisory !== undefined) console.log(result.advisory)
   if (result.note !== undefined) console.log(result.note)
 }
 console.log(`self-merge-audit: ${String(results.length)} merged pull request(s); ${String(flagged)} self-signed; ${String(unattributable)} unattributable`)

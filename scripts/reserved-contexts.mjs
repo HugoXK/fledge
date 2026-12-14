@@ -39,11 +39,12 @@ for (const finding of report.findings) {
     continue
   }
   publishers += 1
-  const allowed = (RESERVED_CONTEXTS[finding.context] ?? []).join(', ')
+  const producers = RESERVED_CONTEXTS[finding.context] ?? []
+  // #1843: an empty producer list is a finding, so the line has to say that no
+  // workflow file may publish the context instead of printing "only  may".
+  const allowed = producers.length === 0 ? 'no workflow file may publish it' : `only ${producers.join(', ')} may`
   const position = finding.kind === 'name' ? 'name:' : 'job id'
-  console.error(
-    `${finding.file}:${finding.line}: ${position} "${finding.context}" publishes the required context ${finding.context}; only ${allowed} may`,
-  )
+  console.error(`${finding.file}:${finding.line}: ${position} "${finding.context}" publishes the required context ${finding.context}; ${allowed}`)
 }
 
 if (report.findings.length > 0) {

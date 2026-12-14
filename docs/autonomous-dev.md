@@ -557,7 +557,7 @@ counts, so the head's green cannot retire the publisher's red. See
 - `dependency-review` (no new high-severity advisory in the pull request diff)
 - `action-pins` (every `uses:` is a 40-hex commit pin with its tag comment)
 - `workflow-lint` (actionlint over the workflow tree, plus the template-injection check)
-- `reserved-contexts` (no job id or `name:` publishes the required `ci-ok`, `review-gate` or `pr-lint` context from a workflow that is not its producer)
+- `reserved-contexts` (no job id or `name:` publishes the required `ci-ok`, `review-gate`, `pr-lint`, `approval-line` or `chief-merge-authorization` context from a workflow that is not its producer; `chief-merge-authorization` has no producer in this tree, so only the status-API minter outside it may publish that name)
 - `secret-scan` (gitleaks over the commit range, full history on `main`)
 - `codeql-required` (the CodeQL analysis for this event's commit exists and is green)
 - `deploy-check` (the `deploy/` worker, alert rules, the nginx sample against a real `nginx -t`, and the systemd sample through a static unit parser, when the diff reaches `deploy/` or a script the sample contract delegates to)
