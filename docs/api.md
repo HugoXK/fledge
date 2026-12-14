@@ -629,8 +629,11 @@ than from a title that merely begins with "Revert". One page is read on purpose:
 the ledger only needs the history around the merges a window can see, and a
 commit outside that page is simply not seen yet, not judged and skipped.
 
-A response that is not an array yields an empty list, and an entry missing either
-`sha` or `commit.message` is dropped instead of being half-read. A revert marks
+A 2xx whose body is not the array this read maps is a refused read
+(`GithubError(500, ...could not be mapped...)`), not an empty history: the revert
+scan must not report "no revert" from a hole (#1867). An entry missing either
+`sha` or `commit.message` is still dropped instead of being half-read, because a
+row that cannot name itself is a hole inside a list that did arrive. A revert marks
 `merge_commit` only when the ledger already holds that merge, so the read is
 additive: an unrecorded commit, or a second scan of the same history, changes no
 row and moves no clock.
@@ -1263,6 +1266,27 @@ claim a send that did not happen. The job is looked up by its work item, so an i
 whose job is older than the repository's newest twenty is still found.
 
 
+### Unreadable responses are refusals
+
+Every read in `src/repos/github.ts` that maps a REST payload treats a 2xx whose
+body is not the shape it maps as a failed read, not as an empty answer: an empty
+page, an empty directory and "no commit status" are answers a caller cannot tell
+from a short read. `getBranch` (`GET /branches/{branch}`) refuses a body that
+names no commit instead of letting a raw `TypeError` escape (#1871);
+`listDirectory` (`GET /contents/{path}`) refuses a body that is not a listing
+instead of returning `[]`, while `404` still means "not found" (#1870);
+`getCombinedStatus` (`GET /commits/{ref}/status`) requires both a `state` string
+and a `statuses` array, because the two merge-gate call sites only refuse when
+`count > 0` and an unreadable body must not read as "no statuses" (#1869); and
+`getRepoFile` (`GET /contents/{path}`) encodes every path segment, so `#` and `?`
+in a filename cannot truncate the path (#1868). The same rule covers the list
+walks `listTags`, `listRecentCommits`, `listMergedPullRequestsSince`,
+`listOpenPullRequests` and `listWorkflowRunsForRef`: an unmappable page throws
+`GithubError(500, '<label> ... could not be mapped ...')` instead of ending the
+walk as `complete: true` (#1867). The error class is the module's existing one,
+so the callers' existing catches turn each case into a named refusal rather than
+an unhandled crash.
+
 ### Release management calls
 
 `GithubClient` lives in `src/repos/github.ts`; the REST payload shapes and the
@@ -1275,9 +1299,10 @@ instead of growing two that can drift apart.
 
 `GithubClient` carries the release writes and reads used by `src/releases/release.ts`:
 `commitExists` (`GET /commits/{sha}`, `false` on 404, so a hand-typed SHA is a
-named refusal instead of a crash), `listTags` (paginated tags with their commit),
+named refusal instead of a crash), `listTags` (paginated tags with their commit; an unmappable page is a refusal),
 `compareCommits` (status and `ahead_by` for `GET /compare/{base}...{head}`),
-`getRepoFile` (one file at a ref, `null` on 404), `createAnnotatedTag`
+`getRepoFile` (one file at a ref, every path segment percent-encoded, `null` on
+404), `createAnnotatedTag`
 (`POST /git/tags`, `object` = the confirmed commit) and `createTagRef`
 (`POST /git/refs`). `createTagRef` returns `{ ok: false, status, message }` when
 the ref is refused instead of forcing it; a 422 becomes the `tag_exists` refusal,
@@ -1291,10 +1316,11 @@ The readiness view adds two more reads and one additive field. `getCommitMeta`
 404, so a tag that stopped resolving becomes a named "could not read" instead of
 an exception. `listMergedPullRequestsSince` pages `GET /pulls?state=closed` in
 `updated_at` order, keeps only entries merged at or after one instant and carries
-their labels, and reports `complete: false` only when the page cap was reached
-while every row seen was still inside the window: a pull request merged before the
-window can appear on an early page after a comment, so the filter runs per entry
-rather than stopping at the first old row. `listDirectory` also returns each
+their labels, refuses a page it cannot map, and reports
+`complete: false` only when the page cap was reached while every row seen was
+still inside the window: a pull request merged before the window can appear on an
+early page after a comment, so the filter runs per entry rather than stopping at
+the first old row. `listDirectory` also returns each
 entry's blob `sha`, which is how a `changelog.d` fragment that was edited is told
 from one already released.
 
