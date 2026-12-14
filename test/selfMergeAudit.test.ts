@@ -23,7 +23,16 @@ const pull = (over: Record<string, unknown> = {}) => ({ number: 1815, merged_at:
 const review = (over: Record<string, unknown> = {}) => ({ id: 6281752787, state: 'APPROVED', commit_id: HEAD_1815, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:27:50Z', ...over })
 const fence = (over: Record<string, unknown> = {}) => ({ id: 61217472720, context: 'chief-merge-authorization', state: 'success', creator: { login: 'HugoXK-bot' }, created_at: '2026-12-10T14:37:01Z', description: FENCE_TEXT[1815], ...over })
 
-async function runScript(routes: { pulls: Array<Record<string, unknown>>; reviews: Record<string, unknown[]>; statuses: Record<string, unknown[]> }, window: { since?: string; until?: string } = {}): Promise<{ code: number; stdout: string; stderr: string; requests: number }> {
+// #1844: the audit reads the admitted minters from the base copy of the policy.
+// The fixtures below default to today's `main` (`writers`, no `relay` key) so
+// the pre-existing cases keep their verdicts; a test that changes the list says
+// so on its own line.
+const POLICY = { writers: ['HugoXK', 'HugoXK-bot'] }
+
+async function runScript(
+  routes: { pulls: Array<Record<string, unknown>>; reviews: Record<string, unknown[]>; statuses: Record<string, unknown[]>; policy?: Record<string, unknown> },
+  window: { since?: string; until?: string } = {},
+): Promise<{ code: number; stdout: string; stderr: string; requests: number }> {
   let requests = 0
   const server = await startFakeServer((request: IncomingMessage, response: ServerResponse) => {
     requests += 1
@@ -31,6 +40,11 @@ async function runScript(routes: { pulls: Array<Record<string, unknown>>; review
     // The real list endpoint omits `merged_by`; only the pull itself carries it.
     if (url.pathname === '/repos/o/r/pulls') {
       json(response, 200, routes.pulls.map(({ merged_by: _actor, ...rest }) => rest))
+      return
+    }
+    if (url.pathname === '/repos/o/r/contents/.github/agent/review-policy.json') {
+      const text = JSON.stringify(routes.policy ?? POLICY)
+      json(response, 200, { encoding: 'base64', content: Buffer.from(text, 'utf8').toString('base64') })
       return
     }
     const detail = /^\/repos\/o\/r\/pulls\/(\d+)$/.exec(url.pathname)
@@ -177,4 +191,72 @@ test('#1831: a fence minted after the merge authorises nothing', async () => {
   assert.equal(result.code, 1, result.stdout)
   assert.match(result.stdout, /#1841 0f0f0f0f unattributable: the chief-merge-authorization status 61330000001 was created after the merge, so it authorised nothing/)
   assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 1 unattributable/)
+})
+
+// #1844: the fence half only asked "did the merger mint this". A fence minted by
+// a credential that is neither the merger nor an admitted relay identity is the
+// shape #1827 recorded, and it must be a finding of its own — with the status
+// id — not corroboration. The admitted list is read once from the base policy,
+// so a pull request cannot widen it in its own tree.
+const HEAD_1846 = 'c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0'
+
+test('#1844: a fence minted outside the base policy relay list is unattributable', async () => {
+  const merged = pull({ number: 1846, head: { sha: HEAD_1846 }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T14:40:00Z', updated_at: '2026-12-10T14:40:00Z' })
+  const result = await runScript({
+    pulls: [merged],
+    reviews: { 1846: [review({ id: 6300000001, commit_id: HEAD_1846, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:30:00Z' })] },
+    statuses: { [HEAD_1846]: [fence({ id: 61330000010, creator: { login: 'foreign-credential' }, created_at: '2026-12-10T14:39:58Z' })] },
+    policy: { relay: ['HugoXK', 'HugoXK-bot'] },
+  })
+  assert.equal(result.code, 1, result.stdout)
+  assert.match(
+    result.stdout,
+    /#1846 c0c0c0c0 unattributable: the chief-merge-authorization status 61330000010 was minted by foreign-credential, who is not in the base policy relay list/,
+  )
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 1 unattributable/)
+})
+
+test('#1844: a policy without a relay key falls back to writers', async () => {
+  const merged = pull({ number: 1847, head: { sha: HEAD_1846 }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T14:41:00Z', updated_at: '2026-12-10T14:41:00Z' })
+  const result = await runScript({
+    pulls: [merged],
+    reviews: { 1847: [review({ id: 6300000002, commit_id: HEAD_1846, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:31:00Z' })] },
+    statuses: { [HEAD_1846]: [fence({ id: 61330000011, creator: { login: 'HugoXK-bot' }, created_at: '2026-12-10T14:40:58Z' })] },
+    policy: { writers: ['HugoXK'] },
+  })
+  assert.equal(result.code, 1, result.stdout)
+  assert.match(result.stdout, /status 61330000011 was minted by HugoXK-bot, who is not in the base policy relay list/)
+})
+
+test('#1844: a base policy that names no identities refuses instead of admitting everyone', async () => {
+  const result = await runScript({ pulls: [pull()], reviews: { 1815: [review()] }, statuses: { [HEAD_1815]: [fence()] }, policy: { writers: [] } })
+  assert.equal(result.code, 2, result.stdout)
+  assert.match(result.stderr, /names no relay identities/)
+  assert.equal(result.stdout.includes('merged pull request(s)'), false, 'no summary line may describe a run that admitted no one')
+})
+
+test('#1844: a fence with no readable creator is its own sentence, never clean', async () => {
+  const merged = pull({ number: 1848, head: { sha: HEAD_1846 }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T14:42:00Z', updated_at: '2026-12-10T14:42:00Z' })
+  const result = await runScript({
+    pulls: [merged],
+    reviews: { 1848: [review({ id: 6300000003, commit_id: HEAD_1846, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:32:00Z' })] },
+    statuses: { [HEAD_1846]: [fence({ id: 61330000012, creator: {}, created_at: '2026-12-10T14:41:58Z' })] },
+  })
+  assert.equal(result.code, 1, result.stdout)
+  assert.match(result.stdout, /status 61330000012 carries no readable creator, so it cannot be attributed to an admitted identity/)
+})
+
+// Advisory only: a relay identity that is neither the merger nor `HugoXK`
+// minted the fence. It is a fact about the record, not a ruling on who may
+// mint — that stays with #1827 — so the verdict and the exit code do not move.
+test('#1844: a relay mint by a third identity prints one advisory line and keeps the verdict', async () => {
+  const merged = pull({ number: 1829, head: { sha: HEAD_1829 }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T17:18:00Z', updated_at: '2026-12-10T17:18:00Z' })
+  const result = await runScript({
+    pulls: [merged],
+    reviews: { 1829: [review({ id: 6284537505, commit_id: HEAD_1829, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T17:01:25Z' })] },
+    statuses: { [HEAD_1829]: [fence({ id: 61330000013, creator: { login: 'HugoXK-bot' }, created_at: '2026-12-10T17:16:27Z' })] },
+  })
+  assert.equal(result.code, 0, result.stdout)
+  assert.match(result.stdout, /#1829 4e61411c third-party fence: chief-merge-authorization 61330000013 minted by HugoXK-bot, merged by HugoXK, head 4e61411ce49d84187cbbeda8ce84bbadc014e455/)
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 0 unattributable/)
 })
