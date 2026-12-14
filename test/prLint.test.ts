@@ -537,6 +537,121 @@ Not run: Docker image
   assert.deepEqual(checkBody(body, POLICY), ['the PR body needs a "Ran:" section'])
 })
 
+// --- #1849: an HTML comment is invisible to the reader, so it is not prose ---
+//
+// `proseOnly` dropped fenced blocks, indented code and inline code, but not
+// `<!-- … -->`. A comment is invisible in the rendered body, so a `Ran:`,
+// `Not run:`, `Fixes` or `Docs-not-needed:` written inside one satisfied a rule
+// while the reader saw nothing. The scan is one pass in document order (AC ⑤–⑧):
+// a comment and a code span each open where they appear, and the first opener
+// owns the text until its own closer, so a code span that quotes `<!--` cannot
+// open a comment over the visible body. An unclosed comment runs to the end of
+// the body, the fail-closed shape CommonMark gives it.
+
+test('#1849: a Ran: line that exists only inside an HTML comment is reported as missing', async () => {
+  const { checkBody, hasRanSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+<!--
+Ran:
+- \`npm run check\` — pass
+-->
+
+Not run: Docker image
+`
+  assert.equal(hasRanSection(body), false, 'a comment is invisible: it cannot carry evidence')
+  assert.deepEqual(checkBody(body, POLICY), ['the PR body needs a "Ran:" section'])
+})
+
+test('#1849: a Not run: line that exists only inside an HTML comment is reported as missing', async () => {
+  const { checkBody, hasNotRunSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+Ran:
+- \`npm run check\` — pass
+
+<!--
+Not run: Docker image
+-->
+`
+  assert.equal(hasNotRunSection(body), false, 'the fifth reader is the same rule')
+  assert.deepEqual(checkBody(body, POLICY), ['the PR body needs a "Not run:" section'])
+  assert.equal(hasNotRunSection('Ran: x\n\n<!-- Not run: Docker image -->\n'), false, 'the one-line shape is hidden too')
+})
+
+test('#1849: a code span that quotes <!-- does not open a comment over the visible body', async () => {
+  const { checkBody, hasRanSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+Open a comment with \`<!--\` and close it with \`-->\`.
+
+Ran:
+- \`npm run check\` — pass
+
+Not run: Docker image
+`
+  assert.equal(hasRanSection(body), true, 'the code span owns the marker, not the other way round')
+  assert.deepEqual(checkBody(body, POLICY), [])
+})
+
+test('#1849: an unclosed comment inside a fence does not eat the fence close or the text after it', async () => {
+  const { checkBody, hasRanSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+\`\`\`
+<!-- a template whose comment never closes
+Ran: quoted
+\`\`\`
+
+Ran:
+- \`npm run check\` — pass
+
+Not run: Docker image
+`
+  assert.equal(hasRanSection(body), true, 'the fence is dropped whole; the real Ran: after it survives')
+  assert.deepEqual(checkBody(body, POLICY), [])
+})
+
+test('#1849: an unterminated HTML comment hides everything after it', async () => {
+  const { checkBody, hasRanSection } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+<!-- the template's comment was never closed
+Ran:
+- \`npm run check\` — pass
+
+Not run: Docker image
+`
+  assert.equal(hasRanSection(body), false, 'CommonMark runs an unclosed comment to the end of the body')
+  assert.deepEqual(checkBody(body, POLICY), ['the PR body needs a "Ran:" section', 'the PR body needs a "Not run:" section'])
+})
+
+test('#1849: a Docs-not-needed: and a Changelog-not-needed: inside an HTML comment satisfy neither rule', async () => {
+  const files = ['src/auth/session.ts']
+  const body = [
+    'Written-by: HugoXK',
+    '',
+    'Fixes #96',
+    '',
+    '<!--',
+    'Changelog-not-needed: the module is unchanged',
+    'Docs-not-needed: the reader learns nothing',
+    '-->',
+    '',
+    'Ran:',
+    '- `npm run check` — pass',
+    '',
+    'Not run: Docker image',
+    '',
+  ].join('\n')
+  await withFakeGitHub(state({ body, files }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1, 'a comment is invisible to the reader, so it declares nothing')
+    assert.match(result.stderr, /a src\/ change needs a changelog\.d fragment or "Changelog-not-needed:"/)
+    assert.match(result.stderr, /the changed module owns docs\/security\.md; update it or add "Docs-not-needed:"/)
+  })
+})
+
 test('the shipped policy keeps attribution and verdict authorship apart', async () => {
   const { checkBody } = await bodyRules()
   const policy = JSON.parse(readFileSync(new URL('../.github/agent/review-policy.json', import.meta.url), 'utf8')) as {
