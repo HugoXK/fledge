@@ -70,3 +70,43 @@ export function fragmentBodyProblem(body) {
   if (text.startsWith('- ') || text.startsWith('#')) return 'no heading or leading "- "'
   return null
 }
+
+// #1856: `release()` decided which kinds to publish with a regex of its own and
+// then deleted and counted every file `fragmentNames()` returned, so a name that
+// carried no kind was never published and was still counted as folded — one run
+// destroyed an entry nobody could read back and reported it as released. `check`
+// refused that name, but `release` never called `check`, so the refusal existed
+// only on the PR path and not on the release path.
+//
+// The kind test now lives beside the rule that decides which files are fragments,
+// and one function answers both tools: `check` prints it, `release` refuses on it
+// before the first write. A second regex in `release()` is what let the two
+// answers drift apart in the first place.
+export const KINDS = ['added', 'changed', 'deprecated', 'removed', 'fixed', 'security']
+
+const FRAGMENT_NAME = new RegExp(`^([a-z0-9][a-z0-9._-]*)\\.(${KINDS.join('|')})\\.md$`)
+
+/** The `<slug>` and `<kind>` a fragment file name carries, or `null` when it names no kind. */
+export function fragmentNameParts(name) {
+  const match = FRAGMENT_NAME.exec(String(name ?? ''))
+  return match === null ? null : { slug: match[1], kind: match[2] }
+}
+
+/** Why a fragment file name cannot be folded into a release, or `null` when it carries `<slug>.<kind>`. */
+export function fragmentNameProblem(name) {
+  const text = String(name ?? '')
+  return fragmentNameParts(text) === null ? `bad name: ${text} (expected <slug>.<kind>.md)` : null
+}
+
+/**
+ * Why a fragment cannot be folded, or `null` when it can. `check` prints this;
+ * `release` refuses the name half before its first write and keeps folding a
+ * body, because the fold is what neutralises a body's own line breaks (#1218)
+ * and refusing it there would turn a rendered entry into a lost one.
+ */
+export function fragmentProblem(name, raw) {
+  const nameProblem = fragmentNameProblem(name)
+  if (nameProblem !== null) return nameProblem
+  const problem = fragmentBodyProblem(raw)
+  return problem === null ? null : `${problem}: ${name}`
+}

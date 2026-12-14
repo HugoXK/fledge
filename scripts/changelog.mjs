@@ -12,14 +12,12 @@
 
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { foldFragmentBody, fragmentBodyProblem, fragmentNames } from './lib/changelog-fragments.mjs'
+import { foldFragmentBody, fragmentNameParts, fragmentNameProblem, fragmentNames, fragmentProblem, KINDS } from './lib/changelog-fragments.mjs'
 import { STATUS_FILES, STATUS_MARKERS, rewriteStatusLine } from './lib/mechanical-release.mjs'
 
 const DIR = 'changelog.d'
 const CHANGELOG = 'CHANGELOG.md'
-const KINDS = ['added', 'changed', 'deprecated', 'removed', 'fixed', 'security']
 const TITLES = { added: 'Added', changed: 'Changed', deprecated: 'Deprecated', removed: 'Removed', fixed: 'Fixed', security: 'Security' }
-const NAME = /^([a-z0-9][a-z0-9._-]*)\.(added|changed|deprecated|removed|fixed|security)\.md$/
 
 function fragments() {
   // Which files count as fragments is one rule, shared with the release count
@@ -28,12 +26,12 @@ function fragments() {
   // count does not, because a count it could not measure must not read as zero.
   if (!existsSync(DIR)) return []
   return fragmentNames(DIR).map((name) => {
-    const match = NAME.exec(name)
+    const parts = fragmentNameParts(name)
     const raw = readFileSync(join(DIR, name), 'utf8').trim()
     // `raw` is what `check` judges — a body that is not one paragraph is refused
     // before it can be rendered — and `body` is what both render sites publish
     // (#1218): one paragraph, so no line of it can begin at column 0.
-    return { name, kind: match?.[2], slug: match?.[1], raw, body: foldFragmentBody(raw) }
+    return { name, kind: parts?.kind, slug: parts?.slug, raw, body: foldFragmentBody(raw) }
   })
 }
 
@@ -41,14 +39,11 @@ function check() {
   const list = fragments()
   let failed = false
   for (const fragment of list) {
-    if (fragment.kind === undefined) {
-      console.error(`bad name: ${fragment.name} (expected <slug>.<kind>.md)`)
-      failed = true
-      continue
-    }
-    const problem = fragmentBodyProblem(fragment.raw)
+    // #1856: one rule, printed here and refused by `release()` before its first
+    // write, so the two commands cannot answer differently about one file.
+    const problem = fragmentProblem(fragment.name, fragment.raw)
     if (problem !== null) {
-      console.error(`${problem}: ${fragment.name}`)
+      console.error(problem)
       failed = true
     }
   }
@@ -62,6 +57,19 @@ function preview() {
     console.log('changelog: no fragments')
     return
   }
+  // #1858: the preview is the author's last read before a release, so a fragment
+  // `release` cannot classify is named here and fails the command — dropping it
+  // from the section while `release` deletes it is the one answer that reads
+  // clean. Same sentence `check` prints, decided by reading, before any heading.
+  let failed = false
+  for (const fragment of list) {
+    const problem = fragmentNameProblem(fragment.name)
+    if (problem !== null) {
+      console.error(problem)
+      failed = true
+    }
+  }
+  if (failed) process.exit(1)
   for (const kind of KINDS) {
     const entries = list.filter((fragment) => fragment.kind === kind)
     if (entries.length === 0) continue
@@ -151,10 +159,21 @@ function release() {
     console.error('changelog: no fragments to release')
     process.exit(1)
   }
+  // #1856: every fragment this run would delete has to be one it can publish, so
+  // the name rule `check` prints is refused here — by reading only, before the
+  // first write, so a name that carries no kind is neither dropped nor counted.
+  // The body half stays `check`'s: `release` folds a body (#1218) instead of
+  // refusing it, and this card is the fragment-name path.
+  for (const fragment of list) {
+    const problem = fragmentNameProblem(fragment.name)
+    if (problem !== null) refuse(problem)
+  }
   const sections = []
+  let published = 0
   for (const kind of KINDS) {
     const entries = list.filter((fragment) => fragment.kind === kind)
     if (entries.length === 0) continue
+    published += entries.length
     sections.push(`### ${TITLES[kind]}\n\n${entries.map((entry) => `- ${entry.body}`).join('\n')}`)
   }
   const section = `## [${version}] — ${date}\n\n${sections.join('\n\n')}\n`
@@ -164,23 +183,35 @@ function release() {
     console.error(`changelog: ${CHANGELOG} has no "${marker}" section`)
     process.exit(1)
   }
+  // #1859: a section for this version is not a retry — the changelog is
+  // append-only history, and two blocks for one version cannot be told apart
+  // afterwards while `version.mjs check` reads only the newest one. The heading
+  // is matched exactly, and the version is escaped so `1.0.0` cannot answer for
+  // `1.0.0-rc.1` or `1x0x0`.
+  const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (new RegExp(`^## \\[${escapedVersion}\\]`, 'm').test(changelog)) {
+    refuse(`${CHANGELOG} already has a section for ${version}`)
+  }
   // #1808: a fragment body is the author's prose, so the insert is a function,
   // not a replacement string — `String.replace` reads `$&`, `` $` ``, `$'` and
   // `$$` in that prose as substitution patterns, and the release deletes the
   // fragments afterwards, leaving the mangled text as the only copy.
   const next = changelog.replace(marker, () => `${marker}\n\n${section}`)
+  // #1799: plan first, write second, remove fragments last. A tree this release
+  // cannot finish is refused on a read, so the fragments it would have folded are
+  // still on disk for the next attempt and `version.mjs check` stays green.
+  // #1857: the plan sits above the dry-run exit because a rehearsal that cannot
+  // see a refusal is worse than none — it is the answer an operator checks before
+  // a release window, and it used to read green for a tree the release refuses.
+  const bump = planBump(version, date)
   if (dryRun) {
     console.log(next)
     return
   }
-  // #1799: plan first, write second, remove fragments last. A tree this release
-  // cannot finish is refused on a read, so the fragments it would have folded are
-  // still on disk for the next attempt and `version.mjs check` stays green.
-  const bump = planBump(version, date)
   writeFileSync(CHANGELOG, next)
   for (const write of bump) writeFileSync(write.file, write.text)
   for (const fragment of list) unlinkSync(join(DIR, fragment.name))
-  console.log(`changelog: released ${version} (${list.length} fragments); versions bumped to ${version}`)
+  console.log(`changelog: released ${version} (${published} fragments); versions bumped to ${version}`)
 }
 
 function notes() {
