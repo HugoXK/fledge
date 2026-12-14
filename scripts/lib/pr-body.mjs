@@ -79,7 +79,65 @@ export function unfenced(body) {
   return kept.join('\n')
 }
 
-const INLINE_CODE = /`[^`\n]*`/g
+// #1849: a comment is invisible in the rendered body, so it is not prose either.
+// The scan below is one pass in document order over the text that survives the
+// fence and indented-code views: a comment and a code span each open where they
+// appear, and the first opener owns its text until its own closer. Two passes
+// would be the worse bug — stripping comments first lets a code span that quotes
+// `<!--` open a comment over the visible body. An unclosed comment runs to the
+// end of the body, the fail-closed answer CommonMark gives it.
+const COMMENT_OPEN = '<!--'
+const COMMENT_CLOSE = '-->'
+
+/** The first backtick run of exactly `length` at or after `from`, or -1. */
+function backtickRunAt(text, from, length) {
+  for (let index = from; index < text.length; index += 1) {
+    if (text[index] !== '`') continue
+    let end = index
+    while (end < text.length && text[end] === '`') end += 1
+    if (end - index === length) return index
+    index = end - 1
+  }
+  return -1
+}
+
+/** The line breaks of a removed span, so two visible lines never merge into one. */
+function lineBreaks(fragment) {
+  return fragment.replace(/[^\n]+/g, '')
+}
+
+function stripInline(text) {
+  let kept = ''
+  let index = 0
+  while (index < text.length) {
+    if (text.startsWith(COMMENT_OPEN, index)) {
+      const close = text.indexOf(COMMENT_CLOSE, index + COMMENT_OPEN.length)
+      const end = close === -1 ? text.length : close + COMMENT_CLOSE.length
+      kept += lineBreaks(text.slice(index, end))
+      index = end
+      continue
+    }
+    if (text[index] === '`') {
+      let end = index
+      while (end < text.length && text[end] === '`') end += 1
+      const length = end - index
+      const close = backtickRunAt(text, end, length)
+      if (close === -1) {
+        // An unmatched run is literal text in CommonMark, not a code span.
+        kept += text.slice(index, end)
+        index = end
+        continue
+      }
+      kept += lineBreaks(text.slice(index, close + length))
+      index = close + length
+      continue
+    }
+    kept += text[index]
+    index += 1
+  }
+  return kept
+}
+
 const LIST_ITEM = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)/
 const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/
 
@@ -115,10 +173,11 @@ function stripIndentedCode(text) {
   return kept.join('\n')
 }
 
-// The body as prose: fenced blocks and indented code blocks removed, then inline
-// code spans, which also quote a shape rather than state one.
+// The body as prose: fenced blocks, indented code blocks, HTML comments and
+// inline code spans removed. Each of them quotes a shape or is invisible rather
+// than stating something the reader can see (#1294, #1807, #1849).
 export function proseOnly(body) {
-  return stripIndentedCode(unfenced(body)).replace(INLINE_CODE, '')
+  return stripInline(stripIndentedCode(unfenced(body)))
 }
 
 // #1807: an indented block quotes a shape exactly as a fence does, so the
