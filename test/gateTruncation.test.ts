@@ -189,8 +189,15 @@ test('review-gate cannot ignore a reviewer-authored commit that sits past the ol
   // A complete file listing (one scripts/ file, so the tier needs a PASS) and a
   // real PASS at the tip; the independence check is the only thing that can catch
   // the reviewer's own commit at position 411.
+  //
+  // The PASS is a review object, not an issue comment: the comment-shaped path
+  // closed on 2026-12-14 and would refuse the shape before the independence
+  // check this test exists for. Its seat is the single implicit one
+  // (`requiredPass`; the body declares no `Reviewer:` line) and its login is not
+  // the tip author `HugoXK`, so the T3 seat rule is satisfied too.
   const commits = commitsBy('HugoXK', 420, { 410: REVIEWER })
-  await withFakeGitHub({ files: ['scripts/pr-lint.mjs'], commits, reportedCommits: 420, comments: [PASS_BODY] }, async (env) => {
+  const reviews = [{ body: PASS_BODY, state: 'APPROVED', submitted_at: '2026-11-16T00:00:00Z', user: { login: REVIEWER }, author_association: 'COLLABORATOR' }]
+  await withFakeGitHub({ files: ['scripts/pr-lint.mjs'], commits, reportedCommits: 420, reviews }, async (env) => {
     const result = await runScript(gateScript, ['--pr', '7'], env)
     assert.equal(result.code, 1, `a hidden reviewer commit must fail the gate: ${result.stdout}`)
     assert.match(result.stderr, /authored by reviewer identity/)
