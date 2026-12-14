@@ -1028,3 +1028,126 @@ test('#1806: a body whose only evidence is a look-alike gets both sections refus
   assert.equal(hasNotRunSection(real), true)
   assert.deepEqual(checkBody(real, POLICY), [])
 })
+
+// --- #1852: a marker with nothing under it is a header, not evidence ---
+// `checkBody` asked only whether `Ran:` and `Not run:` existed, so a body could
+// carry both words with nothing after either and still read as having run
+// everything it named. The content requirement is decided here, on the prose
+// view, while `hasRanSection`/`hasNotRunSection` keep meaning "the marker
+// exists" (#1806 pins above, `Ran (author, at tree …):` included).
+test('#1852: empty "Ran:" and "Not run:" sections are refused by name', async () => {
+  const { checkBody } = await bodyRules()
+  const body = 'Written-by: HugoXK\n\nFixes #1852\n\nRan:\n\nNot run:\n'
+  assert.deepEqual(checkBody(body, POLICY), [
+    'the "Ran:" section is empty; name the command you ran',
+    'the "Not run:" section is empty; name what you did not run',
+  ])
+})
+
+test('#1852: a section carries content on the marker line or under it', async () => {
+  const { checkBody } = await bodyRules()
+  const accepted = [
+    'Written-by: HugoXK\n\nRan: npm test\nNot run: docker\n',
+    'Written-by: HugoXK\n\nRan:\n- `npm run check` — pass\n\nNot run:\n- Docker image\n',
+    'Written-by: HugoXK\n\nRan:\n\n  npm test\n\nNot run: docker\n',
+  ]
+  for (const body of accepted) assert.deepEqual(checkBody(body, POLICY), [], JSON.stringify(body))
+
+  const whitespaceOnly = 'Written-by: HugoXK\n\nRan:\n   \n\t\n\nNot run: docker\n'
+  assert.deepEqual(checkBody(whitespaceOnly, POLICY), ['the "Ran:" section is empty; name the command you ran'])
+  const notRunWhitespace = 'Written-by: HugoXK\n\nRan: npm test\n\nNot run:\n  \n'
+  assert.deepEqual(checkBody(notRunWhitespace, POLICY), ['the "Not run:" section is empty; name what you did not run'])
+})
+
+test('#1852: quoted evidence under the marker is still an empty section', async () => {
+  const { checkBody } = await bodyRules()
+  const fenced = 'Written-by: HugoXK\n\nRan:\n```\nnpm test\n```\n\nNot run: docker\n'
+  assert.deepEqual(checkBody(fenced, POLICY), ['the "Ran:" section is empty; name the command you ran'])
+  const indented = 'Written-by: HugoXK\n\nRan:\n\n    npm test\n\nNot run: docker\n'
+  assert.deepEqual(checkBody(indented, POLICY), ['the "Ran:" section is empty; name the command you ran'])
+})
+
+test('#1852: the bare marker keeps hasRanSection true and is refused as empty, not missing', async () => {
+  const { checkBody, hasRanSection, hasNotRunSection } = await bodyRules()
+  assert.equal(hasRanSection('Ran (author, at tree b231bcb6):'), true)
+  assert.equal(hasNotRunSection('Not run (needs PG):'), true)
+  const body = 'Written-by: HugoXK\n\nRan (author, at tree b231bcb6):\n\nNot run (needs PG):\n'
+  assert.deepEqual(checkBody(body, POLICY), [
+    'the "Ran:" section is empty; name the command you ran',
+    'the "Not run:" section is empty; name what you did not run',
+  ])
+})
+
+// --- #1854: a declaration may carry the markdown wrapper a body writes ---
+// The three declarations were matched at the left margin only, so a body that
+// wrote `- Docs-not-needed:` or `**Docs-not-needed:**` — markdown's own way to
+// put a label on a line — was refused for the line it carried. The prose view
+// stays the only input (#1805), so a declaration inside a fence or an indented
+// block is still a quotation.
+function declarationBody(declarations: string[]): string {
+  return [
+    'Written-by: Fledge Platform Dev-1',
+    'Bot: Fledge Platform Dev-1',
+    '',
+    'Fixes #96',
+    '',
+    ...declarations,
+    '',
+    'Ran:',
+    '- `npm run check` — pass',
+    '',
+    'Not run: Docker image',
+    '',
+  ].join('\n')
+}
+
+test('#1854: a bulleted, quoted or emphasised declaration satisfies its rule', async () => {
+  const files = ['src/auth/session.ts']
+  const wrappers = [
+    ['- Docs-not-needed: the doc already says this', '- Changelog-not-needed: internal only'],
+    ['**Docs-not-needed:** the doc already says this', '**Changelog-not-needed:** internal only'],
+    ['__Docs-not-needed:__ the doc already says this', '__Changelog-not-needed:__ internal only'],
+    ['> Docs-not-needed: the doc already says this', '> Changelog-not-needed: internal only'],
+  ]
+  for (const declarations of wrappers) {
+    await withFakeGitHub(state({ body: declarationBody(declarations), files }), async (env) => {
+      const result = await runScript(lintScript, ['--pr', '7'], env)
+      assert.equal(result.code, 0, `${declarations[0]} — ${result.stderr}`)
+    })
+  }
+})
+
+test('#1854: a bulleted Large-PR: line satisfies the size rule', async () => {
+  const body = declarationBody(['- Large-PR: 900 changed lines across 21 files'])
+  const files = Array.from({ length: 21 }, (_, index) => `scripts/gate-${index}.mjs`)
+  await withFakeGitHub(state({ body, files, size: { changed_files: 21, additions: 900, deletions: 100 } }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 0, result.stderr)
+  })
+})
+
+test('#1854: a declaration inside a fence or an indented block still counts for nothing', async () => {
+  const files = ['src/auth/session.ts']
+  const bodies = [
+    declarationBody(['```', '- Docs-not-needed: quoted from another body', '- Changelog-not-needed: quoted too', '```']),
+    declarationBody(['', '    - Docs-not-needed: an indented block quotes a shape', '    - Changelog-not-needed: quoted too', '']),
+  ]
+  for (const body of bodies) {
+    await withFakeGitHub(state({ body, files }), async (env) => {
+      const result = await runScript(lintScript, ['--pr', '7'], env)
+      assert.equal(result.code, 1, 'a quoted declaration is not a declaration')
+      assert.match(result.stderr, /needs a changelog\.d fragment or "Changelog-not-needed:"/)
+      assert.match(result.stderr, /the changed module owns docs\/security\.md; update it or add "Docs-not-needed:"/)
+    })
+  }
+})
+
+test('#1854: a body with no declaration is still refused with the present messages', async () => {
+  const files = ['src/auth/session.ts']
+  await withFakeGitHub(state({ body: declarationBody(['Some prose, no declaration.']), files }), async (env) => {
+    const result = await runScript(lintScript, ['--pr', '7'], env)
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /a src\/ change needs a changelog\.d fragment or "Changelog-not-needed:"/)
+    assert.match(result.stderr, /the changed module owns docs\/security\.md; update it or add "Docs-not-needed:"/)
+  })
+})
