@@ -1,1 +1,0 @@
-`GET /v1/models` for a repository token now lists only the models that token can call: the list is filtered by the same provider policy `POST /v1/chat/completions` enforces (provider enabled, repository allowlist, required region), and a policy-set repository whose whole selection is refused answers an empty list instead of advertising the platform model.

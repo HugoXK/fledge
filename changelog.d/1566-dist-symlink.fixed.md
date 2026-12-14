@@ -1,1 +1,0 @@
-A promotion receipt now refuses a `dist/` that is not a real directory inside `--root`. A `dist` symlink signed and verified files the tagged tree never held: the manifest gate followed the link and the walk read whatever it resolved to. The build names `dist-not-a-directory` or `dist-outside-root` instead.

@@ -1,1 +1,0 @@
-A pull request's review list is now read as the last *decision-bearing* review per reviewer: a comment-only review no longer releases a standing "changes requested" or cancels a standing approval, and a dismissal still clears either, so the merge gate and the job page agree with GitHub about a pull request that has been commented on after its verdict.
