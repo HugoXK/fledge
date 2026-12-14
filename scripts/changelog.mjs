@@ -12,7 +12,7 @@
 
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { foldFragmentBody, fragmentBodyProblem, fragmentNames } from './lib/changelog-fragments.mjs'
+import { foldFragmentBody, fragmentBodyProblem, fragmentNames, releaseArgumentProblem } from './lib/changelog-fragments.mjs'
 import { STATUS_FILES, STATUS_MARKERS, rewriteStatusLine } from './lib/mechanical-release.mjs'
 
 const DIR = 'changelog.d'
@@ -139,12 +139,17 @@ function planBump(version, date) {
 
 function release() {
   const raw = process.argv[3]
-  if (raw === undefined || raw === '') {
+  if (raw === undefined) {
     console.error('usage: node scripts/changelog.mjs release <version> [--date YYYY-MM-DD]')
     process.exit(1)
   }
-  const version = raw.replace(/^v/, '')
+  // #1853: both arguments are decided before `fragments()` reads, and long
+  // before the first write. A refusal here leaves the tree exactly as it was,
+  // fragments included, so the next attempt starts from the same place.
   const date = arg('--date', new Date().toISOString().slice(0, 10))
+  const problem = releaseArgumentProblem(raw, date)
+  if (problem !== null) refuse(problem)
+  const version = raw.replace(/^v/, '')
   const dryRun = process.argv.includes('--dry-run')
   const list = fragments()
   if (list.length === 0) {

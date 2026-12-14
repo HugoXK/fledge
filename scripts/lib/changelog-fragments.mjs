@@ -70,3 +70,27 @@ export function fragmentBodyProblem(body) {
   if (text.startsWith('- ') || text.startsWith('#')) return 'no heading or leading "- "'
   return null
 }
+
+// #1853: `release()` took the version from argv and the date from `--date` and
+// validated neither before its first write, so a typo rewrote five files and
+// deleted the fragment; `version.mjs check` refused only afterwards, on a tree
+// that needed a hand revert. One helper decides both arguments, and the CLI
+// calls it before it reads anything — the unit test and the command cannot
+// drift apart while the rule lives in one place.
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/
+const RELEASE_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/** Why `release` must refuse these arguments before writing, or `null` when both are usable. */
+export function releaseArgumentProblem(version, date) {
+  const wanted = String(version ?? '')
+  if (!RELEASE_VERSION.test(wanted.replace(/^v/, ''))) {
+    return `the version ${JSON.stringify(wanted)} is not like "1.2.3" (an optional leading "v" is dropped)`
+  }
+  const day = String(date ?? '')
+  if (!RELEASE_DATE.test(day)) return `the date ${JSON.stringify(day)} is not like "2026-12-14"`
+  const parsed = new Date(`${day}T00:00:00.000Z`)
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== day) {
+    return `the date ${JSON.stringify(day)} is not a real calendar day`
+  }
+  return null
+}
