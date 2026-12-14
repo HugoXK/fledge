@@ -38,26 +38,39 @@ const CARD_IN_TEXT = /#(\d+)\b/g
  * One label that opens a line: `Fixes:`, `Fixes #1`, `**Fixes:**`, `_Fixes:_`.
  * Returns the keyword as written and the rest of the line, or null when the line
  * does not open with that keyword.
+ *
+ * The colon is part of the bundle grammar, not of the closing grammar: `Fixes #1`
+ * is a claim without one, while `Bundle #1` was never a header (the #1787 line
+ * required `bundle:`). It is enforced in both emphasis branches, so `**Bundle:**
+ * #1` and `**Bundle** #1` answer exactly like `Bundle: #1` and `Bundle #1`.
  */
-function readAnchor(line, keyword) {
+function readAnchor(line, keyword, requireColon = false) {
   let rest = line.replace(/^[ \t]*/, '')
   const mark = EMPHASIS_MARK.exec(rest)?.[1] ?? null
   if (mark !== null) rest = rest.slice(mark.length)
   const word = keyword.exec(rest)
   if (word === null) return null
   rest = rest.slice(word[0].length)
+  let colon = false
   if (mark !== null) {
     if (rest.startsWith(mark)) rest = rest.slice(mark.length)
-    const colon = LABEL_COLON.exec(rest)
-    if (colon !== null) rest = rest.slice(colon[0].length)
+    const label = LABEL_COLON.exec(rest)
+    if (label !== null) {
+      rest = rest.slice(label[0].length)
+      colon = true
+    }
     if (rest.startsWith(mark)) rest = rest.slice(mark.length)
     // A claim may close its emphasis at the end of the line instead.
     const trimmed = rest.trimEnd()
     if (trimmed.endsWith(mark)) rest = trimmed.slice(0, -mark.length)
   } else {
-    const colon = LABEL_COLON.exec(rest)
-    if (colon !== null) rest = rest.slice(colon[0].length)
+    const label = LABEL_COLON.exec(rest)
+    if (label !== null) {
+      rest = rest.slice(label[0].length)
+      colon = true
+    }
   }
+  if (requireColon && !colon) return null
   return { spelled: word[1], value: rest }
 }
 
@@ -104,7 +117,7 @@ export function parseClosingRefs(body) {
 export function parseBundle(body) {
   const found = []
   for (const line of proseOnly(body).split('\n')) {
-    const anchor = readAnchor(line, BUNDLE_KEYWORD)
+    const anchor = readAnchor(line, BUNDLE_KEYWORD, true)
     if (anchor !== null) found.push(anchor)
   }
 

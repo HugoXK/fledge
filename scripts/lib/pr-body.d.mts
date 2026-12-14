@@ -12,6 +12,9 @@ export interface AttributionList {
 }
 
 export declare function firstLine(body: unknown): string
+// The prose view the body rules read (fences, indented code, comments and inline
+// code removed); the suite asserts on it directly, not only through a rule.
+export declare function proseOnly(body: unknown): string
 export declare function hasRanSection(body: unknown): boolean
 export declare function hasNotRunSection(body: unknown): boolean
 export declare function ranHeading(body: unknown): string | null

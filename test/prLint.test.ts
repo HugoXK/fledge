@@ -580,7 +580,7 @@ Not run: Docker image
 })
 
 test('#1849: a code span that quotes <!-- does not open a comment over the visible body', async () => {
-  const { checkBody, hasRanSection } = await bodyRules()
+  const { checkBody, hasRanSection, proseOnly } = await bodyRules()
   const body = `Written-by: HugoXK
 
 Open a comment with \`<!--\` and close it with \`-->\`.
@@ -591,6 +591,7 @@ Ran:
 Not run: Docker image
 `
   assert.equal(hasRanSection(body), true, 'the code span owns the marker, not the other way round')
+  assert.match(proseOnly(body), /Open a comment with .*and close it with/, 'the visible words around the code span survive')
   assert.deepEqual(checkBody(body, POLICY), [])
 })
 
@@ -610,6 +611,43 @@ Not run: Docker image
 `
   assert.equal(hasRanSection(body), true, 'the fence is dropped whole; the real Ran: after it survives')
   assert.deepEqual(checkBody(body, POLICY), [])
+})
+
+test('#1849: a closed comment inside a fence is dropped with the fence and the body after it survives', async () => {
+  const { checkBody, hasRanSection, proseOnly } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+\`\`\`html
+<!-- a template's comment, closed inside the fence -->
+Ran: quoted
+\`\`\`
+
+Ran:
+- \`npm run check\` — pass
+
+Not run: Docker image
+`
+  assert.equal(hasRanSection(body), true, 'the fence is dropped whole; the real Ran: after it is the one that counts')
+  assert.match(proseOnly(body), /^Not run: Docker image$/m, 'the fence close is not eaten: the body after it survives')
+  assert.deepEqual(checkBody(body, POLICY), [])
+
+  // The hazard the ordering creates: a fence quotes an opener, the body closes it
+  // in prose. Stripping comments first eats the fence close and that prose.
+  const hazard = `Written-by: HugoXK
+
+\`\`\`html
+<!-- a template's comment opens inside the fence
+\`\`\`
+
+The prose below keeps the fence close visible; it says close with -->.
+
+Ran:
+- \`npm run check\` — pass
+
+Not run: Docker image
+`
+  assert.match(proseOnly(hazard), /The prose below keeps the fence close visible/, 'stripping comments must not eat the fence close and the visible prose after it')
+  assert.equal(hasRanSection(hazard), true, 'the fence is still code, so the quoted opener never opens a comment')
 })
 
 test('#1849: an unterminated HTML comment hides everything after it', async () => {
