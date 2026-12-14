@@ -1268,24 +1268,33 @@ whose job is older than the repository's newest twenty is still found.
 
 ### Unreadable responses are refusals
 
-Every read in `src/repos/github.ts` that maps a REST payload treats a 2xx whose
-body is not the shape it maps as a failed read, not as an empty answer: an empty
-page, an empty directory and "no commit status" are answers a caller cannot tell
-from a short read. `getBranch` (`GET /branches/{branch}`) refuses a body that
-names no commit instead of letting a raw `TypeError` escape (#1871);
-`listDirectory` (`GET /contents/{path}`) refuses a body that is not a listing
-instead of returning `[]`, while `404` still means "not found" (#1870);
-`getCombinedStatus` (`GET /commits/{ref}/status`) requires both a `state` string
-and a `statuses` array, because the two merge-gate call sites only refuse when
-`count > 0` and an unreadable body must not read as "no statuses" (#1869); and
-`getRepoFile` (`GET /contents/{path}`) encodes every path segment, so `#` and `?`
-in a filename cannot truncate the path (#1868). The same rule covers the list
-walks `listTags`, `listRecentCommits`, `listMergedPullRequestsSince`,
-`listOpenPullRequests` and `listWorkflowRunsForRef`: an unmappable page throws
-`GithubError(500, '<label> ... could not be mapped ...')` instead of ending the
-walk as `complete: true` (#1867). The error class is the module's existing one,
-so the callers' existing catches turn each case into a named refusal rather than
-an unhandled crash.
+The reads this section names in `src/repos/github.ts` treat a 2xx whose body is
+not the shape they map as a failed read, not as an empty answer: an empty page,
+an empty directory and "no commit status" are answers a caller cannot tell from a
+short read. `getBranch` (`GET /branches/{branch}`) refuses a body that names no
+commit instead of letting a raw `TypeError` escape (#1871); `listDirectory`
+(`GET /contents/{path}`) refuses a body that is not a listing instead of
+returning `[]`, while `404` still means "not found" (#1870); `getCombinedStatus`
+(`GET /commits/{ref}/status`) requires both a `state` string and a `statuses`
+array, because the two merge-gate call sites only refuse when `count > 0` and an
+unreadable body must not read as "no statuses" (#1869); and `getRepoFile`
+(`GET /contents/{path}`) encodes every path segment, so `#` and `?` in a filename
+cannot truncate the path (#1868). The same rule covers the list walks `listTags`,
+`listRecentCommits`, `listMergedPullRequestsSince`, `listOpenPullRequests` and
+`listWorkflowRunsForRef`: an unmappable page throws `GithubError(500, '<label>
+... could not be mapped ...')` instead of ending the walk as `complete: true`
+(#1867). Two reads that the duplicate preflight and the review routing depend on
+follow it too: `listMergedPullRequests` (`GET /pulls?state=closed`) refuses a page
+it cannot map instead of reporting the history complete, and `listPullRequestFiles`
+(`GET /pulls/{number}/files`) refuses instead of reporting a complete change with
+zero paths. The error class is the module's existing one, so the callers'
+existing catches turn each case into a named refusal rather than an unhandled
+crash.
+
+This is not yet every read in the module. `compareCommits`
+(`GET /compare/{base}...{head}`) and `getBranchProtection` (the `contexts` of
+`GET /branches/{branch}/protection`) still map an unmappable body to an empty
+answer and are covered by their own issues, not by this contract.
 
 ### Release management calls
 

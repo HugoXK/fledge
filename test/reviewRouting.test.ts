@@ -568,3 +568,70 @@ test('an enqueue that throws leaves an unavailable decision, not an absence', as
     fixture.store.close()
   }
 })
+
+// #1883 review: `/pulls/{n}/files` answering 200 with a non-array used to map to
+// "complete listing, zero changed paths", so the decision recorded a complete
+// packet with no required owner and #1396's refusal could not tell it from a
+// pull request that genuinely changes nothing. The production call site is
+// driven here, not an injected reader, so the client's refusal is what the test
+// binds.
+test('an unmappable changed-file page is an unavailable read, not a complete empty change', async () => {
+  const codeowners = Buffer.from('/src/auth/ @Auth-Owner\n', 'utf8').toString('base64')
+  const api = await startFakeServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://fake')
+    if (url.pathname === '/repos/octo/unmappable/pulls/9/files') return json(response, 200, { message: 'not a file list' })
+    if (url.pathname === '/repos/octo/unmappable/pulls/9') {
+      return json(response, 200, {
+        number: 9, html_url: 'https://github.example/octo/unmappable/pull/9', title: 'x', state: 'open',
+        head: { ref: 'fledge/fix', sha: TIP }, base: { ref: 'main' },
+        mergeable: true, mergeable_state: 'clean', draft: false, merged: false, changed_files: 1,
+        user: { login: 'author-one' },
+      })
+    }
+    if (url.pathname.startsWith('/repos/octo/unmappable/contents/')) {
+      return json(response, 200, { content: codeowners, encoding: 'base64' })
+    }
+    return json(response, 404, { message: 'Not Found' })
+  })
+  const config = testConfig()
+  config.github.apiBase = api.url
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const repo = store.createRepo({
+      id: 'repo_unmappable_files', userId: user.id, owner: 'octo', name: 'unmappable', defaultBranch: 'main',
+      tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer',
+      goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: true,
+    })
+    const job = makeTerminalJob(store, {
+      id: 'job_unmappable_files', repoId: repo.id, userId: user.id, trigger: 'manual',
+      goal: 'iterate', callbackHash: 'h', platformTokenHash: '', kind: 'iterate',
+    })
+    const prUrl = `${api.url}/octo/unmappable/pull/9`
+    store.updateJob(job.id, { pr_url: prUrl })
+    let enqueued = 0
+    await queueRoutedReview({
+      store,
+      config,
+      githubApp: new GithubApp(config),
+      jobId: job.id,
+      enqueue: async () => {
+        enqueued += 1
+        return { ok: true }
+      },
+    })
+    assert.equal(enqueued, 1, 'the review is still queued')
+    const row = getReviewRouting(store, repo.id, prUrl)
+    assert.ok(row !== undefined, 'the unreadable listing is recorded, not left absent')
+    assert.equal(row.fallback_reason, 'routing-unavailable', 'an unreadable page never becomes a complete empty decision')
+    assert.deepEqual(row.required_owners, [], 'no owner is invented from a read that failed')
+    const refusal = store
+      .all<{ detail: string }>("SELECT detail FROM audit_log WHERE action = 'review.routing_unavailable'")
+      .at(-1)
+    assert.ok(refusal !== undefined, 'the refusal is audited')
+    assert.match(refusal.detail, /could not be mapped/)
+  } finally {
+    store.close()
+    await api.close()
+  }
+})

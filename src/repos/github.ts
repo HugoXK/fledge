@@ -830,7 +830,8 @@ export class GithubClient implements SourceProvider {
     while (path !== null) {
       const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string }; merged_at?: string | null; merge_commit_sha?: string | null }>>('GET', path)
       pages += 1
-      const batch = Array.isArray(page.data) ? page.data : []
+      if (!Array.isArray(page.data)) throw new GithubError(500, `merged pull request history page ${pages} could not be mapped; the duplicate preflight cannot read an unreadable page as the end of the history`)
+      const batch = page.data
       if (batch.length === 0) break
       for (const pull of batch) {
         if (typeof pull.number !== 'number') continue
@@ -872,10 +873,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/files?per_page=100&page=${page}`,
       )
-      if (!Array.isArray(batch) || batch.length === 0) {
-        capped = false
-        break
-      }
+      if (!Array.isArray(batch)) throw new GithubError(500, `pull request file list page ${page} could not be mapped; an unreadable page is not a complete change`)
       for (const file of batch) {
         if (typeof file.filename !== 'string' || file.filename === '') continue
         files.push({

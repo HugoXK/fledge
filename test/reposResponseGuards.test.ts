@@ -176,3 +176,53 @@ test('#1867: a real list page still answers on all five reads', async () => {
     await github.close()
   }
 })
+
+test('#1883: the merged-history walk refuses an unmappable page instead of reporting it complete', async () => {
+  const github = await guarded([['/repos/o/r/pulls?state=closed', UNMAPPABLE]])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listMergedPullRequests('o', 'r'),
+      (error: unknown) => mappedRefusal(error),
+      'the duplicate preflight must not read an unreadable page as "nothing landed"',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1883: a real merged-history page still answers, and a closed-unmerged pull is still dropped', async () => {
+  const sha = 'c'.repeat(40)
+  const github = await guarded([['/repos/o/r/pulls?state=closed', [{
+    number: 6, html_url: 'https://github.com/o/r/pull/6', title: 'landed', head: { ref: 'topic' }, base: { ref: 'main' },
+    merged_at: '2026-06-01T00:00:00Z', merge_commit_sha: sha,
+  }, { number: 7, html_url: 'https://github.com/o/r/pull/7', title: 'closed', merged_at: null }]]])
+  try {
+    const client = new GithubClient('token', github.url)
+    const history = await client.listMergedPullRequests('o', 'r')
+    assert.deepEqual(history.pulls.map((pull) => pull.number), [6], 'a closed pull request is not evidence a fix landed')
+    assert.equal(history.complete, true)
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1883: the changed-file walk refuses an unmappable page instead of a complete empty change', async () => {
+  const github = await guarded([
+    ['/repos/o/r/pulls/9/files', UNMAPPABLE],
+    ['/repos/o/r/pulls/10/files', [{ filename: 'src/auth/session.ts', status: 'modified', additions: 1, deletions: 0 }]],
+  ])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listPullRequestFiles('o', 'r', 9),
+      (error: unknown) => mappedRefusal(error),
+      'an unreadable file page must not read as "complete listing, zero changed paths"',
+    )
+    const whole = await client.listPullRequestFiles('o', 'r', 10)
+    assert.deepEqual(whole.files.map((file) => file.filename), ['src/auth/session.ts'])
+    assert.equal(whole.complete, true, 'a real short page is still the whole change')
+  } finally {
+    await github.close()
+  }
+})
