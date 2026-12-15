@@ -4,7 +4,7 @@ import { StringDecoder } from 'node:string_decoder'
 import type { LookupFunction } from 'node:net'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Config } from '../config.js'
-import type { RepoProviderModelRow, RepoRow, Store, UsageDetail, UserRow } from '../db.js'
+import type { RepoProviderModelRow, RepoRow, Store, UsageDetail, UserProviderModelRow, UserRow } from '../db.js'
 import { log } from '../lib/log.js'
 import { decryptSecret } from '../lib/secrets.js'
 import { headerCost, quotaView } from './quota.js'
@@ -37,6 +37,9 @@ interface ChatBody {
 }
 
 const MAX_BODY = 20 * 1024 * 1024
+// #1875: the response side gets the same ceiling as the request side, for the
+// non-stream path only; a stream is forwarded chunk by chunk (#1876).
+const MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 
 // #1727: `GET /v1/models` must be the set a `POST` with the same token gets past
 // the policy gate, so both build the policy from the same repository row and read
@@ -70,16 +73,26 @@ function quotaError(reply: FastifyReply, user: UserRow, config: Config): void {
   })
 }
 
-function targetFor(user: UserRow, config: Config, body: ChatBody, repoModel?: RepoProviderModelRow): { baseUrl: string; key: string; model: string; platformFunded: boolean } | { error: string } {
-  if (repoModel !== undefined) {
+// The legacy own model is callable only when the stored base URL and key are
+// both present; the model column alone is not a configured provider. `targetFor`
+// and `GET /v1/models` read this one predicate so discovery cannot advertise a
+// model POST would refuse (#1895).
+function hasLegacyOwnModel(user: UserRow): user is UserRow & { own_llm_base_url: string; own_llm_key_enc: string } {
+  return user.own_llm_base_url !== null && user.own_llm_base_url !== '' && user.own_llm_key_enc !== null
+}
+
+type GatewayProviderModel = RepoProviderModelRow | UserProviderModelRow
+
+function targetFor(user: UserRow, config: Config, body: ChatBody, selectedModel?: GatewayProviderModel): { baseUrl: string; key: string; model: string; platformFunded: boolean } | { error: string } {
+  if (selectedModel !== undefined) {
     return {
-      baseUrl: repoModel.base_url.replace(/\/$/, ''),
-      key: decryptSecret(repoModel.key_enc, config.tokenEncryptionKey),
-      model: repoModel.model,
+      baseUrl: selectedModel.base_url.replace(/\/$/, ''),
+      key: decryptSecret(selectedModel.key_enc, config.tokenEncryptionKey),
+      model: selectedModel.model,
       platformFunded: false,
     }
   }
-  if (user.own_llm_base_url !== null && user.own_llm_base_url !== '' && user.own_llm_key_enc !== null) {
+  if (hasLegacyOwnModel(user)) {
     return {
       baseUrl: user.own_llm_base_url.replace(/\/$/, ''),
       key: decryptSecret(user.own_llm_key_enc, config.tokenEncryptionKey),
@@ -228,9 +241,23 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       }
       if (repoModels.length > 0) return { object: 'list', data: repoModels.map(listEntry) }
     }
-    const userModels = auth.token.repo_id === null ? store.listUserProviderModels(auth.user.id) : []
+    // #1896: a disabled provider is refused by POST, so its models are not
+    // advertised to a token without a repository.
+    const userModels = auth.token.repo_id === null ? store.listUserProviderModels(auth.user.id).filter((entry) => entry.provider_allowed === 1) : []
     if (userModels.length > 0) return { object: 'list', data: userModels.map(listEntry) }
-    const model = auth.user.own_llm_model ?? config.llm.model
+    // #1895: the fallback names only what this token's POST can actually call.
+    // A legacy own model does not depend on the platform key; the platform model
+    // is callable only when PLATFORM_LLM_KEY is configured, so an unset key
+    // answers an empty list instead of advertising a 503.
+    if (hasLegacyOwnModel(auth.user)) {
+      const model = auth.user.own_llm_model ?? config.llm.model
+      return {
+        object: 'list',
+        data: [{ id: model, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'fledge' }],
+      }
+    }
+    if (config.llm.key === '') return { object: 'list', data: [] }
+    const model = config.llm.model
     return {
       object: 'list',
       data: [{ id: model, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'fledge' }],
@@ -265,7 +292,13 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       }
     }
     const body = (request.body ?? {}) as ChatBody
-    const repoModel = auth.token.repo_id === null || typeof body.model !== 'string' ? undefined : store.providerModelForRun(auth.token.repo_id, body.model)
+    const requestedModel = typeof body.model === 'string' ? body.model : undefined
+    const repoModel = auth.token.repo_id === null || requestedModel === undefined ? undefined : store.providerModelForRun(auth.token.repo_id, requestedModel)
+    // #1896: a token without a repository resolves body.model against the user's
+    // own provider models, the same set GET /v1/models lists for it. A hit is a
+    // provider call and never platform-funded; a miss keeps the legacy/platform
+    // fallback below.
+    const userModel = auth.token.repo_id !== null || requestedModel === undefined ? undefined : store.userProviderModelForRun(auth.user.id, requestedModel)
     const stream = body.stream === true
     const started = Date.now()
     const quota = quotaView(auth.user, config)
@@ -276,8 +309,8 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
     // cannot disagree about the primary. The platform model and a user's own single
     // model have nothing behind them: they stay one attempt.
     const selection = auth.token.repo_id === null ? [] : store.listRepoModelSelection(auth.token.repo_id)
-    const candidates: Array<RepoProviderModelRow | undefined> =
-      repoModel === undefined ? [undefined] : modelOrder(selection, repoModel.id)
+    const candidates: Array<GatewayProviderModel | undefined> =
+      repoModel !== undefined ? modelOrder(selection, repoModel.id) : userModel !== undefined ? [userModel] : [undefined]
     const repoPolicy = auth.token.repo_id === null ? undefined : store.getRepo(auth.token.repo_id)
     const providerPolicy = providerPolicyFor(repoPolicy)
     // #396: a repository that sets a policy must name one of its models on every
@@ -385,7 +418,11 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
           include_usage: true,
         }
       }
-      const attemptUrl = new URL(`${pinned?.url ?? attemptTarget.baseUrl}/chat/completions`)
+      // #1874: append the path to the parsed URL so a base URL's query string
+      // (for example ?api-version=...) stays in `search` instead of swallowing
+      // `/chat/completions`. At most one trailing slash is normalized away.
+      const attemptUrl = new URL(pinned?.url ?? attemptTarget.baseUrl)
+      attemptUrl.pathname = `${attemptUrl.pathname.replace(/\/$/, '')}/chat/completions`
       const attemptHeaders: Record<string, string> = {
         'content-type': 'application/json',
         accept: stream ? 'text/event-stream' : 'application/json',
@@ -486,8 +523,30 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         // digest is omitted rather than buffering the body to produce one.
         finishModelSpan(failed ? 'ERROR' : 'OK', { provider, responseModel, charge, response: null })
       }
+      // #1876: the hijacked reply gets no framework backpressure. When the
+      // client's socket buffer fills, `reply.raw.write` returns false and the
+      // upstream read pauses until the reply drains; a client that leaves while
+      // the upstream is paused releases the read side instead of parking the
+      // provider connection for the rest of the answer.
+      let waitingForDrain = false
+      const resumeUpstream = (): void => {
+        waitingForDrain = false
+        if (!upstream.res.destroyed) upstream.res.resume()
+      }
+      const onReplyClose = (): void => {
+        reply.raw.off('drain', resumeUpstream)
+        if (!upstream.res.destroyed) upstream.res.destroy()
+        finishOnce(usage, true)
+      }
+      reply.raw.on('close', onReplyClose)
       upstream.res.on('data', (chunk: Buffer) => {
-        reply.raw.write(chunk)
+        if (!reply.raw.write(chunk)) {
+          if (!waitingForDrain && !upstream.res.destroyed) {
+            waitingForDrain = true
+            upstream.res.pause()
+            reply.raw.once('drain', resumeUpstream)
+          }
+        }
         pending += decoder.write(chunk)
         const lines = pending.split('\n')
         pending = lines.pop() ?? ''
@@ -497,6 +556,8 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         }
       })
       upstream.res.on('end', () => {
+        reply.raw.off('drain', resumeUpstream)
+        reply.raw.off('close', onReplyClose)
         pending += decoder.end()
         const found = sseUsage(pending)
         if (found !== null) usage = found
@@ -504,6 +565,8 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         finishOnce(usage)
       })
       upstream.res.on('error', (error) => {
+        reply.raw.off('drain', resumeUpstream)
+        reply.raw.off('close', onReplyClose)
         log.warn('gateway stream error', { error: String(error) })
         try {
           reply.raw.end()
@@ -516,17 +579,45 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       return
     }
 
+    // #1875: the response body read is capped symmetrically with MAX_BODY. A
+    // declared content-length over the ceiling is refused before reading the
+    // body; a chunked answer is cut once the running count passes the ceiling.
+    const declaredBytes = Number(upstream.headers['content-length'])
+    let tooLarge = Number.isFinite(declaredBytes) && declaredBytes > MAX_RESPONSE_BYTES
     const chunks: Buffer[] = []
     let truncated = false
-    try {
-      for await (const chunk of upstream.res) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    } catch (error) {
-      // #1721: a 200 whose connection is cut mid-body used to throw out of the
-      // handler, so the attempt lost its ledger row and its span and the client
-      // got the generic 500 carrying the socket's code. The stream branch already
-      // treats a cut as one attempt (#701); this is the same rule for a body read.
-      truncated = true
-      log.warn('gateway body truncated', { error: String(error) })
+    let received = 0
+    if (tooLarge) {
+      upstream.res.destroy()
+    } else {
+      try {
+        for await (const chunk of upstream.res) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          received += buf.length
+          if (received > MAX_RESPONSE_BYTES) {
+            tooLarge = true
+            chunks.length = 0
+            upstream.res.destroy()
+            break
+          }
+          chunks.push(buf)
+        }
+      } catch (error) {
+        if (tooLarge) chunks.length = 0
+        else {
+          // #1721: a 200 whose connection is cut mid-body used to throw out of the
+          // handler, so the attempt lost its ledger row and its span and the client
+          // got the generic 500 carrying the socket's code. The stream branch already
+          // treats a cut as one attempt (#701); this is the same rule for a body read.
+          truncated = true
+          log.warn('gateway body truncated', { error: String(error) })
+        }
+      }
+    }
+    if (tooLarge) {
+      const charge = finishCost(null, 'provider_response_too_large')
+      finishModelSpan('ERROR', { provider, responseModel, charge, response: null }, 'provider response too large')
+      return reply.code(502).send({ error: { type: 'provider_response_too_large', message: 'The model provider response exceeded the gateway limit.' } })
     }
     const text = Buffer.concat(chunks).toString('utf8')
     let usage: unknown = null
