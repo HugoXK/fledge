@@ -72,6 +72,11 @@ test('the reserved table allows ci-ok only in the publisher and the other contex
   assert.equal(RESERVED_CONTEXTS['ci-ok-head'], undefined, 'the head aggregate is not a required context and must not be reserved')
   assert.deepEqual(RESERVED_CONTEXTS['review-gate'], ['review-gate.yml'])
   assert.deepEqual(RESERVED_CONTEXTS['pr-lint'], ['pr-lint.yml'])
+  // #1843: the two contexts a T3 merge also reads. `approval-line` has one
+  // producer; `chief-merge-authorization` has none in this tree — it is minted
+  // through the status API — so the empty list is the finding.
+  assert.deepEqual(RESERVED_CONTEXTS['approval-line'], ['approval-line.yml'])
+  assert.deepEqual(RESERVED_CONTEXTS['chief-merge-authorization'], [])
 })
 
 test('a job id that names a reserved context outside its canonical file is a finding', async () => {
@@ -184,7 +189,9 @@ test('the CLI exits non-zero on a shadow and names the file and the context', as
 test('the CLI exits zero and prints the count for a directory with no shadow', async () => {
   const directory = fixture({ 'honest.yml': ['jobs:', '  lint:', '    runs-on: ubuntu-latest', ''].join('\n') })
   const { stdout } = await execFileAsync(process.execPath, [cliPath, '--workflows', directory], { encoding: 'utf8' })
-  assert.match(stdout, /reserved-contexts: ok \(1 workflow file\(s\), 3 context\(s\) reserved\)/)
+  // #1843: the table grew from three entries to five; this is an expected-value
+  // update, not an assertion weakened to go green.
+  assert.match(stdout, /reserved-contexts: ok \(1 workflow file\(s\), 5 context\(s\) reserved\)/)
 })
 
 test('the CLI exits non-zero for an unreadable workflow file', async () => {
@@ -390,6 +397,85 @@ test('a job-level name: whose value is on the next line is refused, not read as 
       assert.equal(error.code, 1, 'YAML reads the continuation as ci-ok, so the gate must be red')
       assert.match(String(error.stderr ?? ''), /shadow\.yml:3/)
       assert.match(String(error.stderr ?? ''), /cannot be resolved into a check-run name/)
+      return true
+    },
+  )
+})
+
+// #1843: `approval-line` and `chief-merge-authorization` decide merges on a T3
+// head, and a pull request could publish either from its own tree because
+// neither name was in the table. `approval-line` has one canonical producer;
+// `chief-merge-authorization` has none in this tree — ruleset 28843040 requires
+// it, and the admitted minter posts it through the status API, which this
+// scanner cannot see — so an empty producer list is the finding, not a reason
+// to leave the name out.
+const CMA_JOB_ID = [
+  'name: shadow',
+  'on: pull_request',
+  'jobs:',
+  '  chief-merge-authorization:',
+  '    runs-on: ubuntu-latest',
+  '    steps:',
+  '      - run: "true"',
+  '',
+].join('\n')
+
+const CMA_NAME = [
+  'name: shadow',
+  'on: pull_request',
+  'jobs:',
+  '  publish:',
+  '    name: chief-merge-authorization',
+  '    runs-on: ubuntu-latest',
+  '    steps:',
+  '      - run: "true"',
+  '',
+].join('\n')
+
+const APPROVAL_LINE = [
+  'name: shadow',
+  'on: pull_request',
+  'jobs:',
+  '  approval-line:',
+  '    name: approval-line',
+  '    runs-on: ubuntu-latest',
+  '    steps:',
+  '      - run: "true"',
+  '',
+].join('\n')
+
+test('#1843: a job id or name: of chief-merge-authorization is a finding in any file', async () => {
+  const { scanWorkflowText } = await lib()
+  const byJob = scanWorkflowText(CMA_JOB_ID, 'shadow.yml')
+  assert.deepEqual(byJob, [{ file: 'shadow.yml', line: 4, context: 'chief-merge-authorization', kind: 'job-id' }])
+  const byName = scanWorkflowText(CMA_NAME, 'shadow.yml')
+  assert.deepEqual(byName, [{ file: 'shadow.yml', line: 5, context: 'chief-merge-authorization', kind: 'name' }])
+  // The empty producer list is not "any file may publish it": the canonical
+  // name does not exist, so the same text is a finding in every file.
+  assert.deepEqual(scanWorkflowText(CMA_JOB_ID, 'chief-merge-authorization.yml'), [
+    { file: 'chief-merge-authorization.yml', line: 4, context: 'chief-merge-authorization', kind: 'job-id' },
+  ])
+})
+
+test('#1843: approval-line passes only in approval-line.yml and is a finding elsewhere', async () => {
+  const { scanWorkflowText } = await lib()
+  assert.deepEqual(scanWorkflowText(APPROVAL_LINE, 'approval-line.yml'), [], 'the real producer may publish its own context')
+  assert.deepEqual(scanWorkflowText(APPROVAL_LINE, 'shadow.yml'), [
+    { file: 'shadow.yml', line: 4, context: 'approval-line', kind: 'job-id' },
+    { file: 'shadow.yml', line: 5, context: 'approval-line', kind: 'name' },
+  ])
+})
+
+test('#1843: the CLI says no workflow file may publish a zero-producer context', async () => {
+  const directory = fixture({ 'shadow.yml': CMA_JOB_ID })
+  await assert.rejects(
+    async () => execFileAsync(process.execPath, [cliPath, '--workflows', directory], { encoding: 'utf8' }),
+    (error: NodeJS.ErrnoException & { code?: number; stderr?: string }) => {
+      assert.equal(error.code, 1, `the gate is the exit code, got ${String(error.code)}`)
+      const stderr = String(error.stderr ?? '')
+      assert.match(stderr, /shadow\.yml:4/, 'the finding must point at the line to open')
+      assert.match(stderr, /chief-merge-authorization/)
+      assert.match(stderr, /no workflow file may publish it/, 'an empty producer list must not print "only  may"')
       return true
     },
   )
