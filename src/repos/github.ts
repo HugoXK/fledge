@@ -984,14 +984,15 @@ export class GithubClient implements SourceProvider {
     const result = await this.request<{
       status?: string
       ahead_by?: number
-      total_commits?: number
-      commits?: Array<{ sha?: string; html_url?: string; commit?: { message?: string } }>
+      total_commits: number
+      commits: Array<{ sha?: string; html_url?: string; commit?: { message?: string } }>
     }>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     )
+    if (!Array.isArray(result.commits) || !Number.isFinite(result.total_commits)) throw new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to describe a release from an unreadable range`)
     const commits: Array<{ sha: string; title: string; url: string }> = []
-    for (const entry of Array.isArray(result.commits) ? result.commits : []) {
+    for (const entry of result.commits) {
       if (typeof entry.sha !== 'string') continue
       // The first line is the title: everything after the blank line is the
       // commit body and does not belong in a release-note bullet.
@@ -1005,7 +1006,7 @@ export class GithubClient implements SourceProvider {
     return {
       status: result.status ?? 'unknown',
       aheadBy: result.ahead_by ?? 0,
-      totalCommits: typeof result.total_commits === 'number' ? result.total_commits : commits.length,
+      totalCommits: result.total_commits,
       commits,
     }
   }
