@@ -12,7 +12,7 @@ import { Jobs } from '../src/jobs/service.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { sha256Hex } from '../src/lib/secrets.js'
 import type { Runner, RunnerContext, RunnerResult } from '../src/jobs/runner.js'
-import { parseToolEvents, toolSpanAttributes, toolSpanName, type ToolEvent } from '../src/jobs/toolEvents.js'
+import { isUtcInstant, parseToolEvents, toUtcInstant, toolSpanAttributes, toolSpanName, type ToolEvent } from '../src/jobs/toolEvents.js'
 import { configureOtel, flushOtel } from '../src/lib/otel.js'
 import { makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
 
@@ -410,4 +410,44 @@ test('AC 3: an offset instant starts the span at that instant, not at the callba
     assert.ok(span !== undefined, 'the accepted call opens its span')
     assert.equal(Number(span.startTimeUnixNano) / 1e6, Date.parse('2026-12-05T12:00:00Z'), 'the span starts at the reported instant')
   })
+})
+
+// #1863: a canonical instant must be readable by the parser that produced it.
+// `Date.UTC` remaps years 0..99 to 1900..1999, so the round-trip check refused
+// legal RFC 3339 years; and an offset near the end of year 9999 normalises to a
+// five-digit year that `UTC_INSTANT` cannot read, yet it was returned and stored.
+test('#1863: a legal four-digit year keeps its bytes instead of being read as 19xx', () => {
+  for (const at of ['0000-01-01T00:00:00Z', '0098-12-31T23:59:59Z', '0001-02-28T12:00:00.250Z']) {
+    assert.equal(isUtcInstant(at), true, `${at} is a real UTC instant`)
+    assert.equal(toUtcInstant(at), at, `${at} keeps its bytes`)
+  }
+})
+
+test('#1863: a normalised instant that leaves four-digit years is refused, not stored', () => {
+  // 9999-12-31T23:59:59-23:59 is +010000-01-01T23:58:59Z: year 10000 has no
+  // four-digit spelling, so the module cannot read back what it would return.
+  assert.equal(toUtcInstant('9999-12-31T23:59:59-23:59'), null, 'the overflow is refused')
+  const parsed = parseToolEvents([event({ at: '9999-12-31T23:59:59-23:59' })])
+  assert.equal(parsed.ok, false, 'the callback is refused rather than storing an unreadable instant')
+  if (!parsed.ok) assert.match(parsed.error, /toolEvents\[0\]\.at/)
+})
+
+test('#1863: every accepted instant round-trips through the same parser', () => {
+  const inputs = [
+    '9999-12-31T23:59:59-23:59',
+    '0001-01-01T00:00:00+23:59',
+    '2026-06-01T00:00:00+05:30',
+    '0000-01-01T00:00:00Z',
+    '0098-12-31T23:59:59Z',
+    '2026-02-31T00:00:00Z',
+  ]
+  for (const input of inputs) {
+    const out = toUtcInstant(input)
+    if (out !== null) assert.equal(isUtcInstant(out), true, `${input} normalises to ${out}, which must be readable`)
+    const parsed = parseToolEvents([event({ at: input })])
+    if (parsed.ok) {
+      for (const stored of parsed.events) assert.equal(isUtcInstant(stored.at), true, `${input} is never stored in an unreadable form`)
+    }
+  }
+  assert.equal(isUtcInstant('2026-06-01T00:00:00+05:30'), false, 'an offset spelling is not itself the stored form')
 })

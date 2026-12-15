@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Store, formatReviewOutcomeDetail, parseReviewOverrideDetail } from '../src/db.js'
+import { getReviewRouting } from '../src/db/reviewRouting.js'
 import type { JobRow, RepoRow, WorkItemRow } from '../src/db.js'
 import { InstanceManager } from '../src/flybot/instances.js'
 import { PLAYBOOK_VERSION, playbookFingerprint } from '../src/flybot/playbook.js'
@@ -4908,6 +4909,127 @@ test('#1654 AC 7: an unparseable row is dropped with an audit row naming the key
     assert.equal(dropped.length, 1, 'the corrupt drop is recorded')
     assert.ok((dropped[0]?.detail ?? '').includes(badJson), `the detail names the key: ${dropped[0]?.detail ?? ''}`)
     assert.match(dropped[0]?.detail ?? '', /unreadable/, 'and says the row could not be read')
+  } finally {
+    store.close()
+  }
+})
+
+// #1864: a review routing skipped because another job held the repository used
+// to return without a row and without an audit. The merge gate reads absence as
+// `OWNERSHIP_APPROVAL_MISSING`, so the pull request could never merge and nothing
+// said why. The skip is now parked and audited, and the existing tick pass
+// replays it once the repository is free — no new timer, no new thread.
+test('#1864: the tick keeps a parked routing while the repository is busy, then writes its normal row', async () => {
+  const sha = 'a'.repeat(40)
+  const github = await startFakeServer((request, response) => {
+    const method = request.method ?? 'GET'
+    const url = request.url ?? ''
+    if (method === 'GET' && url === '/repos/o/r/pulls/1') {
+      json(response, 200, { number: 1, html_url: 'https://github.com/o/r/pull/1', title: 'fix', state: 'open', head: { ref: 'fledge/fix', sha }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean', draft: false, merged: false, changed_files: 1 })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/pulls/1/files?per_page=100&page=1') {
+      json(response, 200, [{ filename: 'src/auth/session.ts', status: 'modified', additions: 1, deletions: 0 }])
+      return
+    }
+    if (method === 'GET' && url.startsWith('/repos/o/r/contents/.github/CODEOWNERS')) {
+      json(response, 200, { content: Buffer.from('/src/auth/ @Auth-Owner\n', 'utf8').toString('base64') })
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  const base = testConfig()
+  const config = testConfig({ github: { ...base.github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'capture', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'routing-retry-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_routing_retry', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', canReview: true, reviewerEnabled: true, upstreamHtmlUrl: 'https://github.com/o/r', forkHtmlUrl: null, goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const prUrl = 'https://github.com/o/r/pull/1'
+    const iterate = store.createJob({ id: 'job_routing_retry', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'h', platformTokenHash: '', kind: 'iterate' })
+    store.updateJob(iterate.id, { pr_url: prUrl, status: 'succeeded', finished_at: new Date().toISOString() })
+    const key = `pending_review_routing:${repo.id}:${iterate.id}`
+    store.setSetting(key, prUrl)
+
+    const busy = store.createJob({ id: 'job_routing_busy', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'busy', callbackHash: 'h2', platformTokenHash: '', kind: 'review' })
+    store.updateJob(busy.id, { status: 'running', started_at: new Date().toISOString() })
+    await jobs.tick()
+    assert.equal(store.getSetting(key), prUrl, 'a busy repository keeps the parked routing for the next pass')
+    assert.equal(getReviewRouting(store, repo.id, prUrl), undefined, 'no row is written while the request waits')
+
+    store.updateJob(busy.id, { status: 'succeeded', finished_at: new Date().toISOString() })
+    await jobs.tick()
+    assert.equal(store.getSetting(key), undefined, 'the pass releases the parked request')
+    const row = getReviewRouting(store, repo.id, prUrl)
+    assert.ok(row !== undefined, 'the next pass writes the routing row')
+    assert.equal(row.fallback_reason, null, 'the released decision is a real one, not an unavailable read')
+    assert.equal(row.reviewer, 'Auth-Owner')
+    const review = store.getJob(row.job_id)
+    assert.ok(review !== undefined, 'the row names a review job that exists')
+    assert.equal(review.kind, 'review')
+  } finally {
+    store.close()
+    await github.close()
+  }
+})
+
+// #1865: the replay bound reads its counter with `Number(...)`, so a corrupt
+// value switched the bound off (`NaN`), fired it on the first try (`Infinity`)
+// or moved it (`-3`) — and `String(NaN)` wrote the poison back. The rule already
+// exists next door in `discoveryPromotion`; this is the last counter without it.
+test('#1865: a corrupt attempt counter is read as zero, so the bound still drops the row on the fifth replay', async () => {
+  for (const [index, stored] of ['abc', 'NaN', 'Infinity', '-3', ''].entries()) {
+    const { store, jobs, repo } = releaseHarness(`followup-corrupt-${index}`)
+    try {
+      const key = `pending_followup:${repo.id}:corrupt`
+      const triesKey = `pending_followup_tries:${repo.id}:corrupt`
+      const value = JSON.stringify(parkedFollowUp())
+      store.setSetting(key, value)
+      store.setSetting(triesKey, stored)
+      let calls = 0
+      jobs.followUp = async () => {
+        calls += 1
+        return { ok: false, error: 'disabled', code: 'REPO_DISABLED' } as FollowUpResult
+      }
+      for (let pass = 1; pass <= 4; pass += 1) {
+        await jobs.tick()
+        assert.equal(calls, pass, `${stored || '(empty)'}: pass ${pass} replays the request`)
+        assert.equal(store.getSetting(key), value, `${stored || '(empty)'}: pass ${pass} keeps the row`)
+        const written = store.getSetting(triesKey) ?? ''
+        assert.match(written, /^(0|[1-9][0-9]*)$/, `${stored || '(empty)'}: pass ${pass} writes a non-negative integer, not ${written}`)
+      }
+      await jobs.tick()
+      assert.equal(calls, 5, `${stored || '(empty)'}: the fifth refusal is the bound`)
+      assert.equal(store.getSetting(key), undefined, `${stored || '(empty)'}: the fifth refusal drops the row`)
+      assert.equal(store.getSetting(triesKey), undefined, `${stored || '(empty)'}: no attempt state outlives the row`)
+      const dropped = store.listAudit(50).find((row) => row.action === 'trigger.follow_up_dropped')
+      assert.match(dropped?.detail ?? '', /code=bound:5/, `${stored || '(empty)'}: the drop names the bound`)
+    } finally {
+      store.close()
+    }
+  }
+})
+
+test('#1865: a numeric counter with surrounding spaces keeps its value instead of restarting', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-corrupt-spaced')
+  try {
+    const key = `pending_followup:${repo.id}:spaced`
+    const triesKey = `pending_followup_tries:${repo.id}:spaced`
+    store.setSetting(key, JSON.stringify(parkedFollowUp()))
+    store.setSetting(triesKey, ' 3 ')
+    let calls = 0
+    jobs.followUp = async () => {
+      calls += 1
+      return { ok: false, error: 'disabled', code: 'REPO_DISABLED' } as FollowUpResult
+    }
+    await jobs.tick()
+    assert.equal(calls, 1)
+    assert.equal(store.getSetting(triesKey), '4', 'the stored 3 counts, and the write-back is a plain integer')
+    assert.equal(store.getSetting(key), JSON.stringify(parkedFollowUp()), 'the row is kept for the fifth attempt')
+    await jobs.tick()
+    assert.equal(calls, 2)
+    assert.equal(store.getSetting(key), undefined, 'the fifth attempt overall drops the row')
+    assert.equal(store.getSetting(triesKey), undefined)
   } finally {
     store.close()
   }

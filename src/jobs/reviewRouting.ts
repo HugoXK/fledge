@@ -213,12 +213,30 @@ function githubReader(input: QueueRoutedReviewInput): RoutingReader {
  * enqueue is refused the row is removed again. A read failure does not invent
  * an owner: the review is queued with no decision and the failure is audited.
  */
+/** The settings row a routing waits under while another job holds the repository. */
+export function pendingRoutedReviewKey(repoId: string, jobId: string): string {
+  return `pending_review_routing:${repoId}:${jobId}`.slice(0, 300)
+}
+
 export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<void> {
   const job = input.store.getJob(input.jobId)
   if (job === undefined || job.kind !== 'iterate' || job.pr_url === null) return
   const repo = input.store.getRepo(job.repo_id)
   if (repo === undefined || repo.reviewer_enabled !== 1 || repo.can_review !== 1) return
-  if (input.store.activeJobForRepo(repo.id) !== undefined) return
+  const holder = input.store.activeJobForRepo(repo.id)
+  if (holder !== undefined) {
+    // #1864: this branch used to return with no row and no audit. The merge gate
+    // reads an absent routing row as "no decision" (`OWNERSHIP_APPROVAL_MISSING`,
+    // detail `routing row absent`), so the pull request could never merge and
+    // nothing named the job that held the repository. Park the request under its
+    // iterate job, audit the holder, and let `releasePendingRoutedReviews` replay
+    // it from the existing tick once the repository is free.
+    const detail = `${job.id}: ${job.pr_url} skipped while ${holder.id} holds ${repo.id}`
+    input.store.audit(job.user_id, 'review.routing_skipped', detail.slice(0, 600))
+    input.store.setSetting(pendingRoutedReviewKey(repo.id, job.id), job.pr_url)
+    log.warn('review routing skipped for an active job', { repo: repo.id, pr: job.pr_url, blockedBy: holder.id })
+    return
+  }
   const workItem = job.work_item_id === null ? {} : { workItemId: job.work_item_id }
   const reviewJobId = `job_${randomToken(10)}`
   let packet: ReviewPacket
@@ -309,6 +327,43 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
   }
   markReviewRoutingUnavailable(input.store, reviewJobId)
   log.warn('review routing row marked unavailable after a refused enqueue', { repo: repo.id, code: result.code ?? 'unknown' })
+}
+
+export interface ReleasePendingRoutedReviewsInput {
+  store: Store
+  /** Needed only for the GitHub-backed reader; an injected reader replaces both. */
+  config?: Config
+  githubApp?: GithubApp
+  enqueue: QueueRoutedReviewInput['enqueue']
+  reader?: RoutingReader
+}
+
+/**
+ * #1864: replay the routings a busy repository parked, once its active job is
+ * gone. The pass keeps a row while the repository is still busy and drops one
+ * whose repository or iterate job no longer exists (there is nothing left to
+ * route). A row is removed only after `queueRoutedReview` returns, so a throw
+ * keeps the request for the next tick instead of losing it.
+ */
+export async function releasePendingRoutedReviews(input: ReleasePendingRoutedReviewsInput): Promise<void> {
+  for (const row of input.store.listSettings('pending_review_routing:')) {
+    const rest = row.key.slice('pending_review_routing:'.length)
+    const separator = rest.indexOf(':')
+    const repoId = separator === -1 ? '' : rest.slice(0, separator)
+    const jobId = separator === -1 ? '' : rest.slice(separator + 1)
+    const repo = repoId === '' ? undefined : input.store.getRepo(repoId)
+    if (repo === undefined || jobId === '' || input.store.getJob(jobId) === undefined) {
+      input.store.deleteSetting(row.key)
+      continue
+    }
+    if (input.store.activeJobForRepo(repo.id) !== undefined) continue
+    try {
+      await queueRoutedReview({ store: input.store, config: input.config, githubApp: input.githubApp, jobId, enqueue: input.enqueue, reader: input.reader })
+      input.store.deleteSetting(row.key)
+    } catch (error) {
+      log.warn('parked review routing was not released', { repo: repo.id, error: String(error) })
+    }
+  }
 }
 
 /** The stored decision for a review job, for the job page (#1397). */

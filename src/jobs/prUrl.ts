@@ -77,15 +77,28 @@ function parseRepoResourceUrl(repo: RepoRow, value: string, apiBase: string, kin
   if (actual !== expected) {
     return { ok: false, reason: `${what} host ${actual} is not ${expected}` }
   }
+  // #1861: GitHub's owner/name paths are case-insensitive (`mergeOwnership`
+  // already compares logins that way), so a path segment that differs only in
+  // case names this repository. The comparison is on the three path segments
+  // only; host and scheme are still compared byte for byte above, and the ref is
+  // rebuilt from the repository row so the recorded spelling stays canonical.
   const prefix = `/${owner}/${name}/${kind}/`
-  if (!url.pathname.startsWith(prefix)) {
+  if (url.pathname.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) {
     return { ok: false, reason: `${what} URL ${url.pathname} does not belong to repository ${owner}/${name}` }
   }
   const match = /^(\d+)\/?$/.exec(url.pathname.slice(prefix.length))
   if (match === null) {
     return { ok: false, reason: `${what} URL ${url.pathname} is not ${owner}/${name}/${kind}/<number>` }
   }
-  const ref = { owner, name, number: Number(match[1]) }
+  // #1862: digits alone are not a pull request number. `pull/0` names nothing,
+  // and past `Number.MAX_SAFE_INTEGER` the value is rounded, so the canonical
+  // URL would be rebuilt with a number the input never carried — a link to
+  // another resource. One bound, checked before the ref exists.
+  const number = Number(match[1])
+  if (!Number.isSafeInteger(number) || number < 1) {
+    return { ok: false, reason: `${what} URL ${url.pathname} is not a ${what} number` }
+  }
+  const ref = { owner, name, number }
   return { ok: true, ref, canonical: `${actual}/${ref.owner}/${ref.name}/${kind}/${ref.number}` }
 }
 

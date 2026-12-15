@@ -52,7 +52,13 @@ const OFFSET_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d
 function wallClock(match: RegExpExecArray): number | null {
   const [, year, month, day, hour, minute, second, fraction] = match
   const millis = fraction === undefined ? 0 : Number(fraction)
-  const instant = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second), millis))
+  // #1863: `Date.UTC` reads years 0..99 as 1900..1999, so the round-trip check
+  // below refused legal four-digit years (`0000`, `0098`). `setUTCFullYear(0..99)`
+  // sets the literal year, which keeps the field check meaningful; it also keeps
+  // `0000-02-29` (year 0 is a leap year) a real date instead of rolling it.
+  const instant = new Date(0)
+  instant.setUTCFullYear(Number(year), Number(month) - 1, Number(day))
+  instant.setUTCHours(Number(hour), Number(minute), Number(second), millis)
   const matches = instant.getUTCFullYear() === Number(year)
     && instant.getUTCMonth() === Number(month) - 1
     && instant.getUTCDate() === Number(day)
@@ -83,7 +89,12 @@ export function toUtcInstant(value: string): string | null {
   if (wall === null || hours > 23 || minutes > 59) return null
   const offset = (match[8] === '-' ? -1 : 1) * (hours * 60 + minutes) * 60_000
   const canonical = new Date(wall - offset).toISOString()
-  return match[7] === undefined ? canonical.replace('.000Z', 'Z') : canonical
+  const normalized = match[7] === undefined ? canonical.replace('.000Z', 'Z') : canonical
+  // #1863: the canonical form must be one this module reads back. An offset near
+  // the end of year 9999 lands in year 10000 (`+010000-...Z`), which `UTC_INSTANT`
+  // cannot spell, so returning it would store an instant the same parser calls
+  // invalid. A value it cannot read is refused here, not written.
+  return isUtcInstant(normalized) ? normalized : null
 }
 
 /**

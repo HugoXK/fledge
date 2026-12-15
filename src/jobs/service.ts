@@ -71,7 +71,7 @@ import { GithubError, prepareRepo, prepareRepoWithInstallation, repoPermissionWi
 import { sourceForToken, type SourceProvider } from '../repos/source.js'
 import { GithubApp } from '../repos/app.js'
 import { parsePrUrl } from './prUrl.js'
-import { queueRoutedReview } from './reviewRouting.js'
+import { queueRoutedReview, releasePendingRoutedReviews } from './reviewRouting.js'
 import { promoteDiscoveredIssue, type DiscoveryPromotionResult } from './discoveryPromotion.js'
 import { buildCarryOver, buildRunDigest, carryOverPullState, decideNextJob, failureStreak, lastDurationMs, lastWorkSucceeded, MIN_DISCOVERY_INTERVAL_MINUTES, parseCarryOverLink, type CarryOverReader, type OutputKind } from './continuity.js'
 import { clearIdleWithWork, readySinceMs, recordBlockedDispatch, recordDispatched, recordLeaseAge, type DispatchBlockReason } from './automationHealth.js'
@@ -3527,7 +3527,14 @@ export class Jobs {
       } else {
         // #1654: retryable, but not forever. The count is per parked row, so it
         // survives a restart; a row written before this change starts at zero.
-        const tries = Number(this.store.getSetting(triesKey) ?? '0') + 1
+        // #1865: a corrupt counter is read as zero — `NaN >= 5` is false forever,
+        // which would switch the bound off, and `String(NaN)` wrote that poison
+        // back. `Infinity` fired the bound on the first try and `-3` moved it.
+        // This is `discoveryPromotion`'s rule, applied to the last counter without
+        // it; the write-back stays a plain non-negative integer.
+        const stored = Number(this.store.getSetting(triesKey) ?? '0')
+        const previous = Number.isFinite(stored) && stored > 0 ? Math.floor(stored) : 0
+        const tries = previous + 1
         if (tries >= FOLLOWUP_REFUSAL_BOUND) {
           this.store.deleteSetting(triesKey)
           this.store.audit(repo.user_id, 'trigger.follow_up_dropped', `${repoId} ${input.prUrl} ${input.headSha} code=bound:${FOLLOWUP_REFUSAL_BOUND} last=${result.code ?? 'unknown'}`.slice(0, 600))
@@ -3569,6 +3576,13 @@ export class Jobs {
 
   private async autoQueueReview(jobId: string): Promise<void> {
     await queueRoutedReview({ store: this.store, config: this.config, githubApp: this.githubApp, jobId, enqueue: (repo, options) => this.enqueue(repo, 'schedule', undefined, 'review', options) })
+  }
+
+  // #1864: a routing parked because the repository was busy is replayed by the
+  // existing tick, once that job is gone. No new timer or thread: this pass runs
+  // beside the parked follow-up pass, under the same leadership gate.
+  private async releaseParkedReviewRoutings(): Promise<void> {
+    await releasePendingRoutedReviews({ store: this.store, config: this.config, githubApp: this.githubApp, enqueue: (repo, options) => this.enqueue(repo, 'schedule', undefined, 'review', options) })
   }
 
   private async afterSucceeded(job: JobRow, prUrl: string | undefined, issueUrl: string | undefined, claimed: Attribution | null): Promise<void> {
@@ -4987,6 +5001,7 @@ export class Jobs {
     const sweptLeases = this.store.sweepScheduleLeases()
     if (sweptLeases.freed > 0) log.info('schedule leases expired', { freed: sweptLeases.freed })
     await this.releaseAllPendingFollowups().catch((error) => log.warn('pending follow-up recovery failed', { error: String(error) }))
+    await this.releaseParkedReviewRoutings().catch((error) => log.warn('parked review routing release failed', { error: String(error) }))
     await this.releaseAllPendingMentions().catch((error) => log.warn('pending mention recovery failed', { error: String(error) }))
     await this.releaseDueRetries().catch((error) => log.warn('due retry release failed', { error: String(error) }))
     await this.reconcileAutoMerge().catch((error) => log.warn('auto-merge reconcile failed', { error: String(error) }))

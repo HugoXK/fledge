@@ -715,9 +715,14 @@ callback's `prUrl` must be this repository's own pull request — scheme and hos
 equal to the recorded `upstream_html_url`/`fork_html_url` origin, or, when no
 `html_url` was recorded, to the web host derived from `GITHUB_API_BASE` — and
 the PR's head branch must be the job's `branch` with its base equal to the job's
-base branch. A URL that does not match, or a PR that does not belong to the job,
-is skipped without a merge and recorded as `job.merge_skipped` with the specific
-mismatch (host, repository, head or base).
+base branch. The owner/name path segments are compared case-insensitively —
+GitHub treats `HugoXK/fledge` and `hugoxk/fledge` as one repository — so the ref
+is taken from the repository row and `canonical` is rebuilt from it; the number
+must be a positive safe integer, so `pull/0` and values past
+`Number.MAX_SAFE_INTEGER` are refused instead of rebuilt. A URL that does not
+match, or a PR that does not belong to the job, is skipped without a merge and
+recorded as `job.merge_skipped` with the specific mismatch (host, repository,
+head or base).
 
 The job state decides the automatic merge as well: for each pull request only the
 newest `iterate` job for that PR may merge, and only after it has succeeded
@@ -765,8 +770,11 @@ either, the next head move leaves it stale (`row records <sha>, head is <sha>`).
 Only a review job that review routing enqueues writes a fresh row: `autoQueueNextStage`
 calls review routing when an iterate or verify job ends, but routing queues only
 for an iterate job — `queueRoutedReview` returns for any other kind — so a verify
-job writes no row. `queueRoutedReview` is the sole caller of the row writer. A
-bare push moves the head without writing a row, and the
+job writes no row. `queueRoutedReview` is the sole caller of the row writer. A routing it cannot
+queue because another job holds the repository is parked, not dropped: the
+decision records `review.routing_skipped` naming the holding job, the request
+waits under that iterate job, and the tick's release pass replays it once the
+repository is free. A bare push moves the head without writing a row, and the
 other paths that start a review job — the manual `POST /repos/:id/review`, the
 scheduled review scan, a plan occurrence, `resumeJob`, `retryJob` and
 `releaseDueRetries` — write none either, so none of them clears the refusal; a
