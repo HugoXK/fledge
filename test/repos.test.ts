@@ -737,7 +737,7 @@ function installationRepoPage(from: number, count: number, totalCount: number | 
   return page
 }
 
-async function installationApp(pages: unknown[], failOnPage?: number) {
+async function installationApp(pages: unknown[], failOnPage?: number, mintBody?: unknown) {
   const dir = mkdtempSync(join(tmpdir(), 'fledge-installation-repos-'))
   const keyPath = join(dir, 'app.pem')
   const { privateKey } = generateKeyPairSync('rsa', {
@@ -747,10 +747,16 @@ async function installationApp(pages: unknown[], failOnPage?: number) {
   })
   writeFileSync(keyPath, privateKey)
   const requested: string[] = []
+  const authorizations: { method: string; url: string; authorization: string }[] = []
+  let mintCount = 0
   const server = await startFakeServer((request, response) => {
     const url = request.url ?? ''
+    if (request.headers.authorization !== undefined) {
+      authorizations.push({ method: request.method ?? '', url, authorization: String(request.headers.authorization) })
+    }
     if (request.method === 'POST' && url === '/app/installations/7/access_tokens') {
-      json(response, 200, { token: 'installation-token', expires_at: new Date(Date.now() + 3_600_000).toISOString() })
+      mintCount += 1
+      json(response, 200, mintBody ?? { token: 'installation-token', expires_at: new Date(Date.now() + 3_600_000).toISOString() })
       return
     }
     if (!url.startsWith('/installation/repositories')) {
@@ -774,6 +780,8 @@ async function installationApp(pages: unknown[], failOnPage?: number) {
   return {
     app,
     requested,
+    authorizations,
+    mints: () => mintCount,
     async close() {
       await server.close()
       rmSync(dir, { recursive: true, force: true })
@@ -851,5 +859,100 @@ test('#1738 a failing page mid-walk still surfaces as GithubError', async () => 
     )
   } finally {
     await harness.close()
+  }
+})
+
+// #1884: a 2xx mint answer without a usable token is a failed mint, not a
+// `Bearer undefined` credential handed to the repository walk and reported
+// downstream as a revoked user authorization.
+test('#1884 a mint without a usable token is refused and no request carries Bearer undefined', async () => {
+  const expiresAt = new Date(Date.now() + 3_600_000).toISOString()
+  for (const mintBody of [{}, { token: '' }, { expires_at: expiresAt }]) {
+    const harness = await installationApp([installationRepoPage(1, 1, 1)], undefined, mintBody)
+    try {
+      await assert.rejects(
+        () => harness.app.installationRepos(7),
+        (error: unknown) => error instanceof GithubError
+          && error.status === 500
+          && error.message === 'installation 7 access token could not be mapped; refusing to use an empty token',
+        `a 200 ${JSON.stringify(mintBody)} mint was trusted as a token`,
+      )
+      assert.equal(harness.mints(), 1)
+      assert.equal(harness.requested.length, 0, 'the repository walk started with an unmappable token')
+      assert.deepEqual(
+        harness.authorizations.filter((entry) => entry.authorization.includes('undefined')),
+        [],
+        'a request was sent with Bearer undefined',
+      )
+    } finally {
+      await harness.close()
+    }
+  }
+})
+
+test('#1884 ephemeralToken refuses a mint without a usable token and uses a valid one', async () => {
+  const ok = await installationApp([], undefined, { token: 'ephemeral-token' })
+  try {
+    assert.equal(await ok.app.ephemeralToken(7, { contents: 'read' }), 'ephemeral-token')
+    assert.equal(ok.mints(), 1)
+  } finally {
+    await ok.close()
+  }
+  for (const mintBody of [{}, { token: '' }]) {
+    const harness = await installationApp([], undefined, mintBody)
+    try {
+      await assert.rejects(
+        () => harness.app.ephemeralToken(7, { contents: 'read' }),
+        (error: unknown) => error instanceof GithubError
+          && error.status === 500
+          && error.message === 'installation 7 access token could not be mapped; refusing to use an empty token',
+        `a 200 ${JSON.stringify(mintBody)} mint was trusted by ephemeralToken`,
+      )
+      assert.equal(harness.mints(), 1)
+      assert.deepEqual(harness.authorizations.filter((entry) => entry.authorization.includes('undefined')), [])
+      assert.equal(harness.authorizations.filter((entry) => entry.url === '/installation/token').length, 0)
+    } finally {
+      await harness.close()
+    }
+  }
+})
+
+test('#1884 a valid mint is read once and served from the cache on the second read', async () => {
+  const harness = await installationApp([installationRepoPage(1, 1, 1)])
+  try {
+    const first = await harness.app.installationRepos(7)
+    const second = await harness.app.installationRepos(7)
+    assert.equal(first.length, 1)
+    assert.equal(second.length, 1)
+    assert.equal(harness.mints(), 1, 'the second read minted a fresh token instead of using the cached one')
+    assert.deepEqual(
+      harness.authorizations
+        .filter((entry) => entry.url.startsWith('/installation/repositories'))
+        .map((entry) => entry.authorization),
+      ['Bearer installation-token', 'Bearer installation-token'],
+    )
+  } finally {
+    await harness.close()
+  }
+})
+
+test('#1884 a mint without a finite expires_at answers but is never cached', async () => {
+  for (const mintBody of [{ token: 'installation-token' }, { token: 'installation-token', expires_at: 'not-a-date' }]) {
+    const harness = await installationApp([installationRepoPage(1, 1, 1)], undefined, mintBody)
+    try {
+      await harness.app.installationRepos(7)
+      await harness.app.installationRepos(7)
+      assert.equal(harness.mints(), 2, 'a mint without a finite expires_at was served from the cache')
+      const cache = (harness.app as unknown as { tokens: Map<string, { token: string; expiresAt: number }> }).tokens
+      assert.equal(cache.size, 0, 'a mint without a finite expires_at wrote a cache entry')
+      assert.deepEqual(
+        harness.authorizations
+          .filter((entry) => entry.url.startsWith('/installation/repositories'))
+          .map((entry) => entry.authorization),
+        ['Bearer installation-token', 'Bearer installation-token'],
+      )
+    } finally {
+      await harness.close()
+    }
   }
 })
