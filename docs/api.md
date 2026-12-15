@@ -1425,11 +1425,15 @@ pull request merged before the previous tag is absent however recent its merge
 date looks; its merge commit is then not printed again as a bare commit, so every
 source appears exactly once. `total_commits` greater than the returned commits,
 or a pull-request walk that hit its page cap, marks the notes partial and the body
-says so instead of describing a smaller release. The range is read only at the
-moment a draft is about to be written: a running, failed or already-released run
-costs no compare, and a failed read keeps the placeholder body rather than losing
-the Release. The exact sources are stored in `repo_releases.notes_source_json` and
-the repository page lists them with their links.
+says so instead of describing a smaller release. A compare body that carries no
+`commits` array, or no finite `total_commits`, is a failed read rather than an
+empty range (#1888): the fallback to `commits.length` made "the range was read
+whole" true by construction, so it is refused and no draft is written from it.
+The range is read only at the moment a draft is about to be written: a running,
+failed or already-released run costs no compare, and a failed read keeps the
+placeholder body rather than losing the Release. The exact sources are stored in
+`repo_releases.notes_source_json` and the repository page lists them with their
+links.
 
 ### `GET /repos/:id/release-readiness`
 
