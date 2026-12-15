@@ -1,1 +1,0 @@
-A usage block that carries `prompt_tokens` and `total_tokens` but omits `completion_tokens` is now priced on the derived completion count instead of zero output tokens, and a total with no derivable split is reported as unknown rather than a zero-completion charge.
