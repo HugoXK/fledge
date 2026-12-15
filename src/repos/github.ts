@@ -366,10 +366,8 @@ export class GithubClient implements SourceProvider {
 
   async getBranch(owner: string, name: string, branch: string): Promise<{ name: string; sha: string } | null> {
     try {
-      const data = await this.request<{ name: string; commit: { sha: string } }>(
-        'GET',
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}`,
-      )
+      const data = await this.request<{ name?: string; commit?: { sha?: string } }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}`)
+      if (typeof data.name !== 'string' || typeof data.commit?.sha !== 'string') throw new GithubError(500, `branch ${branch} could not be mapped; a branch read must name its commit`)
       return { name: data.name, sha: data.commit.sha }
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
@@ -433,7 +431,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
       )
-      if (!Array.isArray(data)) return []
+      if (!Array.isArray(data)) throw new GithubError(500, `directory ${path} could not be mapped; refusing to read it as an empty directory`)
       return data.flatMap((entry) => {
         if (typeof entry.name !== 'string' || typeof entry.type !== 'string') return []
         return [{
@@ -609,7 +607,8 @@ export class GithubClient implements SourceProvider {
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${encodeURIComponent(ref)}/status`,
     )
-    return { state: result.state ?? 'unknown', count: Array.isArray(result.statuses) ? result.statuses.length : 0 }
+    if (typeof result.state !== 'string' || !Array.isArray(result.statuses)) throw new GithubError(500, 'combined status could not be mapped; the merge gate cannot read an unreadable status as none')
+    return { state: result.state, count: result.statuses.length }
   }
 
   // The workflow-run payload names a run, not the job that failed. The job list
@@ -780,7 +779,8 @@ export class GithubClient implements SourceProvider {
     while (true) {
       const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string } }>>('GET', path)
       pages += 1
-      const batch = Array.isArray(page.data) ? page.data : []
+      if (!Array.isArray(page.data)) throw new GithubError(500, `open pull request list page ${pages} could not be mapped; the duplicate preflight cannot answer from a short list`)
+      const batch = page.data
       if (batch.length === 0) break
       for (const pull of batch) {
         if (typeof pull.number !== 'number') continue
@@ -830,7 +830,8 @@ export class GithubClient implements SourceProvider {
     while (path !== null) {
       const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string }; merged_at?: string | null; merge_commit_sha?: string | null }>>('GET', path)
       pages += 1
-      const batch = Array.isArray(page.data) ? page.data : []
+      if (!Array.isArray(page.data)) throw new GithubError(500, `merged pull request history page ${pages} could not be mapped; the duplicate preflight cannot read an unreadable page as the end of the history`)
+      const batch = page.data
       if (batch.length === 0) break
       for (const pull of batch) {
         if (typeof pull.number !== 'number') continue
@@ -872,10 +873,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/files?per_page=100&page=${page}`,
       )
-      if (!Array.isArray(batch) || batch.length === 0) {
-        capped = false
-        break
-      }
+      if (!Array.isArray(batch)) throw new GithubError(500, `pull request file list page ${page} could not be mapped; an unreadable page is not a complete change`)
       for (const file of batch) {
         if (typeof file.filename !== 'string' || file.filename === '') continue
         files.push({
@@ -958,7 +956,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/tags?per_page=100&page=${page}`,
       )
-      if (!Array.isArray(list)) return tags
+      if (!Array.isArray(list)) throw new GithubError(500, `tag list page ${page} could not be mapped; refusing to read a short list as the whole one`)
       for (const entry of list) tags.push({ name: entry.name, sha: entry.commit?.sha ?? '' })
       if (list.length < 100) break
     }
@@ -1052,7 +1050,7 @@ export class GithubClient implements SourceProvider {
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits?sha=${encodeURIComponent(branch)}&per_page=${Math.max(1, Math.min(100, Math.round(perPage)))}`,
     )
-    if (!Array.isArray(data)) return []
+    if (!Array.isArray(data)) throw new GithubError(500, 'recent commit list page could not be mapped; refusing to read a short history as none')
     return data.flatMap((entry) => (typeof entry?.sha === 'string' && typeof entry?.commit?.message === 'string'
       ? [{ sha: entry.sha, message: entry.commit.message }]
       : []))
@@ -1086,10 +1084,8 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`,
       )
-      if (!Array.isArray(batch) || batch.length === 0) {
-        complete = true
-        break
-      }
+      if (!Array.isArray(batch)) throw new GithubError(500, `merged pull request list page ${page} could not be mapped; refusing to report a short window as complete`)
+      if (batch.length === 0) { complete = true; break }
       let oldestUpdated = Number.POSITIVE_INFINITY
       for (const pull of batch) {
         const updated = typeof pull.updated_at === 'string' ? Date.parse(pull.updated_at) : Number.NaN
@@ -1128,7 +1124,7 @@ export class GithubClient implements SourceProvider {
     try {
       const file = await this.request<{ content?: string }>(
         'GET',
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${path}?ref=${encodeURIComponent(ref)}`,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`,
       )
       return file.content === undefined ? null : Buffer.from(file.content, 'base64').toString('utf8')
     } catch (error) {
@@ -1170,7 +1166,8 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs?branch=${encodeURIComponent(ref)}&per_page=100&page=${page}`,
       )
-      const entries = Array.isArray(list.workflow_runs) ? list.workflow_runs : []
+      if (!Array.isArray(list.workflow_runs)) throw new GithubError(500, `workflow run list page ${page} could not be mapped; refusing to read a short run list as none`)
+      const entries = list.workflow_runs
       for (const entry of entries) runs.push(mapWorkflowRun(entry))
       if (entries.length < 100) break
     }

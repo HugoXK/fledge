@@ -314,7 +314,9 @@ test('the commit read returns one page and drops an entry it cannot name', async
     const commits = await client.listRecentCommits('o', 'recent', 'main')
     assert.deepEqual(commits, [{ sha: MERGE_A, message: `fix the adder\n\nThis reverts commit ${MERGE_B}.` }])
     assert.match(seen[0] ?? '', /^\/repos\/o\/recent\/commits\?sha=main&per_page=50$/)
-    assert.deepEqual(await client.listRecentCommits('o', 'other', 'main'), [], 'a response that is not a list is no history, not a guess')
+    // #1867: a 2xx that is not the list this read maps is a failed read, not an
+    // empty history — the post-merge ledger must not report "no revert" from it.
+    await assert.rejects(() => client.listRecentCommits('o', 'other', 'main'), /could not be mapped/)
   } finally {
     await github.close()
   }

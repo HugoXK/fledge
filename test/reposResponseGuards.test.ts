@@ -1,0 +1,228 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { GithubClient, GithubError } from '../src/repos/github.js'
+import { json, startFakeServer } from './helpers.js'
+
+// #1867/#1868/#1869/#1870/#1871: a 2xx whose body is not the shape the client
+// maps is a failed read, not an empty answer. An empty list, an empty directory
+// and "no commit status" are all answers a caller cannot tell from a short or a
+// truncated read, so each of these reads must refuse with a typed error instead.
+
+const UNMAPPABLE = { message: 'not the shape this read maps' }
+
+type Route = readonly [prefix: string, body: unknown]
+
+async function guarded(routes: ReadonlyArray<Route>, seen: string[] = []) {
+  return startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    seen.push(url)
+    for (const [prefix, body] of routes) {
+      if (url.startsWith(prefix)) {
+        json(response, 200, body)
+        return
+      }
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+}
+
+function mappedRefusal(error: unknown): boolean {
+  return error instanceof GithubError && error.status === 500 && /could not be mapped/.test(error.message)
+}
+
+test('#1871: a branch read that names no commit is a typed refusal, not a raw TypeError', async () => {
+  const github = await guarded([['/repos/o/r/branches/main', { name: 'main' }]])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.getBranch('o', 'r', 'main'),
+      (error: unknown) => mappedRefusal(error),
+      'a 200 without commit.sha must not escape as `Cannot read properties of undefined`',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1871: a real branch still answers, and a missing branch is still null', async () => {
+  const sha = 'a'.repeat(40)
+  const github = await guarded([['/repos/o/r/branches/main', { name: 'main', commit: { sha } }]])
+  try {
+    const client = new GithubClient('token', github.url)
+    assert.deepEqual(await client.getBranch('o', 'r', 'main'), { name: 'main', sha })
+    assert.equal(await client.getBranch('o', 'r', 'gone'), null, '404 keeps its null meaning')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1870: an unmappable directory page is a refusal, not an empty directory', async () => {
+  const github = await guarded([
+    ['/repos/o/r/contents/changelog.d', UNMAPPABLE],
+    ['/repos/o/r/contents/docs', []],
+  ])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listDirectory('o', 'r', 'changelog.d', 'main'),
+      (error: unknown) => mappedRefusal(error),
+      'readiness must not read an unmappable page as "no pending fragments"',
+    )
+    assert.deepEqual(await client.listDirectory('o', 'r', 'docs', 'main'), [], 'a real empty directory is still []')
+    assert.equal(await client.listDirectory('o', 'r', 'missing', 'main'), null, '404 keeps its null meaning')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1869: an unreadable combined status is a refusal, not count 0', async () => {
+  const github = await guarded([['/repos/o/r/commits/abc123/status', UNMAPPABLE]])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.getCombinedStatus('o', 'r', 'abc123'),
+      (error: unknown) => mappedRefusal(error),
+      'the merge gate must not read an unreadable status as "no statuses"',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1869: a real combined status still answers, including state success with no statuses', async () => {
+  const github = await guarded([['/repos/o/r/commits/abc123/status', { state: 'success', statuses: [] }]])
+  try {
+    const client = new GithubClient('token', github.url)
+    assert.deepEqual(await client.getCombinedStatus('o', 'r', 'abc123'), { state: 'success', count: 0 })
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1868: getRepoFile encodes every path segment, so # and ? stay in the path', async () => {
+  const seen: string[] = []
+  const github = await guarded([['/repos/HugoXK/fledge/contents/', { content: Buffer.from('hi\n').toString('base64') }]], seen)
+  try {
+    const client = new GithubClient('token', github.url)
+    assert.equal(await client.getRepoFile('HugoXK', 'fledge', 'docs/a#b.md', 'main'), 'hi\n')
+    assert.equal(await client.getRepoFile('HugoXK', 'fledge', 'docs/a?b.md', 'main'), 'hi\n')
+    assert.deepEqual(seen, [
+      '/repos/HugoXK/fledge/contents/docs/a%23b.md?ref=main',
+      '/repos/HugoXK/fledge/contents/docs/a%3Fb.md?ref=main',
+    ], 'an unencoded # turns the rest of the path into a fragment and truncates the read')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1867: the five list reads refuse an unmappable page instead of answering short', async () => {
+  const github = await guarded([
+    ['/repos/o/r/tags', UNMAPPABLE],
+    ['/repos/o/r/commits?sha=main', UNMAPPABLE],
+    ['/repos/o/r/pulls?state=closed', UNMAPPABLE],
+    ['/repos/o/r/pulls?state=open', UNMAPPABLE],
+    ['/repos/o/r/actions/runs?branch=main', UNMAPPABLE],
+  ])
+  try {
+    const client = new GithubClient('token', github.url)
+    const cases: Array<[string, () => Promise<unknown>]> = [
+      ['listTags', () => client.listTags('o', 'r')],
+      ['listRecentCommits', () => client.listRecentCommits('o', 'r', 'main')],
+      ['listMergedPullRequestsSince', () => client.listMergedPullRequestsSince('o', 'r', '2026-01-01T00:00:00Z')],
+      ['listOpenPullRequests', () => client.listOpenPullRequests('o', 'r')],
+      ['listWorkflowRunsForRef', () => client.listWorkflowRunsForRef('o', 'r', 'main')],
+    ]
+    for (const [name, read] of cases) {
+      await assert.rejects(read, (error: unknown) => mappedRefusal(error), `${name} must not read a short list as the whole one`)
+    }
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1867: a real list page still answers on all five reads', async () => {
+  const sha = 'b'.repeat(40)
+  const github = await guarded([
+    ['/repos/o/r/tags', [{ name: 'v1.0.0', commit: { sha } }]],
+    ['/repos/o/r/commits?sha=main', [{ sha, commit: { message: 'the one commit' } }]],
+    ['/repos/o/r/pulls?state=closed', [{
+      number: 4, html_url: 'https://github.com/o/r/pull/4', title: 'merged', merged_at: '2026-06-01T00:00:00Z',
+      updated_at: '2026-06-01T00:00:00Z', merge_commit_sha: sha, labels: [],
+    }]],
+    ['/repos/o/r/pulls?state=open', [{
+      number: 5, html_url: 'https://github.com/o/r/pull/5', title: 'open', body: 'body', head: { ref: 'topic' }, base: { ref: 'main' },
+    }]],
+    ['/repos/o/r/actions/runs?branch=main', {
+      workflow_runs: [{
+        id: 1, name: 'ci', status: 'completed', conclusion: 'success',
+        html_url: 'https://github.com/o/r/actions/runs/1', head_sha: sha, head_branch: 'main', event: 'push',
+        created_at: '2026-06-01T00:00:00Z', run_started_at: '2026-06-01T00:00:00Z', display_title: 'ci',
+      }],
+    }],
+  ])
+  try {
+    const client = new GithubClient('token', github.url)
+    assert.deepEqual(await client.listTags('o', 'r'), [{ name: 'v1.0.0', sha }])
+    assert.deepEqual(await client.listRecentCommits('o', 'r', 'main'), [{ sha, message: 'the one commit' }])
+    const merged = await client.listMergedPullRequestsSince('o', 'r', '2026-01-01T00:00:00Z')
+    assert.equal(merged.pulls[0]?.number, 4)
+    assert.equal(merged.complete, true)
+    const open = await client.listOpenPullRequests('o', 'r')
+    assert.equal(open.pulls[0]?.number, 5)
+    assert.equal(open.complete, true)
+    const runs = await client.listWorkflowRunsForRef('o', 'r', 'main')
+    assert.equal(runs.length, 1)
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1883: the merged-history walk refuses an unmappable page instead of reporting it complete', async () => {
+  const github = await guarded([['/repos/o/r/pulls?state=closed', UNMAPPABLE]])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listMergedPullRequests('o', 'r'),
+      (error: unknown) => mappedRefusal(error),
+      'the duplicate preflight must not read an unreadable page as "nothing landed"',
+    )
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1883: a real merged-history page still answers, and a closed-unmerged pull is still dropped', async () => {
+  const sha = 'c'.repeat(40)
+  const github = await guarded([['/repos/o/r/pulls?state=closed', [{
+    number: 6, html_url: 'https://github.com/o/r/pull/6', title: 'landed', head: { ref: 'topic' }, base: { ref: 'main' },
+    merged_at: '2026-06-01T00:00:00Z', merge_commit_sha: sha,
+  }, { number: 7, html_url: 'https://github.com/o/r/pull/7', title: 'closed', merged_at: null }]]])
+  try {
+    const client = new GithubClient('token', github.url)
+    const history = await client.listMergedPullRequests('o', 'r')
+    assert.deepEqual(history.pulls.map((pull) => pull.number), [6], 'a closed pull request is not evidence a fix landed')
+    assert.equal(history.complete, true)
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1883: the changed-file walk refuses an unmappable page instead of a complete empty change', async () => {
+  const github = await guarded([
+    ['/repos/o/r/pulls/9/files', UNMAPPABLE],
+    ['/repos/o/r/pulls/10/files', [{ filename: 'src/auth/session.ts', status: 'modified', additions: 1, deletions: 0 }]],
+  ])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.listPullRequestFiles('o', 'r', 9),
+      (error: unknown) => mappedRefusal(error),
+      'an unreadable file page must not read as "complete listing, zero changed paths"',
+    )
+    const whole = await client.listPullRequestFiles('o', 'r', 10)
+    assert.deepEqual(whole.files.map((file) => file.filename), ['src/auth/session.ts'])
+    assert.equal(whole.complete, true, 'a real short page is still the whole change')
+  } finally {
+    await github.close()
+  }
+})
