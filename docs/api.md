@@ -1323,10 +1323,19 @@ zero paths. The error class is the module's existing one, so the callers'
 existing catches turn each case into a named refusal rather than an unhandled
 crash.
 
-This is not yet every read in the module. `compareCommits`
-(`GET /compare/{base}...{head}`) and `getBranchProtection` (the `contexts` of
-`GET /branches/{branch}/protection`) still map an unmappable body to an empty
-answer and are covered by their own issues, not by this contract.
+Four more reads refuse a 2xx body they cannot map instead of answering a smaller
+one (#1878–#1882). `installationRepos` throws when a repository page carries no
+`repositories` array rather than ending the walk on an empty page, so an
+installation that holds repositories is never answered as `[]`. `getRepoFile`
+and `getContentAtRef` throw when the contents API returns an `encoding` other
+than `base64` together with a non-zero `size` — the shape GitHub uses for a file
+over 1 MiB — instead of decoding it to an empty file; a real zero-byte file
+still reads as empty. `getPullRequest` throws `could not be mapped` when
+`head`/`base`, the string fields or the required `draft`/`merged` booleans are
+missing, so a truncated body is a refusal instead of a `TypeError` or a guessed
+`false`. `compareCommits` throws when `status` is not one of the four compare
+values or `ahead_by` is not a non-negative integer, so `temporalDelta` records
+the delta as partial rather than complete.
 
 ### Release management calls
 
