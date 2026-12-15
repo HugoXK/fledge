@@ -45,7 +45,10 @@ const until = untilArg === undefined ? Date.now() : instant(untilArg, 'until')
 // An empty or inverted window is a typo, not a scan: refuse before the first
 // request and echo both instants so the wrong one is visible.
 if (since >= until) fail(`--since ${sinceArg} is not earlier than --until ${untilArg ?? new Date(until).toISOString()}`)
-const base = arg(process.argv, '--base', process.env.GITHUB_BASE_REF ?? 'main')
+// #1892: GitHub sets GITHUB_BASE_REF to an empty string on push events, so the
+// env default is only a default when it names a branch; an explicit blank
+// --base still fails the check below.
+const base = arg(process.argv, '--base', process.env.GITHUB_BASE_REF?.trim() || 'main')
 if (base.trim() === '') fail('--base must name the base branch the review policy is read from')
 
 // #1844: the admitted minters come from the base copy of the policy, once per
