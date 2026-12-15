@@ -14,18 +14,65 @@ import { proseOnly } from './pr-body.mjs'
 
 /** A ref is `#` and digits with no leading zero, so one card has one spelling. */
 const REF = /^#([1-9]\d*)$/
+// #1850: a header renders as bold when the author wraps it, so one emphasis pair
+// (`**`, `__`, `*` or `_`) may open a line before the keyword, and the colon may
+// sit on either side of its closing marker. The decided grammar is "at most one
+// emphasis pair, then the keyword" — not "strip every asterisk", which would
+// turn a bolded sentence into a claim. The keyword is captured on its own so a
+// refusal quotes the word the author wrote (#1787).
+const EMPHASIS_MARK = /^(\*\*|__|\*|_)/
+const LABEL_COLON = /^[ \t]*[:：][ \t]*/
 // #1768/#1794: GitHub closes a card on all nine inflections of close, fix and
 // resolve, in any case. Reading only the three plural forms meant a body like
 // `Fixes #1\nFix #2` passed the gate as one card while the merge closed two —
 // the second close was unpoliced.
-const CLOSING_LINE = /(^|\n)[ \t]*(fix(?:es|ed)?|close[sd]?|resolve[sd]?)\b([^\n]*)/gi
+const CLOSING_KEYWORD = /^(fix(?:es|ed)?|close[sd]?|resolve[sd]?)\b/i
 // #1787: the header follows the closing keyword's case rule. `Bundle:` matched
 // case-sensitively while `Fixes` did not, so a body written `bundle: #1, #2` was
 // read as having no header at all: the gate refused it for a line that was right
-// there, and the per-card PASS/area/uniqueness checks never ran. The spelling is
-// captured so a refusal quotes the word the author typed.
-const BUNDLE_LINE = /(^|\n)[ \t]*(bundle):[ \t]*([^\n]*)/gi
+// there, and the per-card PASS/area/uniqueness checks never ran.
+const BUNDLE_KEYWORD = /^(bundle)\b/i
 const CARD_IN_TEXT = /#(\d+)\b/g
+
+/**
+ * One label that opens a line: `Fixes:`, `Fixes #1`, `**Fixes:**`, `_Fixes:_`.
+ * Returns the keyword as written and the rest of the line, or null when the line
+ * does not open with that keyword.
+ *
+ * The colon is part of the bundle grammar, not of the closing grammar: `Fixes #1`
+ * is a claim without one, while `Bundle #1` was never a header (the #1787 line
+ * required `bundle:`). It is enforced in both emphasis branches, so `**Bundle:**
+ * #1` and `**Bundle** #1` answer exactly like `Bundle: #1` and `Bundle #1`.
+ */
+function readAnchor(line, keyword, requireColon = false) {
+  let rest = line.replace(/^[ \t]*/, '')
+  const mark = EMPHASIS_MARK.exec(rest)?.[1] ?? null
+  if (mark !== null) rest = rest.slice(mark.length)
+  const word = keyword.exec(rest)
+  if (word === null) return null
+  rest = rest.slice(word[0].length)
+  let colon = false
+  if (mark !== null) {
+    if (rest.startsWith(mark)) rest = rest.slice(mark.length)
+    const label = LABEL_COLON.exec(rest)
+    if (label !== null) {
+      rest = rest.slice(label[0].length)
+      colon = true
+    }
+    if (rest.startsWith(mark)) rest = rest.slice(mark.length)
+    // A claim may close its emphasis at the end of the line instead.
+    const trimmed = rest.trimEnd()
+    if (trimmed.endsWith(mark)) rest = trimmed.slice(0, -mark.length)
+  } else {
+    const label = LABEL_COLON.exec(rest)
+    if (label !== null) {
+      rest = rest.slice(label[0].length)
+      colon = true
+    }
+  }
+  if (requireColon && !colon) return null
+  return { spelled: word[1], value: rest }
+}
 
 export const BUNDLE_MAX = 6
 
@@ -34,11 +81,13 @@ export function parseClosingRefs(body) {
   const refs = []
   const errors = []
   const seen = new Set()
-  for (const match of proseOnly(body).matchAll(CLOSING_LINE)) {
+  for (const line of proseOnly(body).split('\n')) {
+    const anchor = readAnchor(line, CLOSING_KEYWORD)
+    if (anchor === null) continue
     // The keyword as the body wrote it, so a refusal quotes the line the author
     // typed instead of a generic `Fixes` (#1768).
-    const keyword = match[2] ?? 'Fixes'
-    const value = match[3] ?? ''
+    const keyword = anchor.spelled
+    const value = anchor.value
     let found = 0
     for (const card of value.matchAll(CARD_IN_TEXT)) {
       const token = card[0]
@@ -66,17 +115,21 @@ export function parseClosingRefs(body) {
 
 /** The one `Bundle:` header, or the errors that make the body's set unreadable. */
 export function parseBundle(body) {
-  const lines = [...proseOnly(body).matchAll(BUNDLE_LINE)]
+  const found = []
+  for (const line of proseOnly(body).split('\n')) {
+    const anchor = readAnchor(line, BUNDLE_KEYWORD, true)
+    if (anchor !== null) found.push(anchor)
+  }
 
-  if (lines.length === 0) return { present: false, refs: [], errors: [] }
+  if (found.length === 0) return { present: false, refs: [], errors: [] }
   const errors = []
   // #1787: the word as the body wrote it, so a refusal quotes the header the
   // author typed instead of a capitalised one they may not have written. Two
   // headers in different spellings are still two headers and still refused.
-  const spelled = lines[0][2] ?? 'Bundle'
-  if (lines.length > 1) return { present: true, refs: [], errors: [`exactly one "${spelled}:" line is allowed`] }
+  const spelled = found[0].spelled
+  if (found.length > 1) return { present: true, refs: [], errors: [`exactly one "${spelled}:" line is allowed`] }
 
-  const raw = (lines[0][3] ?? '').trim()
+  const raw = found[0].value.trim()
   if (raw === '') return { present: true, refs: [], errors: [`"${spelled}:" names no card; write ${spelled}: #1, #2`] }
   if (/\s/.test(raw.replace(/\s*,\s*/g, ','))) {
     return { present: true, refs: [], errors: [`"${spelled}:" separates cards with commas: "${raw}"`] }

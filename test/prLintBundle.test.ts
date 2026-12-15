@@ -292,6 +292,106 @@ test('an inline code span is not a bundle or a closing set', () => {
   assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
 })
 
+// --- #1850: the one emphasis pair around an anchor ---------------------------
+//
+// `**Fixes:** #1, #2` renders as bold text, so it is the same claim as the bare
+// line. The anchor therefore reads one pair of `**`, `__`, `*` or `_` before the
+// keyword, with the colon on either side of the closing marker (AC ⑨/⑩), and
+// captures the keyword itself — never the markers — because a refusal quotes the
+// word the author wrote (#1787, AC ⑪). The widening stops at the emphasis: a
+// bolded sentence that opens with the keyword still names no card (AC ⑫), and
+// `Bundles:` and `- **Fixes:**` stay non-anchors while `Fixed:` is a closing
+// keyword whose line names no card (AC ⑬).
+
+test('#1850: a bolded closing line is the same claim as a bare one', () => {
+  const lines = ['**Fixes:** #1, #2', '**Fixes**: #1, #2', '*Fixes:* #1, #2', '_Fixes:_ #1, #2', '__Fixes:__ #1, #2']
+  for (const line of lines) {
+    assert.deepEqual(parseClosingRefs(line), { refs: [1, 2], errors: [], present: true }, line)
+  }
+})
+
+test('#1850: a bolded bundle header is the same header as a bare one', () => {
+  const lines = ['**Bundle:** #1, #2', '**Bundle**: #1, #2', '*Bundle:* #1, #2', '_Bundle:_ #1, #2', '__Bundle:__ #1, #2']
+  for (const line of lines) {
+    assert.deepEqual(parseBundle(line), { present: true, refs: [1, 2], errors: [] }, line)
+  }
+})
+
+test('#1850: a refusal quotes the keyword, not the emphasis markers', () => {
+  assert.match(parseClosingRefs('**Fixes #**').errors.join(' '), /a "Fixes" line names no card/)
+  assert.match(parseBundle('**bundle:** #1').errors.join(' '), /drop the "bundle:" line/)
+})
+
+test('#1850: a bolded sentence that opens with the keyword is prose, not a claim', () => {
+  for (const line of ['**Fixes: the pacing is off**', '**Fixes the flaky test**', '__Fixed by hand: the pacing is off__']) {
+    const parsed = parseClosingRefs(line)
+    assert.deepEqual(parsed.refs, [], line)
+    assert.equal(parsed.present, false, line)
+    assert.deepEqual(parsed.errors, [], `${line} — a claim with no card is refused, so no error means it stayed prose`)
+  }
+  assert.deepEqual(parseBundle('**Bundle: the pacing is off**').refs, [])
+})
+
+test('#1850: three near-misses stay non-anchors or non-claims', () => {
+  for (const line of ['Bundles: #1, #2', 'Fixed: the pacing is off', '- **Fixes:** #1']) {
+    assert.deepEqual(parseClosingRefs(line).refs, [], line)
+  }
+  // `Fixed:` is one of #1794's nine closing forms, so it is an anchor; the line
+  // above names no card and that is why it is prose, not because the word is not
+  // a keyword.
+  assert.deepEqual(parseClosingRefs('Fixed: #1').refs, [1])
+  assert.deepEqual(parseBundle('Bundles: #1, #2'), { present: false, refs: [], errors: [] })
+})
+
+test('#1850: a bolded "Bundle:" and "Fixes:" pair enters the per-card checks instead of being refused', async () => {
+  const cards = new Map<number, Card>([
+    [1, passed('one')],
+    [2, passed('two')],
+  ])
+  const body = signed('**Fixes:** #1, #2', '**Bundle:** #1, #2')
+  const { code, output } = await lintWith(fixture(body, cards))
+  assert.equal(code, 0, output)
+})
+
+test('#1849: an HTML comment is not a bundle or a closing set either', () => {
+  const body = 'Written-by: x\n\n<!--\nFixes #1, #2\nBundle: #1, #2\n-->\n'
+  assert.deepEqual(parseClosingRefs(body), { refs: [], errors: [], present: false })
+  assert.deepEqual(parseBundle(body), { present: false, refs: [], errors: [] })
+  assert.deepEqual(parseClosingRefs('<!-- Fixes #1, #2 -->'), { refs: [], errors: [], present: false })
+})
+
+// --- #1850 follow-up: the colon stays part of the bundle grammar -------------
+//
+// `readAnchor` dropped the distinction: the non-emphasis branch made the colon
+// optional for both keywords, so `Bundle the docs update with this change.`
+// became a refused header, `Bundle #1` became a header a 1:1 body never declared,
+// and `Bundle #1, #2` let a two-card body skip the header it owes. The colon is
+// required for the bundle anchor and optional for the closing anchor, in both
+// emphasis branches; `bundle:` keeps the #1787 case rule.
+
+test('#1850: a prose line that opens with the word Bundle is not a header', () => {
+  assert.deepEqual(parseBundle('Bundle the docs update with this change.'), { present: false, refs: [], errors: [] })
+  assert.deepEqual(parseBundle('**Bundle** the docs update with this change.'), { present: false, refs: [], errors: [] })
+})
+
+test('#1850: a two-card body that writes "Bundle #1, #2" still owes the header', async () => {
+  const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle #1, #2'), new Map()))
+  assert.equal(code, 1)
+  assert.match(output, /2-card bundle needs a "Bundle:" line: #1, #2/)
+  assert.doesNotMatch(output, /separates cards with commas/)
+})
+
+test('#1850: a one-card body that writes "Bundle #1" is a plain 1:1 PR', async () => {
+  const cards = new Map<number, Card>([[1, passed('one')]])
+  const { code, output } = await lintWith(fixture(signed('Fixes #1', 'Bundle #1'), cards))
+  assert.equal(code, 0, output)
+})
+
+test('#1850: a lowercase "bundle:" header is still read (#1787)', () => {
+  assert.deepEqual(parseBundle('bundle: #1, #2'), { present: true, refs: [1, 2], errors: [] })
+  assert.deepEqual(parseBundle('**bundle:** #1, #2'), { present: true, refs: [1, 2], errors: [] })
+})
+
 // --- #1768: `Closes` and `Resolves` close a card exactly like `Fixes` -------
 // GitHub closes on all three keywords, so `pr-lint` used to accept a body that
 // closed a card the gate never counted: `Fixes #1\nCloses #2` read as `refs:[1]`
