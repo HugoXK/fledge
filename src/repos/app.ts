@@ -294,6 +294,17 @@ export class GithubApp {
     }
   }
 
+  // #1884: a 200 without a usable token is a failed mint, not a credential to
+  // cache and send as `Bearer undefined`; both mint paths read one rule.
+  private async mintAccessToken(id: number, body: unknown): Promise<{ token: string; expiresAt: number }> {
+    const result = await this.appRequest<{ token?: unknown; expires_at?: unknown }>('POST', `/app/installations/${id}/access_tokens`, body)
+    if (result === null) throw new Error('无法创建 GitHub App installation token')
+    if (typeof result.token !== 'string' || result.token === '') {
+      throw new GithubError(500, `installation ${id} access token could not be mapped; refusing to use an empty token`)
+    }
+    return { token: result.token, expiresAt: typeof result.expires_at === 'string' ? Date.parse(result.expires_at) : Number.NaN }
+  }
+
   // #390 review: a downscoped token is not the installation's full token, so the
   // cache is keyed by the permissions too. One key per installation would hand a
   // read-only token to a write path, or a write token to a read-only run, and a
@@ -302,9 +313,8 @@ export class GithubApp {
     const key = permissions === undefined ? String(id) : `${id}:${JSON.stringify(permissions)}`
     const cached = this.tokens.get(key)
     if (cached !== undefined && cached.expiresAt - Date.now() > 2 * 60_000) return cached.token
-    const result = await this.appRequest<{ token: string; expires_at: string }>('POST', `/app/installations/${id}/access_tokens`, permissions === undefined ? {} : { permissions })
-    if (result === null) throw new Error('无法创建 GitHub App installation token')
-    this.tokens.set(key, { token: result.token, expiresAt: Date.parse(result.expires_at) })
+    const result = await this.mintAccessToken(id, permissions === undefined ? {} : { permissions })
+    if (Number.isFinite(result.expiresAt)) this.tokens.set(key, { token: result.token, expiresAt: result.expiresAt })
     return result.token
   }
 
@@ -316,8 +326,7 @@ export class GithubApp {
   // reaches every repository the installation can see.
   async ephemeralToken(id: number, permissions: Record<string, 'read'>, repositories?: string[]): Promise<string> {
     const body = repositories === undefined ? { permissions } : { permissions, repositories }
-    const result = await this.appRequest<{ token: string }>('POST', `/app/installations/${id}/access_tokens`, body)
-    if (result === null) throw new Error('无法创建 GitHub App installation token')
+    const result = await this.mintAccessToken(id, body)
     return result.token
   }
 
