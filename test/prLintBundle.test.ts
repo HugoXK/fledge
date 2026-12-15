@@ -151,7 +151,7 @@ test('a bundle fails when one card has no PASS, naming that card', async () => {
   ])
   const { code, output } = await lintWith(fixture(signed('Fixes #1, #2', 'Bundle: #1, #2'), cards))
   assert.equal(code, 1)
-  assert.match(output, /#2 in the bundle: issue-gate: no-pass #2/)
+  assert.match(output, new RegExp(`#2 in the bundle: issue-gate: no-pass #2 ${bodyHashes('card two').raw}\\b`))
 })
 
 // --- A3: five cards, one area, five live PASSes -----------------------------
@@ -465,7 +465,7 @@ test('#1787: a lowercase header enters the per-card judgement instead of being s
   const body = signed('Fixes #1, #2', 'bundle: #1, #2')
   const { code, output } = await lintWith(fixture(body, cards))
   assert.equal(code, 1)
-  assert.match(output, /#2 in the bundle: issue-gate: no-pass #2/)
+  assert.match(output, new RegExp(`#2 in the bundle: issue-gate: no-pass #2 ${bodyHashes('card two').raw}\\b`))
   assert.doesNotMatch(output, /needs a "Bundle:" line/)
 })
 
@@ -592,7 +592,7 @@ test('#1794: both cards of a two-inflection body enter the per-card checks', asy
   ])
   const { code, output } = await lintWith(fixture(signed('Fixes #1\nFix #2', 'Bundle: #1, #2'), cards))
   assert.equal(code, 1)
-  assert.match(output, /#2 in the bundle: issue-gate: no-pass #2/)
+  assert.match(output, new RegExp(`#2 in the bundle: issue-gate: no-pass #2 ${bodyHashes('two').raw}\\b`))
 })
 
 test('#1794: an inflected line with no readable card is still refused', () => {

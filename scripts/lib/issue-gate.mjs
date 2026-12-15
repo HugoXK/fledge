@@ -150,12 +150,12 @@ export async function judgeIssue({ api, repo, issueNumber, hash, policyPath = '.
       }
       const token = match[3]
       const atLive = matchBodyForms(hashes, token)
-      // #1809: a 12-hex token that names another body is a readable claim about
-      // an older body, which `stale-pass` decides below. Any other shape — a
-      // longer spelling that does not begin with the live digest, a non-hex
-      // character, a short token — is unreadable: a refused spelling must never
-      // be read as an absent verdict.
-      if (atLive === null && !/^[0-9a-f]{12}$/.test(token)) {
+      // #1809/#1842: a 12- to 64-digit lowercase hex token that names another
+      // body is a readable claim about an older body, whatever its length and
+      // whoever wrote it. Any other shape — a non-hex character, a token shorter
+      // than the published 12 — is unreadable: a refused spelling must never be
+      // read as an absent verdict.
+      if (atLive === null && !/^[0-9a-f]{12,64}$/.test(token)) {
         claims.push({ unreadable: String(comment?.id ?? 'unknown') })
         continue
       }
@@ -224,14 +224,18 @@ export async function judgeIssue({ api, repo, issueNumber, hash, policyPath = '.
   }
 
   // No verdict names the live body. A PASS at an older body is the stale approval
-  // this gate exists to catch; a CHANGES at an older body is out of scope until a
-  // line that can express it exists, and is reported as no pass.
+  // this gate exists to catch; a CHANGES at an older body is still a no pass —
+  // the body it refused no longer exists, and a verdict must not decide one it
+  // never read — but the note names it whoever wrote it, so the list it points at
+  // can be read (#1842). The line carries the live digest the next PASS must
+  // spell (#1845); nothing matched here, so no ` (trimmed)` suffix is provable.
+  const newestReadable = verdicts.at(-1)
   const latestPass = verdicts.filter((verdict) => verdict.login === requiredPass).at(-1)
   if (latestPass !== undefined && latestPass.kind === 'PASS') {
     return report(1, `issue-gate: stale-pass #${issueNumber} passed=${latestPass.hash} current=${hashes.raw}`, `its PASS names ${latestPass.hash}, not the live body`)
   }
-  if (latestPass !== undefined) {
-    notes.push(`issue-gate: note #${issueNumber} the newest verdict is CHANGES at ${latestPass.hash}, which is not the live body`)
+  if (newestReadable !== undefined && newestReadable.kind === 'CHANGES') {
+    notes.push(`issue-gate: note #${issueNumber} the newest verdict is CHANGES at ${newestReadable.hash}, which is not the live body`)
   }
-  return report(2, `issue-gate: no-pass #${issueNumber}`, 'no PASS names the live body')
+  return report(2, `issue-gate: no-pass #${issueNumber} ${hashes.raw}`, 'no PASS names the live body')
 }

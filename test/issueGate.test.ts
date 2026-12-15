@@ -13,9 +13,10 @@ const gateScript = fileURLToPath(new URL('../scripts/issue-gate.mjs', import.met
 
 // The gate's whole subject is one number: sha256 over the *whole decoded body*,
 // first 12 hex. Computing it here with node:crypto and never from the script
-// keeps the expectation independent of the thing under test.
-function bodyHash(body: string): string {
-  return createHash('sha256').update(Buffer.from(body, 'utf8')).digest('hex').slice(0, 12)
+// keeps the expectation independent of the thing under test. A longer `length`
+// builds the 16-hex spelling the team's verdict writer emits (#1842).
+function bodyHash(body: string, length = 12): string {
+  return createHash('sha256').update(Buffer.from(body, 'utf8')).digest('hex').slice(0, length)
 }
 
 interface Verdict {
@@ -162,11 +163,27 @@ test('a pass that names the live body is quiet', async () => {
   assert.equal(result.stdout, `issue-gate: ok #76 ${hash}\n`)
 })
 
-test('a card with no verdict at all has no pass', async () => {
-  const result = await runGate({ body: 'A card nobody reviewed.\n', comments: [] })
+test('a card with no verdict at all has no pass, naming the digest a PASS must carry', async () => {
+  const body = 'A card nobody reviewed.\n'
+
+  const result = await runGate({ body, comments: [] })
 
   assert.equal(result.code, 2)
-  assert.equal(result.stdout, 'issue-gate: no-pass #76\n')
+  assert.equal(result.stdout, `issue-gate: no-pass #76 ${bodyHash(body)}\n`)
+})
+
+// #1845: nothing matched on `no-pass`, so no form can be named. The line carries
+// the raw digest the next PASS must spell, and never a suffix that would imply a
+// comparison happened.
+test('#1845: no-pass prints the raw digest and never a trimmed suffix', async () => {
+  const body = 'Goal: read the digest off the refusal.\n\n'
+  assert.notEqual(bodyHash(body), bodyHash(body.replace(/\s+$/u, '')))
+
+  const result = await runGate({ body, comments: [] })
+
+  assert.equal(result.code, 2)
+  assert.equal(result.stdout, `issue-gate: no-pass #76 ${bodyHash(body)}\n`)
+  assert.doesNotMatch(result.stdout, /trimmed/)
 })
 
 // Only requiredPass may approve. A PASS written by the author is the case the
@@ -213,7 +230,7 @@ test('a verdict quoted inside a longer comment does not count', async () => {
   const result = await runGate({ body, comments: [quoted] })
 
   assert.equal(result.code, 2)
-  assert.equal(result.stdout, 'issue-gate: no-pass #76\n')
+  assert.equal(result.stdout, `issue-gate: no-pass #76 ${hash}\n`)
 })
 
 // A PASS for another issue must not satisfy this one, which is why the line
@@ -355,7 +372,7 @@ test('a real edit stays stale in both directions, with no tolerance', async () =
 
   const staleChanges = await runGate({ body: edited, comments: [verdictComment({ kind: 'CHANGES', hash: bodyHash(body), login: 'HugoXK-bot' })] })
   assert.equal(staleChanges.code, 2)
-  assert.equal(staleChanges.stdout, 'issue-gate: no-pass #76\n')
+  assert.equal(staleChanges.stdout, `issue-gate: no-pass #76 ${bodyHash(edited)}\n`)
 })
 
 test('a held card with a live pass refuses with exit 7 and never prints ok', async () => {
@@ -380,10 +397,12 @@ test('hold does not mask a changes verdict at the live body', async () => {
 })
 
 test('hold does not mask a missing pass', async () => {
-  const result = await runGate({ body: 'Body under test.\n', labels: ['hold'], comments: [] })
+  const body = 'Body under test.\n'
+
+  const result = await runGate({ body, labels: ['hold'], comments: [] })
 
   assert.equal(result.code, 2)
-  assert.equal(result.stdout, 'issue-gate: no-pass #76\n')
+  assert.equal(result.stdout, `issue-gate: no-pass #76 ${bodyHash(body)}\n`)
 })
 
 test('hold does not mask a stale pass', async () => {
@@ -527,7 +546,7 @@ test('a stale citation is noted beside a refusal, not instead of it', async () =
   const result = await runGate({ body, files: { 'src/gateway/notifier.ts': lines(29) }, comments: [] })
 
   assert.equal(result.code, 2)
-  assert.equal(result.stdout, 'issue-gate: no-pass #76\n')
+  assert.equal(result.stdout, `issue-gate: no-pass #76 ${bodyHash(body)}\n`)
   assert.match(result.stderr, /stale anchor src\/gateway\/notifier\.ts:40, last line 29/)
 })
 
@@ -707,7 +726,7 @@ test('#1797: a quoted verdict still is not a verdict, malformed or not', async (
   const result = await runGate({ body, comments: [quoted] })
 
   assert.equal(result.code, 2)
-  assert.equal(result.stdout, 'issue-gate: no-pass #76\n')
+  assert.equal(result.stdout, `issue-gate: no-pass #76 ${hash}\n`)
 })
 
 // --- #1798: the page cap refuses instead of deciding on a prefix ------------
@@ -762,16 +781,47 @@ test('#1809: a 13- to 64-hex digest whose first 12 match the live body is a PASS
   assert.equal(sixtyFour.stdout, `issue-gate: ok #76 ${hash}\n`)
 })
 
-test('#1809: a longer digest that does not begin with the live one is unreadable', async () => {
-  const body = 'Goal: refuse a digest that names another body.\n'
-  const other = bodyHash('A different body.\n')
-  assert.notEqual(other, bodyHash(body))
+// #1842: the same readability rule decides a digest that names *another* body.
+// Any 12- to 64-digit lowercase hex token is a readable claim about an older
+// body, so a 16-hex refusal is a `stale-pass`/`no-pass`, not an unreadable line;
+// a non-hex character is still a refused spelling.
+test('#1842: a longer digest that names another body is a stale claim, not an unreadable line', async () => {
+  const body = 'Goal: read a longer spelling that names another body.\n'
+  const token = bodyHash('An older body.\n', 16)
+  assert.notEqual(token.slice(0, 12), bodyHash(body))
 
-  const disagrees = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash: `${other}ffff`, login: 'HugoXK-bot' })] })
-  assert.equal(disagrees.code, 9)
-  assert.match(disagrees.stdout, /^issue-gate: unreadable-verdict #76 comment /m)
+  const stalePass = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash: token, login: 'HugoXK-bot' })] })
+  assert.equal(stalePass.code, 1)
+  assert.equal(stalePass.stdout, `issue-gate: stale-pass #76 passed=${token} current=${bodyHash(body)}\n`)
 
   const stray = await runGate({ body, comments: [verdictComment({ kind: 'PASS', hash: `${bodyHash(body)}ffffg`, login: 'HugoXK-bot' })] })
   assert.equal(stray.code, 9)
   assert.match(stray.stdout, /^issue-gate: unreadable-verdict #76 comment /m)
+})
+
+// #1842's live case: a stale CHANGES is still `no-pass` — the body it refused no
+// longer exists, and a verdict must not decide one it never read — but the note
+// names the claim whoever wrote it, so the list it points at can be read instead
+// of looking like a parser failure.
+test('#1842: a 16-hex CHANGES at an older body stays a no-pass and is named in a note', async () => {
+  const body = 'Version A.\n'
+  const edited = 'Version B.\n'
+  const token = bodyHash(body, 16)
+
+  const result = await runGate({ body: edited, comments: [verdictComment({ kind: 'CHANGES', hash: token, login: 'HugoXK' })] })
+
+  assert.equal(result.code, 2)
+  assert.equal(result.stdout, `issue-gate: no-pass #76 ${bodyHash(edited)}\n`)
+  assert.match(result.stderr, new RegExp(`the newest verdict is CHANGES at ${token}, which is not the live body`))
+})
+
+test('#1842: a 12-character token with a non-hex character stays unreadable', async () => {
+  const body = 'Version A.\n'
+  const token = `${bodyHash(body).slice(0, 11)}g`
+  assert.equal(token.length, 12)
+
+  const result = await runGate({ body, comments: [{ id: 9101, body: `Issue-review: CHANGES at issue #76 body ${token}\n`, user: { login: 'HugoXK-bot' } }] })
+
+  assert.equal(result.code, 9)
+  assert.equal(result.stdout, 'issue-gate: unreadable-verdict #76 comment 9101\n')
 })

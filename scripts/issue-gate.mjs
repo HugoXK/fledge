@@ -15,11 +15,16 @@
 // `scripts/issue-hash.mjs` is the tool a verdict writer records with, so the
 // reading and writing sides cannot drift.
 //
+// A refusal prints the digest it computed when it has one: `no-pass` carries the
+// live raw digest (#1845), the value the next PASS must spell, and a CHANGES at
+// an older body is named in a note whoever wrote it while the exit code stays
+// `no-pass` (#1842).
+//
 // One machine line on stdout, one exit code:
 //
 //   0  issue-gate: ok #<N> <hash>[ (trimmed)]
 //   1  issue-gate: stale-pass #<N> passed=<hash> current=<hash>
-//   2  issue-gate: no-pass #<N>
+//   2  issue-gate: no-pass #<N> <hash>
 //   3  issue-gate: bad-passer #<N> <login>
 //   4  issue-gate: changes #<N> <hash>[ (trimmed)]
 //   5  issue-gate: corrupt-body #<N>
@@ -45,20 +50,21 @@
 // check broke"; folding them together would make an outage look like a verdict.
 //
 // Exit 9 exists because "unreadable" and "absent" are different facts: a line
-// that starts `Issue-review:` but names another issue, a hash that is neither 12
-// lowercase hex nor a longer spelling whose first 12 match the live body (#1809),
-// or a missing slot, is refused and its comment id is printed, instead of being
-// skipped while an older verdict answers. It only fires when that line is the
-// newest claim — a readable verdict after it is the newer conclusion.
+// that starts `Issue-review:` but names another issue, a hash that is not a 12-
+// to 64-digit lowercase hex token (#1842), or a missing slot, is refused and its
+// comment id is printed, instead of being skipped while an older verdict
+// answers. It only fires when that line is the newest claim — a readable verdict
+// after it is the newer conclusion.
 //
 // Exit 10 is the page cap. The comment reader stops after 100 pages; if a
 // `rel="next"` link is still in hand, the newest verdict may be past it, and the
 // gate refuses rather than decide on a prefix. The line carries the page count.
 //
 // A verdict is a comment whose FIRST LINE, trimmed like the review gate trims
-// it, is `Issue-review: (PASS|CHANGES) at issue #<N> body <12-hex>` — a quoted
-// line further down the body is not a verdict. Only `requiredPass` from
-// .github/agent/review-policy.json may approve; the author of the body cannot.
+// it, is `Issue-review: (PASS|CHANGES) at issue #<N> body <hex>`, the hex token
+// being 12 to 64 digits — a quoted line further down the body is not a verdict.
+// Only `requiredPass` from .github/agent/review-policy.json may approve; the
+// author of the body cannot.
 //
 // The known limit, stated rather than papered over: GitHub exposes no body-edit
 // history, so a byte-for-byte revert back to the PASSed text is accepted again.
