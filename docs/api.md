@@ -515,6 +515,16 @@ an empty page the walk may step past: the pre-merge check refuses and names
 the page it stopped on, the installation flows throw rather than answer ownership
 from a short set, and the job list cannot end a walk as complete.
 
+An App installation token is trusted only when the mint answers a non-empty string
+`token` (#1884): both the cached `installationToken` and the single-use
+`ephemeralToken` refuse a 200 whose token is missing or empty with
+`GithubError(500, "installation <id> access token could not be mapped; refusing to use an empty token")`,
+so a malformed upstream or proxy response cannot reach a request as
+`Bearer undefined` and be misdiagnosed downstream as a revoked user
+authorization. Only a mint whose `expires_at` parses to a finite instant is
+written to the cache; a token without a usable expiry is returned for that read
+but never cached.
+
 The workflow job list is read in pages of 100; the failure-log intake, release
 analysis and release tracking each read three. A full last page means the list may
 continue, so the read reports `complete: false` (#1755) and each caller refuses
