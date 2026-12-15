@@ -510,11 +510,17 @@ base's own path is refused too.
 
 The branch-protection read follows the same rule (#1887). `required_status_checks:
 null` is GitHub's "protected, no required checks" and still maps to an empty
-requirement list, but a 2xx that names no protection key at all, or names
-`required_status_checks` without an array of `contexts`, is an unmappable read and
-throws. Reading it as `{protected: true, requiredChecks: [], requiredApprovals: 0}`
-skipped both sub-gates the pre-merge check applies, so a malformed body merged
-where the branch required checks and approvals.
+requirement list, but a 2xx that is not an object, that names no protection key at
+all, that names `required_status_checks` without an array of `contexts`, or that
+states `required_approving_review_count` as anything but a non-negative integer,
+is an unmappable read and throws a `GithubError`. Reading it as `{protected: true,
+requiredChecks: [], requiredApprovals: 0}` skipped both sub-gates the pre-merge
+check applies, so a malformed body merged where the branch required checks and
+approvals; an approvals count mapped with `Number(...)` became `NaN`, and
+`NaN > 0` is false, so a body the client could not read still read as "no
+approvals required". A body that carries `checks: [...]` and no `contexts` is
+refused rather than mapped from `checks[].context`: GitHub always sends
+`contexts`, so refusing it fails closed instead of merging on a guess.
 
 Five walks refuse a page whose payload is not the array the client maps: the two
 reads that feed the merge gate (check runs and reviews, #1756), the two

@@ -74,3 +74,31 @@ test('404 still means unprotected and 403 still means unreadable', async () => {
     await forbidden.close()
   }
 })
+
+test('a protection body that is not an object is refused rather than thrown as a TypeError', async () => {
+  for (const body of [null, 'ok', 7]) {
+    const github = await protectionServer(200, body)
+    try {
+      const client = new GithubClient('token', github.url)
+      await assert.rejects(() => client.getBranchProtection('o', 'r', 'main'), /could not be mapped/)
+    } finally {
+      await github.close()
+    }
+  }
+})
+
+test('an approvals count that is not a non-negative integer is refused instead of mapping to NaN', async () => {
+  for (const count of [{}, '1', -1, 1.5]) {
+    const github = await protectionServer(200, { required_pull_request_reviews: { required_approving_review_count: count } })
+    try {
+      const client = new GithubClient('token', github.url)
+      await assert.rejects(
+        () => client.getBranchProtection('o', 'r', 'main'),
+        /could not be mapped/,
+        `required_approving_review_count ${JSON.stringify(count)} must not read as "no approvals required"`,
+      )
+    } finally {
+      await github.close()
+    }
+  }
+})

@@ -923,9 +923,11 @@ export class GithubClient implements SourceProvider {
       }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}/protection`)
       // #1887: "protected with nothing required" is a legal answer, so an unmappable 2xx passed for it and skipped both merge-gate sub-gates.
       const unmappable = new GithubError(500, `branch protection for ${branch} could not be mapped; refusing to read it as no required checks`)
+      if (typeof result !== 'object' || result === null || Array.isArray(result)) throw unmappable
       const statusChecks = result.required_status_checks
-      if (!['required_status_checks', 'required_pull_request_reviews', 'enforce_admins', 'restrictions', 'required_linear_history'].some((key) => key in result) || (statusChecks != null && !Array.isArray(statusChecks.contexts))) throw unmappable
-      return { protected: true, requiredChecks: Array.isArray(statusChecks?.contexts) ? statusChecks.contexts : [], requiredApprovals: Number(result.required_pull_request_reviews?.required_approving_review_count ?? 0) }
+      const approvals = result.required_pull_request_reviews?.required_approving_review_count
+      if (!['required_status_checks', 'required_pull_request_reviews', 'enforce_admins', 'restrictions', 'required_linear_history'].some((key) => key in result) || (statusChecks != null && !Array.isArray(statusChecks.contexts)) || (approvals != null && !(Number.isInteger(approvals) && approvals >= 0))) throw unmappable
+      return { protected: true, requiredChecks: Array.isArray(statusChecks?.contexts) ? statusChecks.contexts : [], requiredApprovals: approvals ?? 0 }
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return { protected: false, requiredChecks: [], requiredApprovals: 0 }
       if (error instanceof GithubError && error.status === 403) return null
