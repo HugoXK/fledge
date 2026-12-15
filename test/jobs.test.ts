@@ -1236,6 +1236,62 @@ test('auto-merge is skipped when branch protection is unavailable', async () => 
   }
 })
 
+test('auto-merge is refused when the branch protection read cannot be mapped', async () => {
+  const merges: string[] = []
+  const github = await startFakeServer((request, response) => {
+    const method = request.method ?? 'GET'
+    const url = request.url ?? ''
+    if (method === 'GET' && url === '/repos/o/r/pulls/5') {
+      json(response, 200, { number: 5, html_url: 'https://github.com/o/r/pull/5', title: 'fix', state: 'open', head: { ref: 'fledge/fix', sha: 'abc' }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean', draft: false, merged: false })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/commits/abc/check-runs?per_page=100') {
+      json(response, 200, { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }] })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/commits/abc/status') {
+      json(response, 200, { state: 'success', statuses: [] })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/pulls/5/reviews?per_page=100') {
+      json(response, 200, [])
+      return
+    }
+    // #1887: a 200 that carries no protection key used to read as "protected, nothing
+    // required", which skipped both the required-checks and the approval sub-gate.
+    if (method === 'GET' && url === '/repos/o/r/branches/main/protection') {
+      json(response, 200, { message: 'not a list' })
+      return
+    }
+    if (method === 'PUT' && url === '/repos/o/r/pulls/5/merge') {
+      merges.push('merge')
+      json(response, 200, { merged: true })
+      return
+    }
+    if (method === 'POST' && url === '/repos/o/r/issues/5/comments') {
+      json(response, 200, {})
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  const base = testConfig()
+  const config = testConfig({ github: { ...base.github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'auto-merge-protection-mapping-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_auto_merge_protection_mapping', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', autoMerge: true, requireProtection: true, upstreamHtmlUrl: 'https://github.com/o/r', forkHtmlUrl: 'https://github.com/o/r', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const secret = 'auto-merge-protection-mapping-secret'
+    store.createJob({ id: 'job_auto_merge_protection_mapping', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: sha256Hex(secret), platformTokenHash: '', kind: 'iterate', baseBranch: 'main' })
+    store.updateJob('job_auto_merge_protection_mapping', { status: 'running', branch: 'fledge/fix', started_at: new Date().toISOString() })
+    await jobs.handleCallback('job_auto_merge_protection_mapping', secret, { status: 'succeeded', prUrl: 'https://github.com/o/r/pull/5', summary: 'done' })
+    assert.equal(merges.length, 0, 'an unreadable protection body must refuse the merge, not satisfy it')
+  } finally {
+    store.close()
+    await github.close()
+  }
+})
+
 test('repository monthly and per-job budgets are enforced and attributed', async () => {
   const config = testConfig()
   const store = new Store(':memory:')
