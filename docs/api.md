@@ -508,6 +508,14 @@ response: a target that carries its own authority (`//host/…`) or is an absolu
 URL is refused before the request is built, and a path that climbs above the API
 base's own path is refused too.
 
+The branch-protection read follows the same rule (#1887). `required_status_checks:
+null` is GitHub's "protected, no required checks" and still maps to an empty
+requirement list, but a 2xx that names no protection key at all, or names
+`required_status_checks` without an array of `contexts`, is an unmappable read and
+throws. Reading it as `{protected: true, requiredChecks: [], requiredApprovals: 0}`
+skipped both sub-gates the pre-merge check applies, so a malformed body merged
+where the branch required checks and approvals.
+
 Five walks refuse a page whose payload is not the array the client maps: the two
 reads that feed the merge gate (check runs and reviews, #1756), the two
 installation lists, and the workflow job list. Such a page is a failed read, not
