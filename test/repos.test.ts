@@ -853,3 +853,42 @@ test('#1738 a failing page mid-walk still surfaces as GithubError', async () => 
     await harness.close()
   }
 })
+
+// #1878: the installation walk read a 200 it could not map as an empty page and
+// ended on the first one, so an installation that holds repositories was
+// answered as `[]` — the picker then told the user the App reaches nothing.
+test('#1878 an installation repository page with no repositories array is refused', async () => {
+  const harness = await installationApp([{}])
+  try {
+    await assert.rejects(
+      () => harness.app.installationRepos(7),
+      (error: unknown) => error instanceof GithubError && /could not be mapped/.test(error.message),
+      'a 200 with no repositories field was answered as an empty installation',
+    )
+  } finally {
+    await harness.close()
+  }
+})
+
+test('#1878 a page that carries total_count but no repositories is refused', async () => {
+  const harness = await installationApp([{ total_count: 7 }])
+  try {
+    await assert.rejects(
+      () => harness.app.installationRepos(7),
+      (error: unknown) => error instanceof GithubError && /could not be mapped/.test(error.message),
+      'a 200 with a total_count and no repositories array was answered as an empty installation',
+    )
+  } finally {
+    await harness.close()
+  }
+})
+
+test('#1878 a readable page still maps every repository', async () => {
+  const harness = await installationApp([installationRepoPage(1, 2, 2)])
+  try {
+    const repos = await harness.app.installationRepos(7)
+    assert.deepEqual(repos.map((repo) => repo.fullName), ['acme/r1', 'acme/r2'])
+  } finally {
+    await harness.close()
+  }
+})
