@@ -76,6 +76,7 @@ import {
   verdict,
   withSupersedes,
 } from './lib/ci-ok-run.mjs'
+import { publishStatus } from './lib/ci-ok-status.mjs'
 import { GATE_COMPARE_FILE, compareGate } from './lib/gate-compare.mjs'
 
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
@@ -458,18 +459,49 @@ async function main() {
   }
   // #1828: read what the head already carries, so a re-judge cannot publish a
   // second contradictory conclusion. No update path: a change is a new run.
-  const existing = await publishedChecks(String(run.head_sha))
+  const headSha = String(run.head_sha)
+  const existing = await publishedChecks(headSha)
   const plan = publicationPlan({ existing, conclusion: decision.payload.conclusion })
-  if (!plan.publish) {
-    console.log(`ci-ok-run: unchanged — ${decision.payload.conclusion} is already published for ${String(run.head_sha)} (reason=${plan.reason}); no check run is created`)
-    return
+  if (plan.publish) {
+    const payload = withSupersedes(decision.payload, plan.supersedes)
+    await publish(payload)
+    console.log(`ci-ok-run: ${payload.conclusion} at ${payload.head_sha} (${payload.output.title}; reason=${plan.reason}${plan.supersedes === null ? '' : ` supersedes=${String(plan.supersedes)}`})`)
+  } else {
+    console.log(`ci-ok-run: unchanged — ${decision.payload.conclusion} is already published for ${headSha} (reason=${plan.reason}); no check run is created`)
   }
-  const payload = withSupersedes(decision.payload, plan.supersedes)
-  await publish(payload)
-  console.log(`ci-ok-run: ${payload.conclusion} at ${payload.head_sha} (${payload.output.title}; reason=${plan.reason}${plan.supersedes === null ? '' : ` supersedes=${String(plan.supersedes)}`})`)
+  // #1828 (the suite half): the same verdict also goes out as a commit status.
+  // The two plans are read from different feeds on purpose — the run plan says
+  // `conclusion-unchanged` exactly when the head already carries this verdict,
+  // which is the case where a suite that never advanced leaves the context
+  // unsatisfiable; the status plan is decided from the status feed instead, so
+  // the run plan cannot silence the channel that survives a rerun.
+  const status = await publishStatus({
+    api,
+    repo: REPO,
+    headSha,
+    conclusion: decision.payload.conclusion,
+    title: decision.payload.output?.title,
+    runUrl: typeof run.html_url === 'string' ? run.html_url : undefined,
+    dryRun: DRY_RUN,
+    warn: (message) => {
+      console.error(`ci-ok-run: ${message}`)
+    },
+  })
+  if (DRY_RUN) {
+    console.log(JSON.stringify({ status: status.payload }, null, 2))
+  } else {
+    console.log(`ci-ok-run: status ${String(status.payload.state)} at ${headSha} (reason=${status.reason})`)
+  }
   for (const line of result.lines) console.log(line)
   for (const line of accepted) console.log(line)
   for (const problem of result.problems) console.error(problem)
+  // The check run is already published, so a refused status write leaves a
+  // context that exists rather than one that went missing; it is still a
+  // half-published verdict, so the run ends non-zero instead of pretending.
+  if (status.error !== null) {
+    console.error(`ci-ok-run: ${status.error}`)
+    process.exitCode = 1
+  }
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -88,6 +88,25 @@ export declare function publicationPlan(input: {
   conclusion: string
 }): PublicationPlan
 export declare function withSupersedes(payload: CheckRunPayload, supersedes: number | null | undefined): CheckRunPayload
+export declare const STATUS_CONTEXT: string
+/** #1828: the commit status body for one verdict; an unmappable conclusion throws. */
+export declare function statusPayload(input: {
+  headSha: string
+  conclusion: string
+  title?: string
+  runUrl?: string
+}): CommitStatusPayload
+export declare interface CommitStatusPayload {
+  state: string
+  context: string
+  description?: string
+  target_url?: string
+}
+/** #1828: one status per (head, conclusion); `existing: null` is an unreadable read. */
+export declare function statusPlan(input: {
+  existing?: { state?: string } | null
+  conclusion: string
+}): { publish: boolean; reason: string }
 export declare function verdict(input: AggregateInput): AggregateVerdict
 
 /**

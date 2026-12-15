@@ -28,6 +28,16 @@ otherwise carry no `ci-ok`; every check run at the head sha counts, so the head'
 green cannot retire the publisher's red. A follow-up renames that job to
 `ci-ok-head`; the publisher never reads it either way.
 
+`ci-ok` is published in both forms branch protection reads: the check run
+`ci-ok-publish.yml` creates, and a commit status with the same context that the
+publisher and the `ci-ok-refresh` sweep write through
+`scripts/lib/ci-ok-status.mjs` (`#1828`). The second form exists because a check
+run lives in a check suite and a rerun can leave that suite behind — `#1818`
+`2a54a47e` carried `completed/success` in suite `131296016912` while merge
+evaluation answered `"ci-ok" is expected` for 46 minutes — whereas a status is
+keyed by `(sha, context)`. Each run writes both from one decision, so the newer
+conclusion replaces the older on both channels.
+
 Two more checks are enforced **inside** `ci-ok` rather than as separate required
 contexts:
 
