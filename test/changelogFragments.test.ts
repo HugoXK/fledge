@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { countFragments, fragmentNames } from '../scripts/lib/changelog-fragments.mjs'
 import { planRelease } from '../scripts/release-plan.mjs'
 
@@ -175,4 +176,109 @@ test('the release workflow counts with the helper and never dereferences a state
     'the trigger step runs only when the collect step succeeded, never on a stale or defaulted file',
   )
   assert.doesNotMatch(workflow, /continue-on-error:\s*true/, 'a failure is never downgraded to a warning')
+})
+
+// --- #1853: `release` validates the version and the date before its first write
+// `release()` wrote `CHANGELOG.md`, the five version files and deleted the
+// fragments before anything checked the argument, so a typo ended with a tree
+// `version.mjs check` refused and no fragment left to try again with. Each test
+// below runs the real CLI in its own fixture tree and compares every byte of
+// that tree before and after the refusal.
+const changelogScript = fileURLToPath(new URL('../scripts/changelog.mjs', import.meta.url))
+
+function releaseTree(): string {
+  const dir = scratch()
+  writeFileSync(join(dir, 'package.json'), '{"name":"fledge","version":"0.6.2"}\n')
+  writeFileSync(join(dir, 'package-lock.json'), '{"name":"fledge","version":"0.6.2","packages":{"":{"version":"0.6.2"}}}\n')
+  writeFileSync(join(dir, 'docker-compose.yml'), 'services:\n  fledge:\n    image: fledge:0.6.2\n')
+  writeFileSync(join(dir, 'README.md'), '> **Status:** `v0.6.2` is the latest release (2026-12-05) at <https://example.invalid/>.\n')
+  writeFileSync(join(dir, 'README.zh.md'), '> **状态：** 最新发布是 `v0.6.2`（2026-12-05）：<https://example.invalid/>。\n')
+  writeFileSync(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n## [0.6.2] — 2026-12-05\n\n### Fixed\n\n- old\n')
+  mkdirSync(join(dir, 'changelog.d'))
+  writeFileSync(join(dir, 'changelog.d/1853.fixed.md'), 'Guard release arguments.\n')
+  return dir
+}
+
+function snapshotTree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const walk = (rel: string): void => {
+    for (const entry of readdirSync(rel === '' ? dir : join(dir, rel), { withFileTypes: true })) {
+      const next = rel === '' ? entry.name : `${rel}/${entry.name}`
+      if (entry.isDirectory()) walk(next)
+      else out[next] = readFileSync(join(dir, next), 'utf8')
+    }
+  }
+  walk('')
+  return out
+}
+
+function runRelease(dir: string, args: string[]) {
+  return spawnSync(process.execPath, [changelogScript, 'release', ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, TZ: 'UTC' } })
+}
+
+test('#1853: a malformed version refuses and leaves the tree byte-identical', () => {
+  for (const version of ['not-a-version', '0.8', '0.8.0.1', '', 'v']) {
+    const dir = releaseTree()
+    try {
+      const before = snapshotTree(dir)
+      const run = runRelease(dir, [version, '--date', '2026-12-14'])
+      assert.notEqual(run.status, 0, `${JSON.stringify(version)} must not release`)
+      assert.equal(run.stdout, '', 'a refusal prints nothing to stdout')
+      assert.match(run.stderr, /version/, 'the refusal names the value it refused')
+      assert.deepEqual(snapshotTree(dir), before, `${JSON.stringify(version)} must not touch the tree`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('#1853: a malformed or impossible date refuses and leaves the tree byte-identical', () => {
+  for (const date of ['2026-13-40', 'not-a-date', '2026-1-1']) {
+    const dir = releaseTree()
+    try {
+      const before = snapshotTree(dir)
+      const run = runRelease(dir, ['0.8.0', '--date', date])
+      assert.notEqual(run.status, 0, `${JSON.stringify(date)} must not release`)
+      assert.equal(run.stdout, '')
+      assert.match(run.stderr, /date/)
+      assert.deepEqual(snapshotTree(dir), before, `${JSON.stringify(date)} must not touch the tree`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('#1853: a well-formed release still folds the fragments and bumps the five files', () => {
+  const dir = releaseTree()
+  try {
+    const run = runRelease(dir, ['0.8.0', '--date', '2026-12-14'])
+    assert.equal(run.status, 0, run.stderr)
+    assert.match(run.stdout, /released 0\.8\.0 \(1 fragments\)/)
+    assert.match(readFileSync(join(dir, 'package.json'), 'utf8'), /"version": "0\.8\.0"/)
+    assert.equal(readFileSync(join(dir, 'package-lock.json'), 'utf8'), '{"name":"fledge","version": "0.8.0","packages":{"":{"version": "0.8.0"}}}\n')
+    assert.match(readFileSync(join(dir, 'docker-compose.yml'), 'utf8'), /image: fledge:0\.8\.0/)
+    assert.match(readFileSync(join(dir, 'README.md'), 'utf8'), /`v0\.8\.0`.*\(2026-12-14\)/)
+    assert.match(readFileSync(join(dir, 'README.zh.md'), 'utf8'), /`v0\.8\.0`（2026-12-14）/)
+    assert.match(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), /## \[0\.8\.0\] — 2026-12-14/)
+    assert.deepEqual(fragmentNames(join(dir, 'changelog.d')), [], 'the folded fragment is removed')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1853: the leading v is optional, and --dry-run writes nothing', () => {
+  const dir = releaseTree()
+  try {
+    const before = snapshotTree(dir)
+    const dry = runRelease(dir, ['v0.8.0', '--date', '2026-12-14', '--dry-run'])
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.match(dry.stdout, /## \[0\.8\.0\] — 2026-12-14/)
+    assert.deepEqual(snapshotTree(dir), before, '--dry-run writes nothing')
+
+    const run = runRelease(dir, ['v0.8.0', '--date', '2026-12-14'])
+    assert.equal(run.status, 0, run.stderr)
+    assert.match(readFileSync(join(dir, 'package.json'), 'utf8'), /"version": "0\.8\.0"/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

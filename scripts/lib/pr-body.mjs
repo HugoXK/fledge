@@ -17,8 +17,8 @@ export function firstLine(body) {
   )
 }
 
-const RAN = /(^|\n)[ \t]*Ran(?:[ \t]*\([^)\n]*\))?[ \t]*[:：]/
-const NOT_RUN = /(^|\n)[ \t]*Not run(?:[ \t]*\([^)\n]*\))?[ \t]*[:：]/i
+const RAN = /(^|\n)[ \t]*Ran(?:[ \t]*\([^)\n]*\))?[ \t]*[:：]([^\n]*)/
+const NOT_RUN = /(^|\n)[ \t]*Not run(?:[ \t]*\([^)\n]*\))?[ \t]*[:：]([^\n]*)/i
 const RAN_HEADING = /^[ \t]*#{1,6}[ \t]+Ran\b[^\n]*/im
 const NOT_RUN_HEADING = /^[ \t]*#{1,6}[ \t]+Not run\b[^\n]*/im
 
@@ -191,6 +191,26 @@ export function hasNotRunSection(body) {
   return NOT_RUN.test(proseOnly(body))
 }
 
+// #1852: the marker is a header, and evidence is what it carries. `checkBody`
+// used to stop at the word, so `Ran:` with nothing under it satisfied the rule
+// while the body named no command at all. A section's body is the marker line's
+// own remainder plus every following line up to the next evidence marker; it is
+// read from the prose view, so a command quoted in a fence is still a template
+// (#1807). The marker's existence stays `hasRanSection`/`hasNotRunSection`'s
+// answer — only the body check asks for content.
+const EVIDENCE_MARKER = /^[ \t]*(?:Ran(?:[ \t]*\([^)\n]*\))?|Not run(?:[ \t]*\([^)\n]*\))?)[ \t]*[:：]/i
+
+function sectionBody(prose, marker) {
+  const match = marker.exec(prose)
+  if (match === null) return ''
+  const lines = []
+  for (const line of prose.slice(match.index + match[0].length).split('\n').slice(1)) {
+    if (EVIDENCE_MARKER.test(line)) break
+    lines.push(line)
+  }
+  return [match[2] ?? '', ...lines].join('\n')
+}
+
 export function ranHeading(body) {
   return RAN_HEADING.exec(unfenced(body))?.[0]?.trim() ?? null
 }
@@ -252,6 +272,7 @@ export function checkBody(body, policy, author = '') {
   if (!bump && !/^Written-by:\s*\S+/.test(firstLine(text).trim())) {
     errors.push('the PR body must start with "Written-by: <name>"')
   }
+  const prose = proseOnly(text)
   if (!bump && !hasRanSection(text)) {
     const heading = ranHeading(text)
     errors.push(
@@ -259,6 +280,8 @@ export function checkBody(body, policy, author = '') {
         ? 'the PR body needs a "Ran:" section'
         : `the PR body has a "${heading}" heading; "Ran:" must start a line, not a heading`,
     )
+  } else if (!bump && sectionBody(prose, RAN).trim() === '') {
+    errors.push('the "Ran:" section is empty; name the command you ran')
   }
   if (!bump && !hasNotRunSection(text)) {
     const heading = notRunHeading(text)
@@ -267,6 +290,8 @@ export function checkBody(body, policy, author = '') {
         ? 'the PR body needs a "Not run:" section'
         : `the PR body has a "${heading}" heading; "Not run:" must start a line, not a heading`,
     )
+  } else if (!bump && sectionBody(prose, NOT_RUN).trim() === '') {
+    errors.push('the "Not run:" section is empty; name what you did not run')
   }
   const attribution = checkAttribution(text, policy)
   if (attribution !== null) errors.push(attribution)

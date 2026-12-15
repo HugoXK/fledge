@@ -182,6 +182,21 @@ const errors = checkBody(body, POLICY, String(pr.user?.login ?? ''))
 // #1805: the two declarations are reference rules like those, so they read
 // `prose` too; read off the raw body, a quoted example satisfied the obligation.
 const prose = proseOnly(body)
+
+// #1854: the three declarations are markdown labels, so the word may sit behind
+// a list marker, a block quote or one emphasis pair — `- Docs-not-needed:`,
+// `**Docs-not-needed:**`, `> Docs-not-needed:`. Matching only at the left margin
+// refused a body for the line it had already written. One reader builds all
+// three, over the prose view only, so a declaration inside a fence or an
+// indented block is still a quotation (#1805/#1294) and a refusal still quotes
+// the spelling the body used.
+const DECLARATION_WRAPPER = String.raw`(?:(?:[-*+]|\d{1,9}[.)])[ \t]+|>[ \t]?)?`
+const declaration = (word) =>
+  new RegExp(String.raw`(^|\n)[ \t]*${DECLARATION_WRAPPER}(?:\*\*|__)?[ \t]*${word}[ \t]*(?:\*\*|__)?[ \t]*[:：][ \t]*(?:\*\*|__)?`, 'i')
+const CHANGELOG_NOT_NEEDED = declaration('Changelog-not-needed')
+const DOCS_NOT_NEEDED = declaration('Docs-not-needed')
+const LARGE_PR = declaration('Large-PR')
+
 const closing = parseClosingRefs(body)
 const bundle = parseBundle(body)
 const investigate = readInvestigate(prose)
@@ -283,14 +298,14 @@ if (bundle.present) {
 }
 
 const fragmentAdded = files.some((file) => file.status === 'added' && /^changelog\.d\/[^/]+\.(added|changed|deprecated|removed|fixed|security)\.md$/.test(file.filename))
-if (!mechanical.mechanical && paths.some((path) => path.startsWith('src/')) && !fragmentAdded && !/(^|\n)\s*Changelog-not-needed\s*:/i.test(prose)) {
+if (!mechanical.mechanical && paths.some((path) => path.startsWith('src/')) && !fragmentAdded && !CHANGELOG_NOT_NEEDED.test(prose)) {
   errors.push('a src/ change needs a changelog.d fragment or "Changelog-not-needed:"')
 }
 
 for (const group of mechanical.mechanical ? [] : DOCS_GROUPS) {
   if (!paths.some((path) => group.match.test(path))) continue
   if (group.docs.some((doc) => paths.some((path) => covers(path, doc)))) continue
-  if (/(^|\n)\s*Docs-not-needed\s*:/i.test(prose)) continue
+  if (DOCS_NOT_NEEDED.test(prose)) continue
   errors.push(`the changed module owns ${group.docs.join(' or ')}; update it or add "Docs-not-needed:"`)
 }
 
@@ -301,7 +316,7 @@ for (const group of mechanical.mechanical ? [] : DOCS_GROUPS) {
 // deletions count. `>` not `>=`.
 const changedFiles = Number(pr.changed_files ?? files.length)
 const changedLines = Number(pr.additions ?? 0) + Number(pr.deletions ?? 0)
-if (!mechanical.mechanical && (changedFiles > 20 || changedLines > 800) && !/(^|\n)\s*Large-PR\s*:/i.test(prose)) {
+if (!mechanical.mechanical && (changedFiles > 20 || changedLines > 800) && !LARGE_PR.test(prose)) {
   errors.push(`a PR over 20 files or 800 changed lines needs a "Large-PR:" line (${String(changedFiles)} files, ${String(changedLines)} changed lines)`)
 }
 
