@@ -352,7 +352,16 @@ export class GithubApp {
       // allow; the branch is here so a future caller cannot get a short list from it.
       if (result === null) throw new GithubError(500, `installation ${id} repository list is unavailable`)
       if (typeof result.total_count === 'number' && Number.isFinite(result.total_count) && result.total_count > 0) totalCount = result.total_count
-      const batch = Array.isArray(result.repositories) ? result.repositories : []
+      // #1878: a 2xx page whose `repositories` is not the array this client maps
+      // is a failed read, not an empty page — reading it as `[]` ended the walk
+      // on the first page and answered an installation that holds repositories
+      // as one that holds none. `total_count` stays optional: every page of the
+      // real API carries it, but the length-based stop below is what #1738 pins
+      // for a page without it, and the array check is the one that decides here.
+      if (!Array.isArray(result.repositories)) {
+        throw new GithubError(500, `installation ${id} repository list could not be mapped; refusing to answer from a short read`)
+      }
+      const batch = result.repositories
       repos.push(...batch.map((repo) => ({
         fullName: repo.full_name,
         owner: repo.owner.login,

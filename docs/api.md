@@ -1298,6 +1298,20 @@ rather than stopping at the first old row. `listDirectory` also returns each
 entry's blob `sha`, which is how a `changelog.d` fragment that was edited is told
 from one already released.
 
+Four reads refuse a 2xx body they cannot map instead of answering a smaller one
+(#1878–#1882). `installationRepos` throws when a repository page carries no
+`repositories` array rather than ending the walk on an empty page, so an
+installation that holds repositories is never answered as `[]`. `getRepoFile`
+and `getContentAtRef` throw when the contents API returns an `encoding` other
+than `base64` together with a non-zero `size` — the shape GitHub uses for a file
+over 1 MiB — instead of decoding it to an empty file; a real zero-byte file
+still reads as empty. `getPullRequest` throws `could not be mapped` when
+`head`/`base`, the string fields or the required `draft`/`merged` booleans are
+missing, so a truncated body is a refusal instead of a `TypeError` or a guessed
+`false`. `compareCommits` throws when `status` is not one of the four compare
+values or `ahead_by` is not a non-negative integer, so `temporalDelta` records
+the delta as partial rather than complete.
+
 Workflow tracking uses bounded reads and one draft-only write:
 `listWorkflowRunsForRef` (up to three pages of `GET /actions/runs?branch=<tag>`,
 so other workflows cannot push the tag's run out of the window),
