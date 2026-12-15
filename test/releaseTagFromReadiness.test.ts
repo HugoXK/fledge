@@ -57,9 +57,11 @@ async function harness(options: HarnessOptions = {}) {
       // what GitHub answers when the default branch contains the target. The
       // readiness page compares the previous tag with the head, so that one is
       // `ahead`.
+      // A real compare carries both counters; the client refuses a body whose
+      // `ahead_by` is missing, because a missing counter is a short read.
       return url.includes('compare/main...')
-        ? json(response, 200, { status: 'behind', behind_by: 3 })
-        : json(response, 200, { status: 'ahead', ahead_by: 3 })
+        ? json(response, 200, { status: 'behind', behind_by: 3, ahead_by: 0 })
+        : json(response, 200, { status: 'ahead', ahead_by: 3, behind_by: 0 })
     }
     if (method === 'GET' && url.startsWith('/repos/o/r/commits/')) {
       return json(response, 200, { sha: TAG_SHA, commit: { committer: { date: TAG_DATE } } })

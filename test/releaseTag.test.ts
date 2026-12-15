@@ -417,9 +417,11 @@ async function releaseRouteHarness(options: ReleaseRouteOptions = {}) {
       // compare/main...{target} is the containment read, and `behind` is what
       // GitHub answers when the default branch contains the target. The tag
       // reads put a tag on the left of the `...`.
+      // A real compare carries both counters; the client refuses a body whose
+      // `ahead_by` is missing, because a missing counter is a short read.
       return url.includes('compare/main...')
-        ? json(response, 200, { status: 'behind', behind_by: 3 })
-        : json(response, 200, { status: 'ahead', ahead_by: 3 })
+        ? json(response, 200, { status: 'behind', behind_by: 3, ahead_by: 0 })
+        : json(response, 200, { status: 'ahead', ahead_by: 3, behind_by: 0 })
     }
     if (method === 'GET' && url.startsWith('/repos/o/r/releases/tags/')) {
       return options.existingRelease === undefined
