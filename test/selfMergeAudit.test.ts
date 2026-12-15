@@ -31,9 +31,10 @@ const POLICY = { writers: ['HugoXK', 'HugoXK-bot'] }
 
 async function runScript(
   routes: { pulls: Array<Record<string, unknown>>; reviews: Record<string, unknown[]>; statuses: Record<string, unknown[]>; policy?: Record<string, unknown> },
-  window: { since?: string; until?: string } = {},
-): Promise<{ code: number; stdout: string; stderr: string; requests: number }> {
+  window: { since?: string; until?: string; env?: Record<string, string | undefined>; args?: string[] } = {},
+): Promise<{ code: number; stdout: string; stderr: string; requests: number; policyRefs: string[] }> {
   let requests = 0
+  const policyRefs: string[] = []
   const server = await startFakeServer((request: IncomingMessage, response: ServerResponse) => {
     requests += 1
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
@@ -43,6 +44,7 @@ async function runScript(
       return
     }
     if (url.pathname === '/repos/o/r/contents/.github/agent/review-policy.json') {
+      policyRefs.push(url.searchParams.get('ref') ?? '')
       const text = JSON.stringify(routes.policy ?? POLICY)
       json(response, 200, { encoding: 'base64', content: Buffer.from(text, 'utf8').toString('base64') })
       return
@@ -65,11 +67,15 @@ async function runScript(
     json(response, 404, { message: `unexpected ${url.pathname}` })
   })
   try {
-    const { stdout } = await execFileAsync(process.execPath, [script, '--repo', 'o/r', '--since', window.since ?? SINCE, '--until', window.until ?? UNTIL], { env: { ...process.env, GITHUB_TOKEN: 'test-token', GITHUB_API_URL: server.url } })
-    return { code: 0, stdout, stderr: '', requests }
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [script, '--repo', 'o/r', '--since', window.since ?? SINCE, '--until', window.until ?? UNTIL, ...(window.args ?? [])],
+      { env: { ...process.env, GITHUB_TOKEN: 'test-token', GITHUB_API_URL: server.url, ...window.env } },
+    )
+    return { code: 0, stdout, stderr: '', requests, policyRefs }
   } catch (error) {
     const failed = error as { code?: number; stdout?: string; stderr?: string }
-    return { code: failed.code ?? -1, stdout: failed.stdout ?? '', stderr: failed.stderr ?? '', requests }
+    return { code: failed.code ?? -1, stdout: failed.stdout ?? '', stderr: failed.stderr ?? '', requests, policyRefs }
   } finally {
     await server.close()
   }
@@ -259,4 +265,36 @@ test('#1844: a relay mint by a third identity prints one advisory line and keeps
   assert.equal(result.code, 0, result.stdout)
   assert.match(result.stdout, /#1829 4e61411c third-party fence: chief-merge-authorization 61330000013 minted by HugoXK-bot, merged by HugoXK, head 4e61411ce49d84187cbbeda8ce84bbadc014e455/)
   assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 0 unattributable/)
+})
+
+// #1892: GitHub sets GITHUB_BASE_REF to an empty string on push events. An
+// absent/blank env default must read the base policy from main, not refuse at
+// startup before the audit can run.
+test('#1892: an empty GITHUB_BASE_REF falls back to main', async () => {
+  const result = await runScript(
+    { pulls: [pull()], reviews: { 1815: [review()] }, statuses: { [HEAD_1815]: [fence()] } },
+    { env: { GITHUB_BASE_REF: '' } },
+  )
+  assert.equal(result.code, 1, result.stderr)
+  assert.equal(result.policyRefs[0], 'main')
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 1 self-signed; 0 unattributable/)
+})
+
+test('#1892: a whitespace GITHUB_BASE_REF falls back to main', async () => {
+  const result = await runScript(
+    { pulls: [pull()], reviews: { 1815: [review()] }, statuses: { [HEAD_1815]: [fence()] } },
+    { env: { GITHUB_BASE_REF: '   ' } },
+  )
+  assert.equal(result.code, 1, result.stderr)
+  assert.equal(result.policyRefs[0], 'main')
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 1 self-signed; 0 unattributable/)
+})
+
+// An explicit blank --base is a caller error, not an env default: it must
+// still refuse before any request instead of quietly falling back.
+test('#1892: an explicit empty --base is still refused before any request', async () => {
+  const result = await runScript({ pulls: [pull()], reviews: {}, statuses: {} }, { args: ['--base', ''] })
+  assert.equal(result.code, 2)
+  assert.equal(result.requests, 0)
+  assert.match(result.stderr, /--base must name/)
 })
