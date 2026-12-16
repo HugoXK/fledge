@@ -226,3 +226,53 @@ test('#1883: the changed-file walk refuses an unmappable page instead of a compl
     await github.close()
   }
 })
+
+// #1889: the CI-gate route tells a read it could not map apart from every
+// other failure without matching message text, and a file read no longer
+// answers `null` (meaning "the file is gone") for an unreadable 2xx body.
+test('#1889: GithubError carries a reason that defaults to http', () => {
+  const plain = new GithubError(500, 'x')
+  assert.equal(plain.reason, 'http')
+  assert.equal(plain.status, 500)
+  assert.equal(plain.name, 'GithubError')
+  assert.equal(plain.message, 'x')
+  assert.ok(plain instanceof Error)
+  const refused = new GithubError(500, 'x', 'unmappable')
+  assert.equal(refused.reason, 'unmappable')
+  assert.equal(refused.status, 500)
+  assert.equal(refused.name, 'GithubError')
+  const network = new GithubError(500, 'x', 'network')
+  assert.equal(network.reason, 'network')
+})
+
+test('#1889: getContentAtRef refuses an unmappable body with reason unmappable, while 404 is still null', async () => {
+  const github = await guarded([
+    ['/repos/o/r/contents/.github/workflows/ci.yml', UNMAPPABLE],
+    ['/repos/o/r/contents/README.md', { type: 'file', sha: 'a'.repeat(40), size: 6, content: Buffer.from('hello\n').toString('base64'), encoding: 'base64' }],
+    ['/repos/o/r/contents/emptydir', []],
+  ])
+  try {
+    const client = new GithubClient('token', github.url)
+    await assert.rejects(
+      () => client.getContentAtRef('o', 'r', '.github/workflows/ci.yml', 'main'),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable',
+      'a 2xx that is not a file body must not read as "this workflow file does not exist"',
+    )
+    const real = await client.getContentAtRef('o', 'r', 'README.md', 'main')
+    assert.deepEqual(real, { type: 'file', sha: 'a'.repeat(40), size: 6, content: 'hello\n' })
+    assert.equal(await client.getContentAtRef('o', 'r', 'missing.yml', 'main'), null, '404 keeps its null meaning')
+    assert.equal(await client.getContentAtRef('o', 'r', 'emptydir', 'main'), null, 'a directory listing is a mapped shape, and holds no file to read')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1889: all 15 could-not-be-mapped constructions carry reason unmappable', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const source = await readFile(new URL('../src/repos/github.ts', import.meta.url), 'utf8')
+  const lines = source.split('\n').filter((line) => line.includes('could not be mapped'))
+  assert.equal(lines.length, 15, 'the #1889 contract names 15 could-not-be-mapped throw sites')
+  for (const line of lines) {
+    assert.match(line, /['"]unmappable['"]/, `unmappable throw without the reason tag: ${line.trim()}`)
+  }
+})

@@ -1321,12 +1321,26 @@ it cannot map instead of reporting the history complete, and `listPullRequestFil
 (`GET /pulls/{number}/files`) refuses instead of reporting a complete change with
 zero paths. The error class is the module's existing one, so the callers'
 existing catches turn each case into a named refusal rather than an unhandled
-crash.
+crash. `getContentAtRef` (`GET /contents/{path}`) refuses a 2xx object that is not
+a Contents body instead of returning `null` (a directory listing still maps to
+`null`, since the path holds no file); `404` still means "not found" (#1889).
+`compareCommits` (`GET /compare/{base}...{head}`) and `getBranchProtection` (the
+`contexts` of `GET /branches/{branch}/protection`) are part of the same
+contract: an unmappable body throws instead of mapping to an empty answer
+(#1901, #1887).
 
-This is not yet every read in the module. `compareCommits`
-(`GET /compare/{base}...{head}`) and `getBranchProtection` (the `contexts` of
-`GET /branches/{branch}/protection`) still map an unmappable body to an empty
-answer and are covered by their own issues, not by this contract.
+`GithubError` carries a machine-readable `reason`: `'unmappable'` on every
+`could not be mapped` throw site in `src/repos/github.ts` (15 sites), `'http'`
+by default for non-2xx transport failures, and `'network'` reserved for a future
+wrapped fetch failure. Callers branch on `reason`, never on message text. On
+`/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
+error marks that read in `CiGateInput.unreadable` and the affected finding row
+renders `unknown` on a 200 page; every other error (`'http'`, raw fetch errors)
+is rethrown unchanged and still reaches the generic 500 page. The five
+`unreadable` kinds are `workflows`, `workflow-files`, `protection`,
+`merged-pulls` and `check-runs`; one bad workflow file makes the whole workflow
+segment unknown, and an unreadable merged-pull or check-run read suppresses both
+the "nothing merged" and "all carried a successful check" sentences (#1889).
 
 ### Release management calls
 
