@@ -75,7 +75,10 @@ function parseFinding(value: unknown): ReportedFinding | null {
 }
 
 export function parseFindings(value: unknown): ParsedFindings {
-  if (!Array.isArray(value)) return { findings: [], dropped: 0, refusedDismissals: 0 }
+  // Omitted and null mean "no report"; any other non-array value is a malformed
+  // report and counts as one dropped entry so it cannot look empty and clean.
+  if (value === undefined || value === null) return { findings: [], dropped: 0, refusedDismissals: 0 }
+  if (!Array.isArray(value)) return { findings: [], dropped: 1, refusedDismissals: 0 }
   const findings: ReportedFinding[] = []
   const seen = new Set<string>()
   let dropped = 0
