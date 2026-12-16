@@ -48,6 +48,12 @@ test('a malformed report is refused rather than read as an empty board', () => {
     { items: [{ issue: 1, url: `${BASE}/1`, title: 'x', priority: 0, duplicateOf: '2' }] },
     { items: [{ issue: 1, url: `${BASE}/1`, title: 'x', priority: 0, duplicateOf: 1 }] },
     { items: [{ issue: 1, url: `${BASE}/1`, title: 'x', priority: 0, duplicateOf: 99 }] },
+    // #1910: duplicateOf must name the issue that stays open, so a two-node
+    // cycle, a three-node cycle and a chain to a later duplicate are refused.
+    { items: [item(1, 0, 2), item(2, 0, 1)] },
+    { items: [item(1, 0, 2), item(2, 0, 3), item(3, 0, 1)] },
+    { items: [item(1, 0, 2), item(2, 0, 3)] },
+    { items: [item(1, 0, 2), item(2, 0, 3), item(3, 0)] },
     { items: [item(1)], next: { issue: 1, url: 'ftp://x/1', title: 'x' } },
     { items: [item(1), item(2, 10)], next: { issue: 2, url: `${BASE}/2`, title: 'issue 2' } },
     { items: [item(1), item(2, 10, 1)], next: { issue: 2, url: `${BASE}/2`, title: 'issue 2' } },
@@ -56,6 +62,16 @@ test('a malformed report is refused rather than read as an empty board', () => {
   for (const value of cases) {
     assert.equal(parseTriage(value), null, `refused: ${JSON.stringify(value)?.slice(0, 120)}`)
   }
+})
+
+test('several duplicates may point at the same root, and the summary counts them', () => {
+  const report = parseTriage({
+    items: [item(12, 30), item(9, 20, 12), item(7, 10, 12)],
+    next: { issue: 12, url: `${BASE}/12`, title: 'issue 12' },
+  })
+  assert.notEqual(report, null, 'a shared root is legal')
+  assert.deepEqual(report!.items.map((entry) => entry.duplicateOf), [null, 12, 12])
+  assert.equal(triageSummaryLine(report!), '3 open, 2 duplicate(s), next #12')
 })
 
 test('an issue URL needs a host, not just the scheme', () => {
