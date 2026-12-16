@@ -991,7 +991,9 @@ detail page; the Fledge automation comment stays compact. `evidence.findings` is
 the security-finding report: up to 100 `{ rule, path, line, state? }` entries,
 with `rule` at most 120 characters, `path` at most 200, a positive integer
 `line` and `state` one of `open`/`dismissed`. An entry that breaks any of that,
-or repeats an id, is dropped and counted in `evidence.findingsDropped`; the
+or repeats an id, is dropped and counted in `evidence.findingsDropped`; a
+`findings` value that is present but not an array counts as one dropped entry,
+while an omitted or `null` value means no report was given; the
 ledger keeps one row per id and is described in
 [security.md](security.md#security-finding-ledger-379). With
 the resolved stage mode at `enforced` — the repository document first, then a

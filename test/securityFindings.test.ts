@@ -6,6 +6,7 @@ import type { RepoRow, SecurityFindingRow } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { findingId, parseFindings } from '../src/lib/securityFindings.js'
+import { parseEvidence } from '../src/lib/evidence.js'
 import { encryptSecret, sha256Hex } from '../src/lib/secrets.js'
 import { jobPage, repoPage } from '../src/views/pages.js'
 import type { Viewer } from '../src/views/layout.js'
@@ -114,6 +115,36 @@ test('the reported list is bounded at 100 and a malformed entry is dropped and c
   const first = parsed.findings[0]
   assert.ok(first !== undefined)
   assert.equal(first.state, 'open', 'a finding with no state is reported as open')
+})
+
+// #1913: a findings report that is present but not an array is malformed, not
+// "no findings": it must count as dropped so the job does not look empty and
+// clean. Absent and null stay "not reported".
+test('a present non-array findings report counts as one dropped entry', () => {
+  assert.deepEqual(parseFindings('30 critical findings'), { findings: [], dropped: 1, refusedDismissals: 0 })
+  assert.deepEqual(parseFindings(42), { findings: [], dropped: 1, refusedDismissals: 0 })
+  assert.deepEqual(parseFindings({ findings: [] }), { findings: [], dropped: 1, refusedDismissals: 0 })
+  assert.deepEqual(parseFindings(true), { findings: [], dropped: 1, refusedDismissals: 0 })
+})
+
+test('a missing or null findings report is not counted as dropped', () => {
+  assert.deepEqual(parseFindings(undefined), { findings: [], dropped: 0, refusedDismissals: 0 })
+  assert.deepEqual(parseFindings(null), { findings: [], dropped: 0, refusedDismissals: 0 })
+})
+
+test('parseEvidence records findingsDropped for a non-array report and omits it when absent', () => {
+  const malformed = parseEvidence({ findings: '30 critical findings' })
+  assert.ok(malformed !== null)
+  assert.equal(malformed.findingsDropped, 1)
+  assert.equal(malformed.findings, undefined)
+
+  const absent = parseEvidence({ tests: 'ok' })
+  assert.ok(absent !== null)
+  assert.equal('findingsDropped' in absent, false)
+
+  const explicitNull = parseEvidence({ tests: 'ok', findings: null })
+  assert.ok(explicitNull !== null)
+  assert.equal('findingsDropped' in explicitNull, false)
 })
 
 test('the id is rule plus path plus line, so one rule on two paths is two findings', () => {
