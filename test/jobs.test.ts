@@ -5156,3 +5156,166 @@ test('#1734 a comment-only review neither clears a change request nor an approva
   }
 })
 
+
+// #1933: a budget-paused job keeps its spend in the per-job budget chain when
+// it is resumed. `resumeJob` builds a new row (the paused row is cancelled), so
+// without `retryOf` the new chain starts at zero and the next checkpoint lets
+// the job keep spending under a cap the paused run already crossed.
+test('#1933 resuming a budget-paused job keeps the per-job budget chain', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const contexts: RunnerContext[] = []
+  const runner: Runner = {
+    name: 'capture',
+    async run(context) {
+      contexts.push(context)
+      return { status: 'running' }
+    },
+  }
+  const jobs = new Jobs(store, config, runner, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'resume-budget-user', status: 'approved', quota: 100 })
+    const repo = store.createRepo({
+      id: 'repo_resume_budget',
+      userId: user.id,
+      owner: 'o',
+      name: 'resume-budget',
+      defaultBranch: 'main',
+      tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey),
+      permission: 'admin',
+      repoRole: 'maintainer',
+      goal: '',
+      autoIterate: false,
+      intervalMinutes: 1440,
+      jobBudgetCny: 0.01,
+      jobBudgetAction: 'pause',
+    } as Parameters<Store['createRepo']>[0])
+    store.createJob({ id: 'job_resume_budget_1', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: sha256Hex('resume-budget-secret-1'), platformTokenHash: '', kind: 'iterate' })
+    store.updateJob('job_resume_budget_1', { status: 'running', started_at: new Date().toISOString() })
+    store.recordUsage(user.id, 'job_resume_budget_1', 1, null, repo.id, { currency: 'USD' })
+
+    const paused = await jobs.handleCallback('job_resume_budget_1', 'resume-budget-secret-1', { status: 'running', summary: 'checkpoint 1' })
+    assert.equal(paused.ok, true)
+    assert.equal(store.getJob('job_resume_budget_1')?.status, 'paused')
+    assert.match(String(store.getJob('job_resume_budget_1')?.error), /^JOB_BUDGET_PAUSED/)
+
+    const resumed = await jobs.resumeJob('job_resume_budget_1')
+    assert.equal(resumed.ok, true)
+    assert.ok(resumed.job)
+    const resumedId = resumed.job!.id
+    assert.equal(store.getJob(resumedId)?.retry_of, 'job_resume_budget_1', 'the resumed job names the paused row as its chain parent')
+    assert.equal(store.usageForJobChain(resumedId), 1, 'the resumed chain includes the spend of the paused job')
+    assert.equal(contexts.length, 1)
+    assert.equal(contexts[0]?.job.id, resumedId)
+
+    const stillStopped = await jobs.handleCallback(resumedId, contexts[0]!.callback.secret, { status: 'running', summary: 'checkpoint 2' })
+    assert.equal(stillStopped.ok, true)
+    assert.equal(store.getJob(resumedId)?.status, 'paused', 'the chain spend is still over the small cap')
+    assert.match(String(store.getJob(resumedId)?.error), /^JOB_BUDGET_PAUSED/)
+
+    store.updateRepo(repo.id, { job_budget_cny: 100 })
+    const resumedAgain = await jobs.resumeJob(resumedId)
+    assert.equal(resumedAgain.ok, true)
+    assert.ok(resumedAgain.job)
+    const thirdId = resumedAgain.job!.id
+    assert.equal(store.getJob(thirdId)?.retry_of, resumedId, 'a second resume links to the row it resumes')
+    assert.equal(store.usageForJobChain(thirdId), 1, 'the old spend is counted once across the chain, not twice')
+    assert.equal(contexts.length, 2)
+    assert.equal(contexts[1]?.job.id, thirdId)
+
+    const running = await jobs.handleCallback(thirdId, contexts[1]!.callback.secret, { status: 'running', summary: 'checkpoint 3' })
+    assert.equal(running.ok, true)
+    assert.equal(store.getJob(thirdId)?.status, 'running', 'a raised budget lets the chain continue')
+    store.recordUsage(user.id, thirdId, 0.001, null, repo.id, { currency: 'USD' })
+    assert.equal(store.usageForJobChain(thirdId), 1.001, 'new spend adds to the same chain once')
+  } finally {
+    store.close()
+  }
+})
+
+// #1936: QUEUE_FULL and QUEUE_LIMIT are capacity refusals, not terminal ones.
+// The retry row promised to the user stays due and the next tick, once the
+// queue has drained, releases it. The tick releases due retries before it
+// dispatches queued blockers, so the blocker is still queued during the first
+// release pass and running (out of the queue) by the second.
+test('#1936 a QUEUE_FULL refusal keeps the retry pending until the queue drains', async () => {
+  const config = testConfig({ runner: { ...testConfig().runner, queueDispatch: true, maxQueueDepth: 1, maxUserQueue: 10 } })
+  const store = new Store(':memory:')
+  const runner: Runner = { name: 'capture', async run() { return { status: 'running' } } }
+  const jobs = new Jobs(store, config, runner, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'retry-qfull-user', status: 'approved' })
+    const repo = queueRepoFor(store, user.id, 'repo_retry_qfull')
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_qfull', repoId: repo.id, userId: user.id, secret: 'retry-qfull-secret' })
+    const pending = JSON.parse(store.getSetting(key) ?? '{}') as Record<string, unknown>
+    store.setSetting(key, JSON.stringify({ ...pending, dueAt: new Date(Date.now() - 1_000).toISOString() }))
+
+    const blockerRepo = queueRepoFor(store, user.id, 'repo_retry_qfull_blocker')
+    const blocker = await jobs.enqueue(blockerRepo, 'manual')
+    assert.equal(blocker.ok, true)
+    assert.equal(blocker.job?.status, 'queued')
+    assert.equal(store.countQueuedJobs(), 1)
+
+    await jobs.tick()
+
+    assert.notEqual(store.getSetting(key), undefined, 'QUEUE_FULL is temporary, so the promised retry row stays')
+    const drops = store.listAudit().filter((row) => row.action === 'job.retry_dropped')
+    assert.equal(drops.length, 0, 'a capacity refusal is not a dropped retry')
+    assert.equal(store.listJobEvents('job_retry_qfull').filter((event) => event.kind === 'job.retry_dropped').length, 0)
+    assert.equal(store.listJobsForRepo(repo.id, 10).filter((job) => job.retry_of === 'job_retry_qfull').length, 0, 'no retry job was created while the queue was full')
+
+    // The tick dispatched the blocker, so the queue is empty again.
+    assert.equal(store.getJob(blocker.job!.id)?.status, 'running')
+    assert.equal(store.countQueuedJobs(), 0)
+
+    await jobs.tick()
+
+    assert.equal(store.getSetting(key), undefined, 'the retry row is consumed once the queue drains')
+    const retries = store.listJobsForRepo(repo.id, 10).filter((job) => job.retry_of === 'job_retry_qfull')
+    assert.equal(retries.length, 1, 'the retained retry is released as one retry job')
+    assert.equal(retries[0]?.kind, 'iterate')
+    assert.equal(store.listAudit().filter((row) => row.action === 'job.retry_dropped').length, 0)
+  } finally {
+    store.close()
+  }
+})
+
+test('#1936 a QUEUE_LIMIT refusal keeps the retry pending until the user queue drains', async () => {
+  const config = testConfig({ runner: { ...testConfig().runner, queueDispatch: true, maxQueueDepth: 10, maxUserQueue: 1 } })
+  const store = new Store(':memory:')
+  const runner: Runner = { name: 'capture', async run() { return { status: 'running' } } }
+  const jobs = new Jobs(store, config, runner, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'retry-ulimit-user', status: 'approved' })
+    const repo = queueRepoFor(store, user.id, 'repo_retry_ulimit')
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_ulimit', repoId: repo.id, userId: user.id, secret: 'retry-ulimit-secret' })
+    const pending = JSON.parse(store.getSetting(key) ?? '{}') as Record<string, unknown>
+    store.setSetting(key, JSON.stringify({ ...pending, dueAt: new Date(Date.now() - 1_000).toISOString() }))
+
+    const blockerRepo = queueRepoFor(store, user.id, 'repo_retry_ulimit_blocker')
+    const blocker = await jobs.enqueue(blockerRepo, 'manual')
+    assert.equal(blocker.ok, true)
+    assert.equal(blocker.job?.status, 'queued')
+    assert.equal(store.countQueuedJobsForUser(user.id), 1)
+
+    await jobs.tick()
+
+    assert.notEqual(store.getSetting(key), undefined, 'QUEUE_LIMIT is temporary, so the promised retry row stays')
+    assert.equal(store.listAudit().filter((row) => row.action === 'job.retry_dropped').length, 0, 'a per-user queue cap is not a dropped retry')
+    assert.equal(store.listJobEvents('job_retry_ulimit').filter((event) => event.kind === 'job.retry_dropped').length, 0)
+    assert.equal(store.listJobsForRepo(repo.id, 10).filter((job) => job.retry_of === 'job_retry_ulimit').length, 0)
+
+    assert.equal(store.getJob(blocker.job!.id)?.status, 'running')
+    assert.equal(store.countQueuedJobsForUser(user.id), 0)
+
+    await jobs.tick()
+
+    assert.equal(store.getSetting(key), undefined, 'the retry row is consumed once the user queue drains')
+    const retries = store.listJobsForRepo(repo.id, 10).filter((job) => job.retry_of === 'job_retry_ulimit')
+    assert.equal(retries.length, 1, 'the retained retry is released as one retry job')
+    assert.equal(store.listJobsForRepo(repo.id, 10).filter((job) => job.retry_of === 'job_retry_ulimit').length, 1, 'a further tick would not duplicate it')
+    assert.equal(store.listAudit().filter((row) => row.action === 'job.retry_dropped').length, 0)
+  } finally {
+    store.close()
+  }
+})

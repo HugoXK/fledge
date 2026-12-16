@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   owner_started boolean NOT NULL DEFAULT false,
   retry_attempt integer NOT NULL DEFAULT 0,
   retry_of text,
+  actor_role text,
   lease_owner text,
   lease_until timestamptz,
   lease_epoch integer NOT NULL DEFAULT 0,

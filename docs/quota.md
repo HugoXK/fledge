@@ -196,8 +196,10 @@ settings:
   A retry does not reset the budget: the new attempt names the attempt it
   continues in `jobs.retry_of` (the immediate parent, so a retried retry keeps
   every attempt), and the checkpoint sums the whole chain, so a second attempt
-  starts from the spend the first one recorded (a resume reuses the same job row
-  and needs no chain). A terminal callback that arrives after a `pause`
+  starts from the spend the first one recorded. A resume from a budget pause
+  (`resumeJob`) also starts a new row whose `jobs.retry_of` points at the paused
+  job, so the resumed attempt keeps the same summed chain and cannot re-spend the
+  budget as a fresh job. A terminal callback that arrives after a `pause`
   or `cancel` is refused, so a late result cannot revive a job the budget
   stopped. The threshold is never
   compared against an unknown cost: a job with no **priced** `quota_ledger` row

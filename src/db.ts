@@ -585,6 +585,10 @@ export interface JobRow {
   owner_started: number
   retry_attempt: number
   retry_of: string | null
+  // #1925: the role of the member who started the job, when a route or command
+  // authorized it. NULL for jobs with no actor (scheduler, retries of legacy
+  // rows), which keeps the column as the only source for those.
+  actor_role: string | null
   lease_owner: string | null
   lease_until: string | null
   // #247: the dispatch generation of the running attempt. It is stamped when an
@@ -1589,6 +1593,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   owner_started INTEGER NOT NULL DEFAULT 0,
   retry_attempt INTEGER NOT NULL DEFAULT 0,
   retry_of TEXT,
+  actor_role TEXT,
   lease_owner TEXT,
   lease_until TEXT,
   lease_epoch INTEGER NOT NULL DEFAULT 0,
@@ -3347,6 +3352,7 @@ export class Store {
     if (!jobColumns.has('provider_model')) this.run('ALTER TABLE jobs ADD COLUMN provider_model TEXT')
     if (!jobColumns.has('retry_attempt')) this.run('ALTER TABLE jobs ADD COLUMN retry_attempt INTEGER NOT NULL DEFAULT 0')
     if (!jobColumns.has('retry_of')) this.run('ALTER TABLE jobs ADD COLUMN retry_of TEXT')
+    if (!jobColumns.has('actor_role')) this.run('ALTER TABLE jobs ADD COLUMN actor_role TEXT')
     if (!jobColumns.has('last_callback_at')) this.run('ALTER TABLE jobs ADD COLUMN last_callback_at TEXT')
     if (!jobColumns.has('pr_state')) this.run('ALTER TABLE jobs ADD COLUMN pr_state TEXT')
     // #1681: the clock `pr_stale` reads. The backfill fills only rows that
@@ -6921,7 +6927,7 @@ export class Store {
     this.run('DELETE FROM repo_instances WHERE repo_id = ?', repoId)
   }
 
-  createJob(input: { id: string; repoId: string; userId: string; trigger: string; goal: string; callbackHash: string; platformTokenHash: string; kind?: string; workType?: string; baseBranch?: string | null; workItemId?: string | null; priority?: number; baseSha?: string | null; policyHash?: string | null; retryAttempt?: number; retryOf?: string | null; ownerStarted?: boolean; createdAt?: string; principalId?: string | null; skillBundle?: { hash: string; json: string; state?: string }; contextBundle?: { hash: string; json: string } }): JobRow {
+  createJob(input: { id: string; repoId: string; userId: string; trigger: string; goal: string; callbackHash: string; platformTokenHash: string; kind?: string; workType?: string; baseBranch?: string | null; workItemId?: string | null; priority?: number; baseSha?: string | null; policyHash?: string | null; retryAttempt?: number; retryOf?: string | null; actorRole?: string | null; ownerStarted?: boolean; createdAt?: string; principalId?: string | null; skillBundle?: { hash: string; json: string; state?: string }; contextBundle?: { hash: string; json: string } }): JobRow {
     // #433 slice 2: the job records the strategy it was created under, from the
     // same sources the strategy page reads, so the page a maintainer opens and
     // the strategy a job names cannot disagree. An unfrozen strategy keeps its
@@ -6944,8 +6950,8 @@ export class Store {
     // The ticket is taken inside the insert, so two jobs created at the same
     // instant cannot be handed the same one (#545).
     this.run(
-      `INSERT INTO jobs (id, repo_id, user_id, principal_id, principal_revision, status, trigger, goal, callback_hash, platform_token_hash, strategy_hash, strategy_version, strategy_json, skill_bundle_hash, skill_bundle_json, skill_state, context_bundle_hash, context_bundle_json, kind, work_type, base_branch, work_item_id, priority, queue_seq, base_sha, policy_hash, retry_attempt, retry_of, owner_started, created_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM jobs), ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO jobs (id, repo_id, user_id, principal_id, principal_revision, status, trigger, goal, callback_hash, platform_token_hash, strategy_hash, strategy_version, strategy_json, skill_bundle_hash, skill_bundle_json, skill_state, context_bundle_hash, context_bundle_json, kind, work_type, base_branch, work_item_id, priority, queue_seq, base_sha, policy_hash, retry_attempt, retry_of, actor_role, owner_started, created_at)
+       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM jobs), ?, ?, ?, ?, ?, ?, ?)`,
       input.id,
       input.repoId,
       input.userId,
@@ -6972,6 +6978,7 @@ export class Store {
       input.policyHash ?? null,
       input.retryAttempt ?? 0,
       input.retryOf ?? null,
+      input.actorRole ?? null,
       input.ownerStarted === true ? 1 : 0,
       input.createdAt ?? nowIso(),
     )

@@ -6,6 +6,7 @@ import { refusalSentenceUsesDetail } from '../lib/failure.js'
 import { isValidBranchName } from '../lib/branches.js'
 import { parseRepoRole, roleAllowed } from '../lib/repoRole.js'
 import { parseStageMode } from '../lib/stages.js'
+import { actorRoleForRepo } from '../identity/authorization.js'
 import { validatePathPatterns } from '../lib/pathGuard.js'
 
 // #540: the catalog is a closed map, not a registry a caller can extend. An
@@ -224,10 +225,16 @@ const taskCreate: Operation = {
     const prUrl = stringArgument(args, 'prUrl')
     const priority = integerArgument(args, 'priority', 0, 100)
     if (priority === null) return { status: 'failed', errorCode: 'invalid_arguments', errorMessage: 'the priority must be an integer between 0 and 100' }
+    // #1924: the command's capability check already authorized the acting
+    // member; hand that role to enqueue so a repository whose `repo_role` was
+    // never chosen is not refused as ROLE_REQUIRED. The role is resolved from
+    // the database, never from the payload (`FORBIDDEN_ARGUMENT_KEYS`).
+    const actorRole = actorRoleForRepo(context.store, context.principalId, repo)
     const result = await context.jobs.enqueue(repo, 'manual', goal, kind as JobKind, {
       ...(workItemId === undefined ? {} : { workItemId }),
       ...(prUrl === undefined ? {} : { prUrl }),
       ...(priority === undefined ? {} : { priority }),
+      ...(actorRole === null ? {} : { actorRole }),
     })
     if (!result.ok || result.job === undefined) return refused(result.code, result.error, result.detail, 'task_not_queued')
     return { status: 'succeeded', result: { jobId: result.job.id } }

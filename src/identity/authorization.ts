@@ -130,6 +130,22 @@ export function deriveRepoRole(repo: Pick<RepoRow, 'repo_role' | 'permission'>):
   return 'developer'
 }
 
+// #1924/#1926: the role a human acts with on a repository. The connection
+// owner is always maintainer; a shared member acts with the role on their
+// active `repo_members` row. A `system:identity` row is the backfill written
+// when the repository was connected, not a share: after a change of hands it
+// must stop granting the old owner access. `repo.repo_role` (the connection's
+// chosen upstream role) is deliberately not read here.
+export function actorRoleForRepo(store: Store, principalIdOrUserId: string, repo: Pick<RepoRow, 'id' | 'user_id'>): RepoRole | null {
+  const userId = userIdFromPrincipal(principalIdOrUserId)
+  if (userId === null) return null
+  if (repo.user_id === userId) return 'maintainer'
+  const member = store.get<RepoMemberRow>('SELECT * FROM repo_members WHERE repo_id = ? AND user_id = ? AND revoked_at IS NULL', repo.id, userId)
+  if (member === undefined || !isRepoRole(member.role)) return null
+  if (member.granted_by === 'system:identity') return null
+  return member.role
+}
+
 function capabilitiesFromGrant(row: ScopedGrantRow): Capability[] {
   try {
     const parsed: unknown = JSON.parse(row.capabilities_json)
@@ -170,7 +186,12 @@ function capabilitiesForProject(
   const capabilities = new Set<Capability>()
 
   const member = store.get<RepoMemberRow>('SELECT * FROM repo_members WHERE repo_id = ? AND user_id = ? AND revoked_at IS NULL', projectId, userId)
-  let role = member !== undefined && isRepoRole(member.role) ? member.role : null
+  const ownsRepo = repo !== undefined && repo.user_id === userId
+  // The backfilled owner row records who connected the repository, not a share.
+  // Once the repository changes hands that row is stale and must not keep
+  // granting capabilities (the handover revocation in #541).
+  const memberIsBackfill = member !== undefined && member.granted_by === 'system:identity'
+  let role = member !== undefined && isRepoRole(member.role) && (!memberIsBackfill || ownsRepo) ? member.role : null
   if (role !== null) for (const capability of capabilitiesForRole(role)) capabilities.add(capability)
 
   const grants = store.all<ScopedGrantRow>(
@@ -182,11 +203,16 @@ function capabilitiesForProject(
     projectId,
     tenantId,
   )
-  for (const grant of grants) for (const capability of capabilitiesFromGrant(grant)) capabilities.add(capability)
+  for (const grant of grants) {
+    // The owner backfill grant carries `grantor_id='system:identity'`; like the
+    // member row it only counts while the user still owns the connection.
+    if (grant.grantor_id === 'system:identity' && !ownsRepo) continue
+    for (const capability of capabilitiesFromGrant(grant)) capabilities.add(capability)
+  }
 
   // The connection owner keeps access even before the backfill reaches a row,
   // and a change of hands is still visible here rather than only in repos.
-  if (repo !== undefined && repo.user_id === userId) {
+  if (ownsRepo) {
     const legacyRole = deriveRepoRole(repo)
     if (role === null) role = legacyRole
     for (const capability of capabilitiesForRole(legacyRole)) capabilities.add(capability)
