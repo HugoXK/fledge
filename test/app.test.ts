@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { sha256Hex } from '../src/lib/secrets.js'
+import { issuePriority } from '../src/lib/issueIntake.js'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { GithubApp } from '../src/repos/app.js'
@@ -127,6 +128,23 @@ test('readyz reports database and instance counts', async () => {
   }
 })
 
+test('issuePriority maps the p0-p3 and priority:P0-P3 ladder', () => {
+  const cases: Array<[string[], number]> = [
+    [['p0'], 30], [['p1'], 20], [['p2'], 10], [['p3'], 0],
+    [['priority:p0'], 30], [['priority:p1'], 20], [['priority:p2'], 10], [['priority:p3'], 0],
+    [['prio:p0'], 30], [['prio:p1'], 20], [['prio:p2'], 10], [['prio:p3'], 0],
+    [['priority:high'], 30], [['prio:high'], 30], [['high'], 30],
+    [['priority:medium'], 20], [['prio:medium'], 20], [['medium'], 20],
+    [['priority:low'], 10], [['prio:low'], 10], [['low'], 10],
+    [[' Priority:P0 '], 30], [['PRIORITY:P2'], 10], [['P3'], 0],
+    [['p2', 'p0'], 30], [['priority:P1', 'priority:P2'], 20], [['priority:low', 'priority:P1'], 20],
+    [[], 0], [[''], 0], [['unknown'], 0], [['priority:P4'], 0], [['agent-ready'], 0],
+  ]
+  for (const [labels, expected] of cases) {
+    assert.equal(issuePriority(labels), expected, `labels ${JSON.stringify(labels)}`)
+  }
+})
+
 test('issue labels set work item priority and triage state', async () => {
   const config = appConfig()
   const store = new Store(':memory:')
@@ -151,6 +169,16 @@ test('issue labels set work item priority and triage state', async () => {
     const item = store.findWorkItemByIssueUrl(repo.id, issueUrl)
     assert.equal(item?.state, 'triaged')
     assert.equal(item?.priority, 30)
+    assert.equal((await send([{ name: 'agent-ready' }, { name: 'priority:P1' }], 'issue-3', 'labeled')).statusCode, 200)
+    assert.equal(store.findWorkItemByIssueUrl(repo.id, issueUrl)?.priority, 20)
+    assert.equal((await send([{ name: 'priority:P2' }], 'issue-4', 'labeled')).statusCode, 200)
+    assert.equal(store.findWorkItemByIssueUrl(repo.id, issueUrl)?.priority, 10)
+    assert.equal((await send([{ name: 'p1' }], 'issue-5', 'labeled')).statusCode, 200)
+    assert.equal(store.findWorkItemByIssueUrl(repo.id, issueUrl)?.priority, 20)
+    assert.equal((await send([{ name: ' Priority:P0 ' }], 'issue-6', 'labeled')).statusCode, 200)
+    assert.equal(store.findWorkItemByIssueUrl(repo.id, issueUrl)?.priority, 30)
+    assert.equal((await send([{ name: 'agent-ready' }], 'issue-7', 'labeled')).statusCode, 200)
+    assert.equal(store.findWorkItemByIssueUrl(repo.id, issueUrl)?.priority, 0)
   } finally {
     await built.close()
   }
