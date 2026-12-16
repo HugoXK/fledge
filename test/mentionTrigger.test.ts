@@ -5,7 +5,7 @@ import { buildApp, type BuiltApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import type { Runner } from '../src/jobs/runner.js'
-import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
+import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig, verifiedCredential } from './helpers.js'
 
 // #637: a `@fledge` mention in a comment is a trigger, on the same command
 // surface as `/fledge` and behind the same trusted-comment filter. These cases
@@ -86,6 +86,7 @@ async function harness(): Promise<Harness> {
   // A review job has to pass the role-age gate, which a console refresh would do.
   store.updateRepo(repo.id, { role_checked_at: new Date().toISOString() })
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner, startScheduler: false })
+  verifiedCredential(built.jobs, repo.id)
   built.jobs.carryOverReaderOverride = () => ({ read: async () => 'open' })
 
   let delivery = 0

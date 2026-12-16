@@ -9,7 +9,7 @@ import { acquireLeaderLease, leaderLease, releaseLeaderLease, renewLeaderLease }
 import type { RepoRow } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner } from '../src/jobs/runner.js'
-import { makeUser, MemoryMailer, testConfig } from './helpers.js'
+import { makeUser, MemoryMailer, testConfig, verifiedCredential } from './helpers.js'
 
 // #1390: two processes over one database must not both schedule. The lease is a
 // single row whose deadline is written and compared by SQLite, so every case
@@ -99,6 +99,7 @@ test('a follower does not schedule while another process holds the lease', async
     // holder string: a row written under a name no process owns would only prove
     // that an unknown holder blocks — the point is that this process owns it.
     const leader = new Jobs(a, config, capture, new MemoryMailer())
+    verifiedCredential(leader, 'repo_follower_a', 'repo_follower_b')
     await leader.tick()
     assert.equal(leaderLease(a)?.holder, leader.leaderId, 'the first process owns the row')
     assert.equal(a.listJobsForRepo('repo_follower_a', 5).length, 1, 'the holder schedules')
@@ -128,6 +129,7 @@ test('an expired deadline hands leadership over with no sleep and the old holder
     const config = testConfig()
     dueRepo(a, 'takeover-a', 'repo_takeover_a')
     const leader = new Jobs(a, config, capture, new MemoryMailer())
+    verifiedCredential(leader, 'repo_takeover_a', 'repo_takeover_a2')
     await leader.tick()
     assert.equal(leaderLease(a)?.holder, leader.leaderId)
     assert.equal(a.listJobsForRepo('repo_takeover_a', 5).length, 1)
@@ -157,6 +159,7 @@ test('a single instance schedules without a lease row and can release it', async
   try {
     const jobs = new Jobs(store, testConfig(), capture, new MemoryMailer())
     dueRepo(store, 'single-user', 'repo_single')
+    verifiedCredential(jobs, 'repo_single')
     await jobs.tick()
     assert.equal(store.listJobsForRepo('repo_single', 5).length, 1, 'self-hosting keeps scheduling')
     assert.equal(releaseLeaderLease(store, leaderLease(store)?.holder ?? ''), true)
@@ -223,6 +226,7 @@ test('a clean stop releases the row while its deadline is still in the future', 
     const config = testConfig()
     dueRepo(a, 'stop-a', 'repo_stop_a')
     const leader = new Jobs(a, config, capture, new MemoryMailer())
+    verifiedCredential(leader, 'repo_stop_a')
     await leader.tick()
     assert.equal(leaderLease(a)?.holder, leader.leaderId, 'the first process owns the row')
     // An hour of deadline means the handover below cannot be an expiry: only the
@@ -234,6 +238,7 @@ test('a clean stop releases the row while its deadline is still in the future', 
     assert.equal(leaderLease(a), undefined, 'a clean stop deletes its own row instead of leaving it to expire')
 
     const follower = new Jobs(b, config, capture, new MemoryMailer())
+    verifiedCredential(follower, 'repo_stop_b')
     await follower.tick()
     assert.equal(leaderLease(a)?.holder, follower.leaderId, 'the next process takes the released row on its next tick')
     assert.equal(b.listJobsForRepo('repo_stop_b', 5).length, 1, 'the new holder schedules without waiting out the deadline')

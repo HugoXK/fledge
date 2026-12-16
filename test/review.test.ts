@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
-import { makeUser, MemoryMailer, testConfig } from './helpers.js'
+import { makeUser, MemoryMailer, testConfig, verifiedCredential } from './helpers.js'
 
 test('review jobs use the review kind and update review state', async () => {
   const config = testConfig()
@@ -34,6 +34,7 @@ test('review jobs use the review kind and update review state', async () => {
       forkHtmlUrl: 'https://github.com/reviewer/DigitalMate',
     })
     assert.equal(store.listReviewRepos().length, 1)
+    verifiedCredential(built.jobs, repo.id)
     const result = await built.jobs.enqueue(repo, 'manual', undefined, 'review')
     assert.equal(result.ok, true)
     const job = result.job!

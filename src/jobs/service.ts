@@ -1116,17 +1116,21 @@ export class Jobs {
     }
   }
 
-  private async checkCredential(repo: RepoRow): Promise<{ ok: boolean; code?: EnqueueRefusalCode; error?: string }> {
+  private async checkCredential(repo: RepoRow): Promise<{ ok: boolean; code?: EnqueueRefusalCode; error?: string; detail?: string }> {
     const cached = this.credentialCache.get(repo.id)
     if (cached !== undefined && Date.now() - cached.at < 10 * 60_000) return { ok: true }
+    const targetBranch = repo.upstream_default_branch || repo.default_branch
     try {
       const token = await repoGithubToken(repo, this.config, this.githubApp, this.store)
       const client = sourceForToken(token, this.config.github.apiBase)
       const owner = repo.upstream_owner || repo.owner
       const name = repo.upstream_name || repo.name
-      const branch = await client.getBranch(owner, name, repo.upstream_default_branch || repo.default_branch)
-      await client.canReadContents(owner, name, repo.upstream_default_branch || repo.default_branch)
-      if (branch !== null) this.credentialCache.set(repo.id, { at: Date.now() })
+      const branch = await client.getBranch(owner, name, targetBranch)
+      if (branch === null) {
+        return { ok: false, code: 'BRANCH_MISSING', detail: targetBranch, error: `目标分支 ${targetBranch} 不存在或不可访问。` }
+      }
+      await client.canReadContents(owner, name, targetBranch)
+      this.credentialCache.set(repo.id, { at: Date.now() })
       this.store.markRepoCredential(repo.id, 'ok')
       return { ok: true }
     } catch (error) {
@@ -1134,7 +1138,8 @@ export class Jobs {
         this.markCredentialInvalid(repo, error)
         return { ok: false, code: 'REPO_CREDENTIAL_INVALID', error: 'GitHub token 权限不足，请重新授权这个仓库。' }
       }
-      return { ok: true }
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, code: 'PREFLIGHT_FAILED', error: redact(message) }
     }
   }
 
@@ -1293,7 +1298,7 @@ export class Jobs {
     }
     if (kind !== 'iterate') {
       const credential = await this.checkCredential(repo)
-      if (!credential.ok) return { ok: false, error: credential.error ?? 'GitHub token 权限不足。', code: credential.code ?? 'REPO_CREDENTIAL_INVALID' }
+      if (!credential.ok) return { ok: false, error: credential.error ?? 'GitHub token 权限不足。', code: credential.code ?? 'REPO_CREDENTIAL_INVALID', ...(credential.detail === undefined ? {} : { detail: credential.detail }) }
     }
     const admissionBudgets = this.resolvedBudgets(repo)
     if (admissionBudgets.monthlyBudgetCny > 0) {

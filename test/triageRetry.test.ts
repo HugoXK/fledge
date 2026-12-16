@@ -4,7 +4,7 @@ import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { sha256Hex } from '../src/lib/secrets.js'
-import { MemoryMailer, flashOf, formBody, makeUser, sessionFor, testConfig } from './helpers.js'
+import { MemoryMailer, flashOf, formBody, makeUser, sessionFor, testConfig, verifiedCredential } from './helpers.js'
 
 // #390 review: the retry button is the other way into a run, and it used to
 // rewrite every kind outside review/plan to `iterate` — so a failed, read-only
@@ -21,6 +21,7 @@ test('the retry button keeps a triage run a triage run', async () => {
   try {
     const user = makeUser(store, { login: 'triage-retry', status: 'approved' })
     const repo = repoFor(store, user.id, 'triage')
+    verifiedCredential(built.jobs, repo.id)
     store.createJob({ id: 'job_triage_retry', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'triage the backlog', callbackHash: sha256Hex('retry-secret'), platformTokenHash: '', kind: 'triage', workType: 'triage' })
     store.updateJob('job_triage_retry', { status: 'failed', error: 'bridge error', finished_at: new Date().toISOString() })
     const { cookie, csrf } = sessionFor(built, user)
@@ -49,6 +50,7 @@ test('the resume button keeps a triage run a triage run', async () => {
   try {
     const user = makeUser(store, { login: 'triage-resume', status: 'approved' })
     const repo = repoFor(store, user.id, 'resume')
+    verifiedCredential(built.jobs, repo.id)
     store.createJob({ id: 'job_triage_paused', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'triage the backlog', callbackHash: sha256Hex('pause-secret'), platformTokenHash: '', kind: 'triage', workType: 'triage' })
     store.updateJob('job_triage_paused', { status: 'paused', error: 'paused for a deploy' })
     const { cookie, csrf } = sessionFor(built, user)

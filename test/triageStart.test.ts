@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { DEFAULT_TRIAGE_GOAL } from '../src/jobs/service.js'
-import { MemoryMailer, flashOf, formBody, makeUser, sessionFor, testConfig } from './helpers.js'
+import { MemoryMailer, flashOf, formBody, makeUser, sessionFor, testConfig, verifiedCredential } from './helpers.js'
 
 // #523: #390 shipped the `triage` work type and its job page, but nothing in the
 // product could start one — no route, form or scheduler branch passed
@@ -60,6 +60,7 @@ async function harness(options: { repoRole?: 'maintainer' | 'developer' | null }
     autoIterate: false,
     intervalMinutes: 1440,
   })
+  verifiedCredential(built.jobs, repo.id)
   const session = sessionFor(built, user)
   return { store, built, user, repo, cookie: session.cookie, csrf: session.csrf, close: () => built.close() }
 }

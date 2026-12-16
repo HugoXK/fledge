@@ -5,7 +5,7 @@ import { buildApp, type BuiltApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import type { Runner } from '../src/jobs/runner.js'
-import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
+import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig, verifiedCredential } from './helpers.js'
 
 // #540 slice 6: the chat half of the management contract. An issue-comment
 // command is a third surface on the same service as the console forms — the
@@ -67,6 +67,7 @@ async function harness(): Promise<Harness> {
   })
   store.createWorkItem({ id: 'work_chat_cmd', repoId: repo.id, userId: user.id, title: 'Fix it', detail: 'details', issueUrl: ISSUE_URL, state: 'assigned' })
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner, startScheduler: false })
+  verifiedCredential(built.jobs, repo.id)
 
   const deliver = async (command: string, options: { commentId?: number } = {}): Promise<number> => {
     const payload = {

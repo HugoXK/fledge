@@ -6,7 +6,7 @@ import { Jobs } from '../src/jobs/service.js'
 import { ENQUEUE_REFUSAL_CODES, REFUSAL_SENTENCES, failureBannerSentence } from '../src/lib/failure.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import type { InstanceManager } from '../src/flybot/instances.js'
-import { flashCookie, flashOf, json, makeUser, MemoryMailer, formBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
+import { flashCookie, flashOf, json, makeUser, MemoryMailer, formBody, sessionFor, startFakeServer, testConfig, verifiedCredential } from './helpers.js'
 
 const CJK = /[\u3400-\u9fff]/
 const LEAK = /ECONNREFUSED|127\.0\.0\.1|8080|HttpError|500/
@@ -128,6 +128,7 @@ test('INSTANCE_NOT_READY hides the bridge host and port from the banner but keep
   try {
     const user = makeUser(built.store, { login: 'instance-not-ready', status: 'approved' })
     const repo = makeRepo(built.store, user.id)
+    verifiedCredential(built.jobs, repo.id)
     const session = sessionFor(built, user)
     const response = await built.app.inject({
       method: 'POST',
