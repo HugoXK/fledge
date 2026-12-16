@@ -59,6 +59,8 @@ import { dayEnd, dayStart, parseCalendarDay, parseWindowDays } from './lib/query
 import { changeStoryAttribution, readChangeStory, type ChangeStory } from './lib/changeStory.js'
 import { DEFAULT_TRIAGE_GOAL, Jobs } from './jobs/service.js'
 import { reviewRoutingForJob } from './jobs/reviewRouting.js'
+import { getReviewRouting } from './db/reviewRouting.js'
+import { ownershipBlock } from './lib/mergeOwnership.js'
 import { parseIssueUrl, parsePrUrl } from './jobs/prUrl.js'
 import { createRunner, type Runner } from './jobs/runner.js'
 import { log } from './lib/log.js'
@@ -162,7 +164,7 @@ import { AGENT_NOTE_LIMIT, audienceVisible, canDecideProposal, MEMORY_DOCUMENT_V
 import { documentRefusal, fileBlobSha, isAncestorStatus, isDocumentPath, type DocumentProof } from './lib/memoryDocument.js'
 import { DENSITY_COOKIE, isDensity, resolveDensity } from './views/density.js'
 import { THEME_COOKIE, isTheme, resolveTheme, withTheme } from './views/theme.js'
-import { GithubError, parseRepoInput, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken } from './repos/github.js'
+import { GithubError, parseRepoInput, prepareRepo, prepareRepoWithInstallation, repoPermissionWithToken, type ReviewInfo } from './repos/github.js'
 import { sourceForToken, type SourceProvider } from './repos/source.js'
 import { revertMatchOf } from './lib/deliveryOutcome.js'
 import { checkWebhookSignature, GithubApp, webhookSecretSlot } from './repos/app.js'
@@ -1004,15 +1006,20 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // same shape as `inboxCache` above: a page refresh must not spend a GitHub
   // request, and a job without a pull request spends none at all.
   const changeStoryTtlMs = 60_000
-  const changeStoryCache = new Map<string, { at: number; story: ChangeStory; tip: PullTip | null }>()
+  type PullSnapshot = { story: ChangeStory | undefined; tip: PullTip | null; author: string | null; reviews: ReviewInfo[] }
+  const changeStoryCache = new Map<string, { at: number; story: ChangeStory | undefined; tip: PullTip | null; author: string | null; reviews: ReviewInfo[] }>()
   // #264: the review/merge card needs the pull request's current tip to compare
   // against the tip the stored verdict names. It rides on this same read: a page
   // that already reads the pull request for the change story must not spend a
-  // second request on the tip.
-  const pullSnapshotFor = async (repo: RepoRow, job: JobRow): Promise<{ story: ChangeStory | undefined; tip: PullTip | null }> => {
-    if (job.pr_url === null || job.pr_url === '') return { story: undefined, tip: null }
+  // second request on the tip. #1915: the ownership verdict the merge route
+  // reads needs the same tip's review log, so that log rides on the same cached
+  // read for a repository whose reviews are routed.
+  const pullSnapshotFor = async (repo: RepoRow, job: JobRow): Promise<PullSnapshot> => {
+    if (job.pr_url === null || job.pr_url === '') return { story: undefined, tip: null, author: null, reviews: [] }
     const cached = changeStoryCache.get(job.id)
-    if (cached !== undefined && Date.now() - cached.at < changeStoryTtlMs) return { story: cached.story, tip: cached.tip }
+    if (cached !== undefined && Date.now() - cached.at < changeStoryTtlMs) {
+      return { story: cached.story, tip: cached.tip, author: cached.author, reviews: cached.reviews }
+    }
     // #793: which model and role did the work is on the job row, so it is read
     // here rather than from the pull request body. The row can be read even when
     // GitHub cannot, which is why every branch below carries it.
@@ -1027,6 +1034,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const parsed = parsePrUrl(repo, job.pr_url, config.github.apiBase)
     let story: ChangeStory
     let tip: PullTip | null = null
+    let author: string | null = null
+    let reviews: ReviewInfo[] = []
     if (!parsed.ok) {
       story = readChangeStory({ body: null, totals: null, diffState: 'unreadable', attribution })
     } else {
@@ -1036,19 +1045,28 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         const pr = await client.getPullRequest(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
         const diff = await client.pullRequestDiffTotals(parsed.ref.owner, parsed.ref.name, parsed.ref.number, pr.changedFiles)
         story = readChangeStory({ body: pr.body, totals: diff.totals, diffState: diff.complete ? 'ok' : 'capped', attribution })
+        author = pr.author ?? null
         tip = { headSha: pr.headSha, state: pr.state, draft: pr.draft, mergeableState: pr.mergeableState }
+        // The ownership gate can refuse only where reviews are routed or a
+        // routing row exists; elsewhere no review read is spent.
+        if ((repo.reviewer_enabled === 1 && repo.can_review === 1) || getReviewRouting(store, repo.id, job.pr_url) !== undefined) {
+          reviews = await client.listReviews(parsed.ref.owner, parsed.ref.name, parsed.ref.number)
+        }
       } catch (error) {
         // A read that failed is a fact the block reports, not a reason to fail
         // the page: the evidence below it is what the maintainer came for.
         log.warn('change story read failed', { repo: repo.id, job: job.id, error: error instanceof Error ? error.message : String(error) })
         story = readChangeStory({ body: null, totals: null, diffState: 'unreadable', attribution })
+        // Without the review log the ownership gate cannot be answered, so an
+        // unreadable tip keeps the card from claiming the tip is ready.
+        tip = null
       }
     }
     if (changeStoryCache.size >= 200) {
       for (const [key, entry] of changeStoryCache) if (Date.now() - entry.at >= changeStoryTtlMs) changeStoryCache.delete(key)
     }
-    changeStoryCache.set(job.id, { at: Date.now(), story, tip })
-    return { story, tip }
+    changeStoryCache.set(job.id, { at: Date.now(), story, tip, author, reviews })
+    return { story, tip, author, reviews }
   }
 
   const requireAdvanced = (viewer: { user: UserRow; preview?: boolean }): void => {
@@ -4019,6 +4037,22 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // #373: one read of the pull request, cached per job, so the page can say
     // what the change is and not only that its checks passed.
     const pull = await pullSnapshotFor(repo, job)
+    // #1915: the card mirrors the ownership gate `tryMerge` reads after its
+    // checks. The route assembles the verdict from the same inputs (the routing
+    // row, this tip's review log, the author and the routing expectation); the
+    // view stays pure and never reads GitHub or the database itself.
+    const pullRef = job.pr_url === null ? null : parsePrUrl(repo, job.pr_url, config.github.apiBase)
+    const ownership = pull.tip === null || job.pr_url === null || pullRef === null || !pullRef.ok
+      ? null
+      : ownershipBlock({
+          row: getReviewRouting(store, repo.id, job.pr_url),
+          reviews: pull.reviews,
+          headSha: pull.tip.headSha,
+          author: pull.author ?? '',
+          routingExpected: repo.reviewer_enabled === 1 && repo.can_review === 1,
+          repo: `${pullRef.ref.owner}/${pullRef.ref.name}`,
+          prUrl: job.pr_url,
+        })
     return reply.type('text/html').send(jobPage({
       config,
       locale: request.locale ?? 'zh',
@@ -4033,6 +4067,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       viewerRole: role === 'maintainer' || role === 'developer' || role === 'viewer' ? role : 'viewer',
       changeStory: pull.story,
       pullTip: pull.tip,
+      ownership,
       // #264: the card's merge control is the same `task.merge` command the
       // repository page sends, carrying the revision this render saw.
       merge: { revision: management.revisionOf('job', job.id), idempotencyKey: randomId('cmd') },

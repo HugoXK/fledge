@@ -8,7 +8,7 @@ import { insertReviewRouting, type FallbackReason } from '../src/db/reviewRoutin
 import { MockRunner } from '../src/jobs/mock.js'
 import type { Runner } from '../src/jobs/runner.js'
 import { encryptSecret, sha256Hex } from '../src/lib/secrets.js'
-import { makeTerminalJob, makeUser, MemoryMailer, startFakeServer, testConfig, json } from './helpers.js'
+import { makeTerminalJob, makeUser, MemoryMailer, sessionFor, startFakeServer, testConfig, json } from './helpers.js'
 
 // #1396: the routing row #1395 writes is advisory until the merge gate reads it.
 // Before the fix every refusal case below merges; after it they are refused with
@@ -734,6 +734,95 @@ test('three reconcile passes over one tip record the ownership refusal once', as
     assert.equal(refused.code, 'OWNERSHIP_APPROVAL_MISSING', 'a caller reads the code the function already returns')
     assert.match(refused.detail ?? '', /alice/)
     assert.equal(audited(s.store, 'job.ownership_approval_missing').length, 1, 'the later refusal at the same tip records nothing new')
+  } finally {
+    await s.close()
+  }
+})
+
+// #1915: the card promised "every gate passed" while `tryMerge` refused on the
+// ownership gate, so the one action it offered came back refused. The card reads
+// the same verdict now; these page-level cases pin the two halves together.
+async function pageHtml(s: Fixture): Promise<string> {
+  const user = s.store.userById(s.repo.user_id)
+  assert.ok(user !== undefined, 'the repository owner exists')
+  const { cookie } = sessionFor(s.built, user)
+  const page = await s.built.app.inject({
+    method: 'GET',
+    url: `/repos/${s.repo.id}/jobs/${s.job.id}`,
+    headers: { cookie: `${cookie}; fledge_lang=en` },
+  })
+  assert.equal(page.statusCode, 200)
+  return page.body
+}
+
+function mergeFormCount(html: string): number {
+  return [...html.matchAll(/<form[^>]+action="[^"]+\/merge"/g)].length
+}
+
+test('the review/merge card does not offer merge where the ownership gate refuses it', async () => {
+  const s = await fixture({
+    slug: 'page-ownership-refused',
+    routesReviews: true,
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: { requiredOwners: ['Alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'Alice', fallbackReason: null },
+  })
+  try {
+    const html = await pageHtml(s)
+    assert.doesNotMatch(html, /data-merge-state="merge"/, 'the card must not say ready where the merge refuses')
+    assert.equal(mergeFormCount(html), 0, 'no merge form submits a request the gate refuses')
+    assert.match(html, /data-merge-state="blocked"/)
+    assert.match(html, /data-merge-reason="ownership-blocked"/)
+    assert.match(html, /@Alice/, 'the card names the owner the gate requires')
+  } finally {
+    await s.close()
+  }
+})
+
+test('the review/merge card offers merge once the required owner approved at the tip', async () => {
+  const s = await fixture({
+    slug: 'page-ownership-approved',
+    routesReviews: true,
+    reviews: [{ login: 'Alice', state: 'APPROVED' }],
+    routing: { requiredOwners: ['Alice'], rulePath: 'CODEOWNERS', ruleLine: 1, reviewer: 'Alice', fallbackReason: null },
+  })
+  try {
+    const html = await pageHtml(s)
+    assert.match(html, /data-merge-state="merge"/, 'the owner approval releases both the gate and the card')
+    assert.equal(mergeFormCount(html), 1, 'the card offers the one merge action again')
+  } finally {
+    await s.close()
+  }
+})
+
+test('a repository that does not route reviews keeps the ready card', async () => {
+  const s = await fixture({
+    slug: 'page-ownership-routed-off',
+    routesReviews: false,
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: null,
+  })
+  try {
+    const html = await pageHtml(s)
+    assert.match(html, /data-merge-state="merge"/, 'no routing decision means no ownership requirement')
+    assert.equal(mergeFormCount(html), 1)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a routed repository with no routing row refuses in the card as the merge does', async () => {
+  const s = await fixture({
+    slug: 'page-ownership-no-row',
+    routesReviews: true,
+    reviews: [{ login: 'maintainer-bob', state: 'APPROVED' }],
+    routing: null,
+  })
+  try {
+    const html = await pageHtml(s)
+    assert.doesNotMatch(html, /data-merge-state="merge"/, 'a routed repo with no recorded decision refuses the merge')
+    assert.equal(mergeFormCount(html), 0)
+    assert.match(html, /data-merge-state="blocked"/)
+    assert.match(html, /data-merge-reason="ownership-blocked"/)
   } finally {
     await s.close()
   }

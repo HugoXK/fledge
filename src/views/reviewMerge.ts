@@ -1,6 +1,7 @@
 import type { JobRow } from '../db.js'
 import type { Translate } from '../i18n.js'
 import type { AdversarialRecord } from '../lib/adversarialReview.js'
+import type { OwnershipBlock } from '../lib/mergeOwnership.js'
 import type { PathGuardResult } from '../lib/pathGuard.js'
 import type { VerificationResult } from '../lib/verification.js'
 import { csrfField, escapeHtml, type Viewer } from './layout.js'
@@ -56,6 +57,7 @@ export type ReviewMergeReason =
   | 'adversarial-incomplete'
   | 'draft'
   | 'not-maintainer'
+  | 'ownership-blocked'
   | 'job-unfinished'
   | 'job-failed'
   | 'merged'
@@ -69,6 +71,10 @@ export interface ReviewMergeInput {
   guard: PathGuardResult | null
   adversarial: AdversarialRecord | null
   tip: PullTip | null
+  // #1915: the verdict `tryMerge` reads for the ownership gate, computed by the
+  // route from the routing row and the reviews at this tip. Absent on a surface
+  // that cannot read them (the card then mirrors every other gate only).
+  ownership?: OwnershipBlock | null
 }
 
 export interface ReviewMergeState {
@@ -87,7 +93,7 @@ export interface ReviewMergeState {
 const OPEN_STATES = new Set(['open'])
 
 export function reviewMergeState(input: ReviewMergeInput): ReviewMergeState {
-  const { job, role, verification, guard, adversarial, tip } = input
+  const { job, role, verification, guard, adversarial, tip, ownership } = input
   const base = tip?.mergeableState ?? verification?.mergeableState ?? 'unknown'
   const state = (kind: ReviewMergeKind, reason: ReviewMergeReason, detail: string, queue: ReviewMergeState['queue'] = 'idle'): ReviewMergeState => ({
     kind,
@@ -144,6 +150,12 @@ export function reviewMergeState(input: ReviewMergeInput): ReviewMergeState {
   // The gate itself refuses a merge from a role that is not a maintainer; the
   // card states that instead of offering a button the route would reject.
   if (role !== 'maintainer') return state('blocked', 'not-maintainer', '')
+  // #1915: `tryMerge` checks ownership before it asks GitHub to merge, so the
+  // card must not call the tip ready while that gate still refuses it. A block
+  // with no detail is the gate's "no requirement" answer, not a refusal.
+  if (ownership !== undefined && ownership !== null && ownership.detail !== null && ownership.code !== null) {
+    return state('blocked', 'ownership-blocked', ownership.detail)
+  }
   return state('merge', 'ready', tip.headSha)
 }
 
@@ -173,6 +185,7 @@ function sentence(t: Translate, state: ReviewMergeState): string {
     case 'adversarial-incomplete': return t(`独立对抗式审核没能读完整改动（${state.detail}）；先补全再合并。`, `The independent adversarial review could not read the whole change (${state.detail}); fix that before merging.`)
     case 'draft': return t('PR 还是 draft；先把它标为可审查。', 'The pull request is still a draft; mark it ready for review first.')
     case 'not-maintainer': return t('只有 maintainer 能合并；你的角色是 developer。', 'Only a maintainer can merge; your role is developer.')
+    case 'ownership-blocked': return t(`合并门在所有权检查处拒绝了这个 tip：${state.detail}；先让所需的负责人批准落在当前提交上。`, `The merge gate refuses this tip on ownership: ${state.detail}; get the required owner approval onto this commit first.`)
     case 'job-unfinished': return t(`任务还没结束（${state.detail}）；PR 出来后才有判定。`, `The job has not finished (${state.detail}); a verdict exists only after the pull request does.`)
     case 'job-failed': return t(`任务没有成功（${state.detail}）；修好后重跑再合并。`, `The job did not succeed (${state.detail}); fix and run again before merging.`)
     case 'merged': return t('这个 PR 已经合并。', 'This pull request is already merged.')
