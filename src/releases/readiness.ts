@@ -118,6 +118,10 @@ export interface ReadinessClient {
 // the default branch.
 const REACHABILITY_PROBES = 8
 
+// A first release covers the whole history, so its merged-pull-request window
+// starts at the epoch. The client compares this instant against merged_at.
+const FIRST_RELEASE_SINCE = '1970-01-01T00:00:00Z'
+
 type TagLookup =
   | { status: 'found'; tag: { name: string; sha: string }; commitsSince: number }
   | { status: 'none' }
@@ -174,21 +178,24 @@ export async function readReleaseReadiness(
   // describe and a commit count it cannot attribute.
   const meta = previous.status === 'found' ? await client.getCommitMeta(input.owner, input.name, previous.tag.name) : null
   if (previous.status === 'found' && meta === null) return null
-  const merged = meta === null
-    ? { pulls: [], complete: false }
-    : await client.listMergedPullRequestsSince(input.owner, input.name, meta.committedAt)
+  // #1916: a first release covers the whole history, so its merged list has no
+  // tag date to start from. Reading nothing and printing zero is the one answer
+  // the page cannot support; the window starts at the epoch and keeps the same
+  // page-cap meaning as a window that starts at a tag.
+  const merged = previous.status === 'none'
+    ? await client.listMergedPullRequestsSince(input.owner, input.name, FIRST_RELEASE_SINCE)
+    : meta === null
+      ? { pulls: [], complete: false }
+      : await client.listMergedPullRequestsSince(input.owner, input.name, meta.committedAt)
   const workflow = await client.getRepoFile(input.owner, input.name, '.github/workflows/release.yml', branch.sha)
   const protection = await client.getBranchProtection(input.owner, input.name, input.defaultBranch)
-  const known = meta !== null
   return releaseReadiness({
     defaultBranch: input.defaultBranch,
     headSha: branch.sha,
     latestTag: previous.status === 'none' || meta === null ? null : { name: previous.tag.name, sha: previous.tag.sha, committedAt: meta.committedAt },
     commitsSince: previous.status === 'none' ? null : previous.commitsSince,
     mergedSince: merged.pulls,
-    // An unknown tag date means the pull-request window could not be bounded, so
-    // the count is reported as incomplete rather than as a smaller number.
-    mergedSinceComplete: known && merged.complete,
+    mergedSinceComplete: merged.complete,
     fragments: await pendingFragments(client, { owner: input.owner, name: input.name, headSha: branch.sha, tag: previous.status === 'found' ? previous.tag.name : null }),
     gateOnboarded: protection !== null && protection.protected && protection.requiredChecks.length > 0,
     releaseWorkflow: workflow !== null && hasTagTriggeredWorkflow(workflow),

@@ -4139,7 +4139,10 @@ so the page and `POST /repos/:id/release` cannot state different reasons for the
 same facts; `tag_exists` and `not_higher` stay on the write path because they need
 a requested version. A feature is a merged pull request carrying an `enhancement`
 or `feature` label, or, with neither, a title with a `feat` conventional prefix,
-and the page names which rule counted each one. The merged count is bounded by
+and the page names which rule counted each one. A repository whose head reaches no
+SemVer tag is a first release: the merged-pull-request read starts at the beginning
+of history instead of being skipped, and the same closed-pull-request page cap
+applies, so a zero there is a count that was read. The merged count is bounded by
 the closed-pull-request page cap; when the cap is reached while rows are still
 inside the window the page says the count may be higher instead of printing a
 smaller number. A fragment counts when it is present at the head with a blob the
