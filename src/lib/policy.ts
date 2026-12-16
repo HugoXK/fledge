@@ -362,7 +362,11 @@ export function parseBudgetAmount(field: string, raw: string): BudgetParse<numbe
   if (!/^\d+$/.test(text)) {
     return { error: `${field} must be a whole number of CNY, 0 or more; "${text}" was not saved.` }
   }
-  return { value: Number(text) }
+  const value = Number(text)
+  if (!Number.isSafeInteger(value)) {
+    return { error: `${field} must be a whole number of CNY, 0 or more; "${text}" was not saved.` }
+  }
+  return { value }
 }
 
 export function parseBudgetAction(raw: string): BudgetParse<string | null> {
