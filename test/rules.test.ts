@@ -690,9 +690,12 @@ test('the maintainer rule override form saves with a revision, refuses a stale w
     assert.ok(actions.includes('repo.rules_override_refused'))
     assert.ok(actions.includes('repo.rules_override_cleared'))
 
+    // #1914: `repo_role` is the connection's upstream access role, not the
+    // acting member's role. The connection owner remains a maintainer of this
+    // repository; a developer member is refused in repoMembers.test.ts.
     store.updateRepo(repo.id, { repo_role: 'developer' })
-    const denied = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}/rules`, headers: { cookie } })
-    assert.equal(denied.statusCode, 403)
+    const allowed = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}/rules`, headers: { cookie } })
+    assert.equal(allowed.statusCode, 200)
   } finally {
     await built.close()
   }

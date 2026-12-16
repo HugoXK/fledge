@@ -2826,11 +2826,12 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/strategy', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const back = `/repos/${repo.id}/strategy`
     const fail = (message: string) => reply.redirect(`${back}?error=${encodeURIComponent(message)}`)
     const ok = (message: string) => reply.redirect(`${back}?notice=${encodeURIComponent(message)}`)
-    if (repo.repo_role !== 'maintainer') return fail('只有上游仓库的 maintainer 可以冻结策略。 / Only a maintainer of the upstream repository can freeze a strategy')
+    // #1914: the actor's resolved role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') return fail('只有上游仓库的 maintainer 可以冻结策略。 / Only a maintainer of the upstream repository can freeze a strategy')
     const body = form(request)
     if (body.confirm !== '1') return fail('冻结候选需要确认。 / the candidate must be confirmed')
     const base = Number(String(body.base ?? '').trim())
@@ -2857,10 +2858,11 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // not confirmed recently is asked to confirm before any version, head or token
   // is read.
   app.post('/repos/:id/release-readiness/tag', { config: { rateLimit: destructiveClassLimit } }, async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const back = `/repos/${repo.id}/release-readiness`
     const fail = (message: string) => reply.redirect(`${back}?error=${encodeURIComponent(message)}`)
-    if (repo.repo_role !== 'maintainer') return fail('只有上游仓库的 maintainer 可以打标签。 / Only a maintainer of the upstream repository can tag it')
+    // #1914: the actor's resolved role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') return fail('只有上游仓库的 maintainer 可以打标签。 / Only a maintainer of the upstream repository can tag it')
     if (requireRecentAuth(request, reply, viewer, 'repo.release.tag', back)) return reply
     const body = form(request)
     const version = String(body.version ?? '').trim()
@@ -3462,8 +3464,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // implicit third. Writes carry the revision the form rendered, so a concurrent
   // edit is refused instead of overwriting it.
   app.get('/repos/:id/rules', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id))
-    if (repo.repo_role !== 'maintainer') throw httpError(403, '只有 maintainer 可以编辑规则覆盖。', 'MAINTAINER_ONLY')
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id))
+    // #1914: the actor's resolved role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') throw httpError(403, '只有 maintainer 可以编辑规则覆盖。', 'MAINTAINER_ONLY')
     const conflictPath = queryText(request, 'conflictPath')
     const conflictRevision = Number.parseInt(queryText(request, 'conflictRevision') ?? '', 10)
     return reply.type('text/html').send(rulesOverridesPage({
@@ -3484,8 +3487,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // #708: a rule override steers every later job on this repository, so it
     // takes the destructive window before the revision is read.
     if (!limits.take('destructive', `rules-save:${rateLimitKey(request)}`)) return refuseTooMany(request, reply)
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
-    if (repo.repo_role !== 'maintainer') throw httpError(403, '只有 maintainer 可以编辑规则覆盖。', 'MAINTAINER_ONLY')
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    // #1914: the actor's resolved role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') throw httpError(403, '只有 maintainer 可以编辑规则覆盖。', 'MAINTAINER_ONLY')
     const body = form(request)
     const path = body.path ?? ''
     const content = body.content ?? ''
@@ -3544,8 +3548,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/rules/delete', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
-    if (repo.repo_role !== 'maintainer') throw httpError(403, '只有 maintainer 可以编辑规则覆盖。', 'MAINTAINER_ONLY')
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    // #1914: the actor's resolved role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') throw httpError(403, '只有 maintainer 可以编辑规则覆盖。', 'MAINTAINER_ONLY')
     const body = form(request)
     const path = body.path ?? ''
     if (!isRulePath(path)) return reply.redirect(`/repos/${repo.id}/rules?refused=path_invalid`)
@@ -4705,9 +4710,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // a row that reads as dismissed or fixed with nothing behind it is exactly the
   // silent-accept this ledger exists to prevent.
   app.post('/repos/:id/security-findings/:findingId/dismiss', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const t = translator(request.locale ?? 'zh')
-    if (repo.repo_role !== 'maintainer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('只有 maintainer 可以处理安全发现。', 'Only a maintainer can act on a security finding.'))}#security`)
+    // #1914: the actor's resolved role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('只有 maintainer 可以处理安全发现。', 'Only a maintainer can act on a security finding.'))}#security`)
     const finding = String((request.params as Record<string, string>).findingId)
     const reason = (form(request).reason ?? '').trim().slice(0, 500)
     if (reason === '') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('忽略一条安全发现需要写明理由。', 'Dismissing a security finding needs a written reason.'))}#security`)
@@ -4719,9 +4725,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/security-findings/:findingId/fix', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const t = translator(request.locale ?? 'zh')
-    if (repo.repo_role !== 'maintainer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('只有 maintainer 可以处理安全发现。', 'Only a maintainer can act on a security finding.'))}#security`)
+    // #1914: the actor's resolved role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('只有 maintainer 可以处理安全发现。', 'Only a maintainer can act on a security finding.'))}#security`)
     const finding = String((request.params as Record<string, string>).findingId)
     const evidence = (form(request).evidence ?? '').trim().slice(0, 500)
     if (evidence === '') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('标记已修复需要写明证据（提交、链接或测量值）。', 'Marking a finding fixed needs evidence: a commit, a link or a measurement.'))}#security`)
