@@ -113,7 +113,12 @@ export function parseTriage(value: unknown): TriageReport | null {
     if (current.priority > previous.priority) return null
   }
   for (const item of items) {
-    if (item.duplicateOf !== null && !seen.has(item.duplicateOf)) return null
+    if (item.duplicateOf === null) continue
+    const target = items.find((entry) => entry.issue === item.duplicateOf)
+    // The link must point at the issue that stays open: the target has to be
+    // present and must not itself be a duplicate, so chains and cycles have no
+    // root and fail closed as TRIAGE_UNVERIFIED.
+    if (target === undefined || target.duplicateOf !== null) return null
   }
   let next: TriageNext | null = null
   if (raw.next !== undefined && raw.next !== null) {
