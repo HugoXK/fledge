@@ -2508,9 +2508,11 @@ scheduling; it never renders a blank operator or time as if they were facts.
 A DSH restart can create new session IDs for the Chief and role bots. Fledge
 reads the live DSH `state`, maps the current Chief/Lead/Product/Test/Security/
 Reviewer/Dev sessions, and updates `team_json` plus `chief_session` when they
-differ. The reconciliation runs after a healthy probe and immediately before job
-dispatch, and it is audited as `flybot.team.sessions_refreshed`. If any role is
-missing, the stored team is left untouched.
+differ. The Chief entry is the main bot's `sessionId`, never the bot id; when the
+main bot or its `sessionId` is missing the stored Chief session is kept and a
+warning is logged. The reconciliation runs after a healthy probe and immediately
+before job dispatch, and it is audited as `flybot.team.sessions_refreshed`. If
+any role is missing, the stored team is left untouched.
 
 ### Bot model assignment
 

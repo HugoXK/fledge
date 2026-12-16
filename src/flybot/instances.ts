@@ -713,7 +713,15 @@ server.listen(3081, '0.0.0.0')
     const dev1 = session(`${label} Dev-1`)
     const dev2 = session(`${label} Dev-2`)
     if (lead === null || product === null || test === null || security === null || reviewer === null || dev1 === null || dev2 === null) return false
-    const chief = typeof state.mainBotId === 'string' && state.mainBotId !== '' ? state.mainBotId : team.chief
+    let chief = team.chief
+    if (typeof state.mainBotId === 'string' && state.mainBotId !== '') {
+      const mainBot = state.bots.find((bot) => bot.id === state.mainBotId)
+      if (typeof mainBot?.sessionId === 'string' && mainBot.sessionId !== '') {
+        chief = mainBot.sessionId
+      } else {
+        log.warn('team chief main bot has no session id, keeping stored chief session', { repo: repoId, mainBotId: state.mainBotId })
+      }
+    }
     const current = { ...team, chief, lead, product, test, security, reviewer, dev1, dev2 }
     if (JSON.stringify(current) === JSON.stringify(team)) return false
     this.store.updateRepoInstance(repoId, { team_json: JSON.stringify(current), chief_session: chief, updated_at: nowIso() })
