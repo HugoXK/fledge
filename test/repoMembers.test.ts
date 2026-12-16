@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
-import { formBody, makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
+import { flashOf, formBody, makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
 
 // #105 slice 1: a repository row belongs to its connection owner, but the
 // product shares its read path with the members of that repository. The role
@@ -363,6 +363,108 @@ test('a viewer member sees no Run now control and a hand-made post starts nothin
     const refused = await postForm(h.built, session, `/repos/${repoId}/schedule/run-now`, { command_key: 'cmd-viewer-1' })
     assert.equal(refused.statusCode, 403)
     assert.equal(h.store.listJobsForRepo(repoId).length, 0)
+  } finally {
+    await h.built.close()
+  }
+})
+
+// #1914: these maintainer routes read the connection's `repo_role` instead of
+// the role `ownedRepo` resolved for the acting member. A developer member of a
+// declared-maintainer repository was let through, and the connection owner of a
+// repository without a recorded upstream role was refused. The actor's role is
+// the permission boundary; `repo_role` describes upstream access only.
+test('a developer member cannot edit rule overrides on a declared-maintainer connection', async () => {
+  const h = await harness()
+  try {
+    h.store.addRepoMember({ repoId: h.repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    h.store.upsertRepoRuleOverride({ repoId: h.repo.id, path: '.fledge/rules.md', content: '# Owner\n', updatedBy: h.owner.id, expectedRevision: 0 })
+    const session = sessionFor(h.built, h.member)
+
+    const read = await h.built.app.inject({ method: 'GET', url: `/repos/${h.repo.id}/rules`, headers: { cookie: session.cookie } })
+    assert.equal(read.statusCode, 403)
+
+    const write = await postForm(h.built, session, `/repos/${h.repo.id}/rules`, { path: '.fledge/review.md', content: 'x', expected_revision: '0' })
+    assert.equal(write.statusCode, 403)
+    assert.equal(h.store.getRepoRuleOverride(h.repo.id, '.fledge/review.md'), undefined, 'a developer member wrote a rule override')
+
+    const clear = await postForm(h.built, session, `/repos/${h.repo.id}/rules/delete`, { path: '.fledge/rules.md', expected_revision: '1' })
+    assert.equal(clear.statusCode, 403)
+    assert.equal(h.store.getRepoRuleOverride(h.repo.id, '.fledge/rules.md')?.content, '# Owner\n', 'a developer member cleared a rule override')
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('a developer member cannot freeze the strategy on a declared-maintainer connection', async () => {
+  const h = await harness()
+  try {
+    h.store.addRepoMember({ repoId: h.repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const session = sessionFor(h.built, h.member)
+    const refused = await postForm(h.built, session, `/repos/${h.repo.id}/strategy`, { base: '0', confirm: '1' })
+    assert.equal(refused.statusCode, 302)
+    assert.match(flashOf(refused)?.error?.text ?? '', /Only a maintainer of the upstream repository can freeze a strategy/)
+    assert.equal(h.store.strategyPointers(h.repo.id).candidate, null, 'a developer member froze a strategy candidate')
+    assert.equal(h.store.strategyBundle(h.repo.id, 1), undefined)
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('a developer member cannot dismiss or fix a security finding on a declared-maintainer connection', async () => {
+  const h = await harness()
+  try {
+    h.store.addRepoMember({ repoId: h.repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const dismissId = 'js/x src/a.ts:1'
+    const fixId = 'js/x src/b.ts:2'
+    h.store.writeSecurityFindings(h.repo.id, [
+      { id: dismissId, state: 'open', firstSeenJob: 'job-1', lastSeenJob: 'job-1', reason: null, dismissedInJob: null },
+      { id: fixId, state: 'open', firstSeenJob: 'job-1', lastSeenJob: 'job-1', reason: null, dismissedInJob: null },
+    ])
+    const session = sessionFor(h.built, h.member)
+
+    const dismissed = await postForm(h.built, session, `/repos/${h.repo.id}/security-findings/${encodeURIComponent(dismissId)}/dismiss`, { reason: 'false positive' })
+    assert.equal(dismissed.statusCode, 302)
+    assert.match(flashOf(dismissed)?.error?.text ?? '', /只有 maintainer 可以处理安全发现|Only a maintainer can act on a security finding/)
+    assert.equal(h.store.getSecurityFinding(h.repo.id, dismissId)?.state, 'open', 'a developer member dismissed a finding')
+
+    const fixed = await postForm(h.built, session, `/repos/${h.repo.id}/security-findings/${encodeURIComponent(fixId)}/fix`, { evidence: 'removed the sink' })
+    assert.equal(fixed.statusCode, 302)
+    assert.match(flashOf(fixed)?.error?.text ?? '', /只有 maintainer 可以处理安全发现|Only a maintainer can act on a security finding/)
+    assert.equal(h.store.getSecurityFinding(h.repo.id, fixId)?.state, 'open', 'a developer member marked a finding fixed')
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('the owner keeps rule, finding and strategy controls when repo_role is unset', async () => {
+  const h = await harness()
+  try {
+    h.store.updateRepo(h.repo.id, { repo_role: null })
+    const dismissId = 'js/x src/a.ts:1'
+    const fixId = 'js/x src/b.ts:2'
+    h.store.writeSecurityFindings(h.repo.id, [
+      { id: dismissId, state: 'open', firstSeenJob: 'job-1', lastSeenJob: 'job-1', reason: null, dismissedInJob: null },
+      { id: fixId, state: 'open', firstSeenJob: 'job-1', lastSeenJob: 'job-1', reason: null, dismissedInJob: null },
+    ])
+    const session = sessionFor(h.built, h.owner)
+
+    const rules = await h.built.app.inject({ method: 'GET', url: `/repos/${h.repo.id}/rules`, headers: { cookie: session.cookie } })
+    assert.equal(rules.statusCode, 200, 'the connection owner was refused the rules page without a recorded repo_role')
+
+    const dismissed = await postForm(h.built, session, `/repos/${h.repo.id}/security-findings/${encodeURIComponent(dismissId)}/dismiss`, { reason: 'accepted risk' })
+    assert.equal(dismissed.statusCode, 302)
+    assert.equal(flashOf(dismissed)?.error, undefined, flashOf(dismissed)?.error?.text)
+    assert.equal(h.store.getSecurityFinding(h.repo.id, dismissId)?.state, 'dismissed')
+
+    const fixed = await postForm(h.built, session, `/repos/${h.repo.id}/security-findings/${encodeURIComponent(fixId)}/fix`, { evidence: 'removed the sink' })
+    assert.equal(fixed.statusCode, 302)
+    assert.equal(flashOf(fixed)?.error, undefined, flashOf(fixed)?.error?.text)
+    assert.equal(h.store.getSecurityFinding(h.repo.id, fixId)?.state, 'fixed')
+
+    const frozen = await postForm(h.built, session, `/repos/${h.repo.id}/strategy`, { base: '0', confirm: '1' })
+    assert.equal(frozen.statusCode, 302)
+    assert.equal(flashOf(frozen)?.error, undefined, flashOf(frozen)?.error?.text)
+    assert.equal(h.store.strategyPointers(h.repo.id).candidate?.version, 1)
   } finally {
     await h.built.close()
   }

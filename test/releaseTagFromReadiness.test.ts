@@ -246,3 +246,46 @@ test('a stale session cannot tag from the readiness page, and GitHub is never re
     await h.close()
   }
 })
+
+// #1914: the tag guard read `repo.repo_role`, the connection's upstream access
+// role, instead of the acting member's role. A developer member on a
+// declared-maintainer connection reached the tag write, and the owner of a
+// connection whose role was never recorded was refused.
+test('a developer member cannot tag from a declared-maintainer connection and GitHub is never called', async () => {
+  const h = await harness()
+  try {
+    const ownerId = h.store.getRepo(h.repo.id)?.user_id
+    assert.ok(ownerId !== undefined)
+    const memberUser = makeUser(h.store, { login: 'tag-page-member', status: 'approved' })
+    h.store.addRepoMember({ repoId: h.repo.id, userId: memberUser.id, role: 'developer', grantedBy: ownerId })
+    const member = sessionFor(h.built, memberUser)
+    const response = await h.built.app.inject({
+      method: 'POST',
+      url: `/repos/${h.repo.id}/release-readiness/tag`,
+      headers: { cookie: member.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: formBody({ csrf: member.csrf, version: 'v1.4.0', head: HEAD, confirm: '1' }),
+    })
+    assert.equal(response.statusCode, 302)
+    assert.match(flashOf(response)?.error?.text ?? '', /Only a maintainer of the upstream repository can tag it/)
+    assert.deepEqual(h.calls, [], 'the role guard must answer before GitHub is read or written')
+    assert.equal(h.store.releaseByTag(h.repo.id, 'v1.4.0'), undefined, 'a refused tag recorded a release row')
+  } finally {
+    await h.close()
+  }
+})
+
+test('the connection owner can tag when repo_role was never recorded', async () => {
+  const h = await harness()
+  try {
+    h.store.updateRepo(h.repo.id, { repo_role: null })
+    const response = await h.submit()
+    assert.equal(response.statusCode, 302)
+    const flash = flashOf(response)
+    assert.ok(flash?.notice !== undefined, `the owner was refused: ${flash?.error?.text ?? 'no message'}`)
+    assert.ok(h.writes().some((call) => call.url === '/repos/o/r/git/tags'), 'the tag object was never written')
+    assert.ok(h.writes().some((call) => call.url === '/repos/o/r/git/refs'), 'the tag ref was never written')
+    assert.ok(h.store.releaseByTag(h.repo.id, 'v1.4.0') !== undefined, 'the created tag was not recorded')
+  } finally {
+    await h.close()
+  }
+})
