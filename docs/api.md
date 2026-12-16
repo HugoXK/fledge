@@ -1329,8 +1329,22 @@ a Contents body instead of returning `null` (a directory listing still maps to
 contract: an unmappable body throws instead of mapping to an empty answer
 (#1901, #1887).
 
+Four more reads refuse a 2xx body they cannot map instead of answering a smaller
+one (#1878–#1882). `installationRepos` throws when a repository page carries no
+`repositories` array rather than ending the walk on an empty page, so an
+installation that holds repositories is never answered as `[]`. `getRepoFile`
+and `getContentAtRef` throw when the contents API returns an `encoding` other
+than `base64` together with a non-zero `size` — the shape GitHub uses for a file
+over 1 MiB — instead of decoding it to an empty file; a real zero-byte file
+still reads as empty. `getPullRequest` throws `could not be mapped` when
+`head`/`base`, the string fields or the required `draft`/`merged` booleans are
+missing, so a truncated body is a refusal instead of a `TypeError` or a guessed
+`false`. `compareCommits` throws when `status` is not one of the four compare
+values or `ahead_by` is not a non-negative integer, so `temporalDelta` records
+the delta as partial rather than complete.
+
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
-`could not be mapped` throw site in `src/repos/github.ts` (15 sites), `'http'`
+unmappable-body refusal in `src/repos/github.ts`, `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`

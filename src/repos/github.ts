@@ -5,7 +5,7 @@ import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
-import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
+import { contentMappingRefusal, mapComparePayload, mapPullRequestPayload, mapRelease, mapRepo, mapWorkflowRun, type GithubPullRequestPayload, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 
 const DEFAULT_API = 'https://api.github.com'
@@ -406,6 +406,9 @@ export class GithubClient implements SourceProvider {
       if (data.type !== 'file') {
         return { type: data.type, sha: typeof data.sha === 'string' ? data.sha : '', size: Number(data.size ?? 0), content: '' }
       }
+      // #1879: a big file's `encoding:"none"` is a failed read, not empty content.
+      const refusal = contentMappingRefusal(path, data)
+      if (refusal !== null) throw new GithubError(500, refusal, 'unmappable')
       const content = typeof data.content === 'string' && data.encoding === 'base64'
         ? Buffer.from(data.content, 'base64').toString('utf8')
         : typeof data.content === 'string' ? data.content : ''
@@ -521,42 +524,17 @@ export class GithubClient implements SourceProvider {
   }
 
   async getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo> {
-    const pr = await this.request<{
-      number: number
-      html_url: string
-      title: string
-      state: string
-      head: { ref: string; sha: string }
-      base: { ref: string }
-      user?: { login?: string } | null
-      mergeable: boolean | null
-      mergeable_state: string
-      draft: boolean
-      merged: boolean
-      merge_commit_sha?: string | null
-      changed_files?: number
-      body?: string | null
-    }>(
+    const pr = await this.request<GithubPullRequestPayload>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`,
     )
-    return {
-      number: pr.number,
-      url: pr.html_url,
-      title: pr.title,
-      state: pr.state,
-      head: pr.head.ref,
-      base: pr.base.ref,
-      headSha: pr.head.sha,
-      ...(typeof pr.user?.login === 'string' ? { author: pr.user.login } : {}),
-      mergeable: pr.mergeable,
-      mergeableState: pr.mergeable_state,
-      draft: pr.draft,
-      merged: pr.merged,
-      ...(typeof pr.merge_commit_sha === 'string' ? { mergeCommitSha: pr.merge_commit_sha } : {}),
-      changedFiles: Number(pr.changed_files ?? 0),
-      body: typeof pr.body === 'string' ? pr.body : '',
+    // #1881: a 2xx that is not a mapped pull request is a refusal, not a crash
+    // on `head.ref` and not a guessed `false` for `draft`/`merged`.
+    const mapped = mapPullRequestPayload(pr)
+    if (mapped === null) {
+      throw new GithubError(500, `pull request ${owner}/${name}#${String(number)} could not be mapped; refusing to answer from a short read`, 'unmappable')
     }
+    return mapped
   }
 
   // #1728: the two reads the pre-merge check trusts are walked with the same
@@ -970,7 +948,13 @@ export class GithubClient implements SourceProvider {
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     )
-    return { status: result.status ?? 'unknown', aheadBy: result.ahead_by ?? 0 }
+    // #1882: an unmappable compare is a refusal; `temporalDelta` turns the throw
+    // into `complete: false` instead of reporting the range as read whole.
+    const mapped = mapComparePayload(result)
+    if (mapped === null) {
+      throw new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to answer from a short read`, 'unmappable')
+    }
+    return mapped
   }
 
   // #546 slice 3: the same compare endpoint, read for its contents. `totalCommits`
@@ -1125,11 +1109,14 @@ export class GithubClient implements SourceProvider {
 
   async getRepoFile(owner: string, name: string, path: string, ref: string): Promise<string | null> {
     try {
-      const file = await this.request<{ content?: string }>(
+      const file = await this.request<{ content?: string; size?: number; encoding?: string }>(
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`,
       )
-      return file.content === undefined ? null : Buffer.from(file.content, 'base64').toString('utf8')
+      if (file.content === undefined) return null
+      const refusal = contentMappingRefusal(path, file)
+      if (refusal !== null) throw new GithubError(500, refusal, 'unmappable')
+      return Buffer.from(file.content, 'base64').toString('utf8')
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
       throw error

@@ -267,11 +267,11 @@ test('#1889: getContentAtRef refuses an unmappable body with reason unmappable, 
   }
 })
 
-test('#1889: all 15 could-not-be-mapped constructions carry reason unmappable', async () => {
+test('#1889/#1878–#1882: all 17 could-not-be-mapped constructions carry reason unmappable', async () => {
   const { readFile } = await import('node:fs/promises')
   const source = await readFile(new URL('../src/repos/github.ts', import.meta.url), 'utf8')
   const lines = source.split('\n').filter((line) => line.includes('could not be mapped'))
-  assert.equal(lines.length, 15, 'the #1889 contract names 15 could-not-be-mapped throw sites')
+  assert.equal(lines.length, 17, 'the #1889 contract plus #1878–#1882 adds two more could-not-be-mapped throw sites')
   for (const line of lines) {
     assert.match(line, /['"]unmappable['"]/, `unmappable throw without the reason tag: ${line.trim()}`)
   }
