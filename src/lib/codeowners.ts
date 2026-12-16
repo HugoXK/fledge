@@ -250,7 +250,7 @@ export function decisionSlots(parsed: CompiledCodeowners, changedPaths: readonly
  * misreading.
  */
 export function parseCodeowners(text: string): CodeownersRule[] {
-  if (text.length > MAX_FILE_BYTES) {
+  if (Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) {
     throw new CodeownersParseError(`the file is larger than ${String(MAX_FILE_BYTES)} bytes`, 1)
   }
   const rules: CodeownersRule[] = []
