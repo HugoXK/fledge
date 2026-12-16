@@ -56,22 +56,38 @@ test('an unreadable protection endpoint is unknown, never gated', () => {
 
 // The console route: at live main there is no answer at all, so this is the red
 // half. The fake GitHub below serves exactly the three reads the route makes.
+// #1889 adds one optional override per read so the same fixture can serve an
+// unmappable 2xx body (or a transport 500) for one read at a time.
+interface CiGateOverrides {
+  workflows?: unknown
+  workflowFile?: unknown
+  protection?: unknown
+  pulls?: unknown
+  pullsStatus?: number
+  checkRuns?: unknown
+}
+
 async function withCiGateRepo(
-  facts: { protection: boolean; trigger: string },
+  facts: { protection: boolean; trigger: string; overrides?: CiGateOverrides },
   run: (built: Awaited<ReturnType<typeof buildApp>>, cookie: string, url: string) => Promise<void>,
 ): Promise<void> {
   const content = Buffer.from(workflow(facts.trigger, 'npm test')).toString('base64')
+  const overrides = facts.overrides ?? {}
   const server = await startFakeServer((request, response) => {
     const url = request.url ?? ''
     if (url === '/repos/o/r/contents/.github/workflows?ref=main') {
-      json(response, 200, [{ name: 'ci.yml', type: 'file', path: '.github/workflows/ci.yml' }])
+      json(response, 200, overrides.workflows ?? [{ name: 'ci.yml', type: 'file', path: '.github/workflows/ci.yml' }])
       return
     }
     if (url === '/repos/o/r/contents/.github/workflows/ci.yml?ref=main') {
-      json(response, 200, { type: 'file', name: 'ci.yml', path: '.github/workflows/ci.yml', sha: 'b', size: 120, content, encoding: 'base64' })
+      json(response, 200, overrides.workflowFile ?? { type: 'file', name: 'ci.yml', path: '.github/workflows/ci.yml', sha: 'b', size: 120, content, encoding: 'base64' })
       return
     }
     if (url === '/repos/o/r/branches/main/protection') {
+      if (overrides.protection !== undefined) {
+        json(response, 200, overrides.protection)
+        return
+      }
       if (!facts.protection) {
         json(response, 404, { message: 'Branch not protected' })
         return
@@ -80,11 +96,15 @@ async function withCiGateRepo(
       return
     }
     if (url.startsWith('/repos/o/r/pulls?')) {
-      json(response, 200, [{ number: 7, html_url: 'https://github.example/o/r/pull/7', title: 'fix', head: { ref: 'fix' }, base: { ref: 'main' }, merged_at: RECENT, merge_commit_sha: 'sha7' }])
+      if (overrides.pullsStatus !== undefined) {
+        json(response, overrides.pullsStatus, overrides.pulls ?? { message: 'boom' })
+        return
+      }
+      json(response, 200, overrides.pulls ?? [{ number: 7, html_url: 'https://github.example/o/r/pull/7', title: 'fix', head: { ref: 'fix' }, base: { ref: 'main' }, merged_at: RECENT, merge_commit_sha: 'sha7' }])
       return
     }
     if (url === '/repos/o/r/commits/sha7/check-runs?per_page=100') {
-      json(response, 200, { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }] })
+      json(response, 200, overrides.checkRuns ?? { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }] })
       return
     }
     json(response, 404, { message: `unexpected ${url}` })
@@ -126,5 +146,87 @@ test('the console names the gap when the branch is not protected', async () => {
     assert.match(response.body, /data-ci-gate-verdict="gaps"/)
     assert.match(response.body, /data-ci-gate-finding="required-check"[^>]*data-ci-gate-state="gap"/)
     assert.match(response.body, /no branch protection/)
+  })
+})
+
+// #1889: a 2xx body the client cannot map turns only the affected finding(s)
+// into `unknown`; the page is still 200 and every other read renders its real
+// answer. A transport error is still the generic 500 page.
+const UNMAPPABLE = { message: 'not the shape this read maps' }
+
+test('#1889: an unmappable workflows directory makes the three workflow findings unknown, not a 500', async () => {
+  await withCiGateRepo({ protection: true, trigger: 'pull_request:', overrides: { workflows: UNMAPPABLE } }, async (built, cookie, url) => {
+    const response = await built.app.inject({ method: 'GET', url, headers: { cookie } })
+    assert.equal(response.statusCode, 200)
+    for (const id of ['workflow', 'pull-request-trigger', 'test-on-pull-request']) {
+      assert.match(response.body, new RegExp(`data-ci-gate-finding="${id}"[^>]*data-ci-gate-state="unknown"`))
+    }
+    assert.doesNotMatch(response.body, /No file under/)
+    assert.doesNotMatch(response.body, /data-status="500"/)
+    assert.doesNotMatch(response.body, /\/errors\//)
+    assert.match(response.body, /data-ci-gate-finding="required-check"[^>]*data-ci-gate-state="ok"/)
+    assert.match(response.body, /data-ci-gate-finding="merged-without-check"[^>]*data-ci-gate-state="ok"/)
+  })
+})
+
+test('#1889: one unreadable workflow file makes the whole workflow segment unknown', async () => {
+  await withCiGateRepo({ protection: true, trigger: 'pull_request:', overrides: { workflowFile: UNMAPPABLE } }, async (built, cookie, url) => {
+    const response = await built.app.inject({ method: 'GET', url, headers: { cookie } })
+    assert.equal(response.statusCode, 200)
+    for (const id of ['workflow', 'pull-request-trigger', 'test-on-pull-request']) {
+      assert.match(response.body, new RegExp(`data-ci-gate-finding="${id}"[^>]*data-ci-gate-state="unknown"`))
+    }
+    assert.doesNotMatch(response.body, /No file under/)
+    assert.doesNotMatch(response.body, /No workflow triggers on/)
+  })
+})
+
+test('#1889: an unmappable protection body makes required-check unknown without "requires no check"', async () => {
+  await withCiGateRepo({ protection: true, trigger: 'pull_request:', overrides: { protection: UNMAPPABLE } }, async (built, cookie, url) => {
+    const response = await built.app.inject({ method: 'GET', url, headers: { cookie } })
+    assert.equal(response.statusCode, 200)
+    assert.match(response.body, /data-ci-gate-finding="required-check"[^>]*data-ci-gate-state="unknown"/)
+    assert.doesNotMatch(response.body, /requires no check/)
+    assert.match(response.body, /data-ci-gate-finding="workflow"[^>]*data-ci-gate-state="ok"/)
+    assert.match(response.body, /data-ci-gate-finding="test-on-pull-request"[^>]*data-ci-gate-state="ok"/)
+  })
+})
+
+test('#1889: an unmappable merged-pull page makes merged-without-check unknown, not an empty window', async () => {
+  await withCiGateRepo({ protection: true, trigger: 'pull_request:', overrides: { pulls: UNMAPPABLE } }, async (built, cookie, url) => {
+    const response = await built.app.inject({ method: 'GET', url, headers: { cookie } })
+    assert.equal(response.statusCode, 200)
+    assert.match(response.body, /data-ci-gate-finding="merged-without-check"[^>]*data-ci-gate-state="unknown"/)
+    assert.doesNotMatch(response.body, /No pull request merged in the window/)
+  })
+})
+
+test('#1889: an unmappable check-run page makes merged-without-check unknown and suppresses both summary sentences', async () => {
+  await withCiGateRepo({ protection: true, trigger: 'pull_request:', overrides: { checkRuns: UNMAPPABLE } }, async (built, cookie, url) => {
+    const response = await built.app.inject({ method: 'GET', url, headers: { cookie } })
+    assert.equal(response.statusCode, 200)
+    assert.match(response.body, /data-ci-gate-finding="merged-without-check"[^>]*data-ci-gate-state="unknown"/)
+    assert.doesNotMatch(response.body, /data-status="500"/)
+    assert.doesNotMatch(response.body, /\/errors\//)
+    assert.doesNotMatch(response.body, /No pull request merged in the window/)
+    assert.doesNotMatch(response.body, /carried a successful check\./)
+  })
+})
+
+test('#1889: an empty merged-pull window still renders its exact sentence', async () => {
+  await withCiGateRepo({ protection: true, trigger: 'pull_request:', overrides: { pulls: [] } }, async (built, cookie, url) => {
+    const response = await built.app.inject({ method: 'GET', url, headers: { cookie } })
+    assert.equal(response.statusCode, 200)
+    assert.match(response.body, /data-ci-gate-finding="merged-without-check"[^>]*data-ci-gate-state="ok"/)
+    assert.match(response.body, /No pull request merged in the window, so there is nothing to contradict the gate yet\./)
+  })
+})
+
+test('#1889: a transport 500 on the merged-pull page stays the generic 500 page', async () => {
+  await withCiGateRepo({ protection: true, trigger: 'pull_request:', overrides: { pullsStatus: 500, pulls: { message: 'boom' } } }, async (built, cookie, url) => {
+    const response = await built.app.inject({ method: 'GET', url, headers: { cookie } })
+    assert.equal(response.statusCode, 500)
+    assert.match(response.body, /data-status="500"/)
+    assert.match(response.body, /\/errors\//)
   })
 })

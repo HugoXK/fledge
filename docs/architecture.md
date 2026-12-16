@@ -3751,7 +3751,10 @@ test command; the default branch requires a check; and no pull request merged in
 the window landed without a successful check. A gap names the workflow file or the
 branch it read, so the operator can re-read the same evidence on GitHub. A
 protection read GitHub refuses is `unknown`, never `gated`; a report with no
-branch protection is `gaps`.
+branch protection is `gaps`. A read GitHub answers 2xx for but the client
+cannot map (`GithubError` with `reason === 'unmappable'`) turns only the
+affected finding into `unknown` on a 200 page; a transport failure still
+rethrows to the generic 500 page (#1889).
 
 The workflow trigger and test command are read as text, not parsed YAML, and the
 report quotes the line it matched. Nothing here creates a branch, a commit or a
