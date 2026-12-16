@@ -94,6 +94,34 @@ test('the module makes no network call and imports no GitHub client', () => {
   assert.equal(/(?:^|\n)\s*import[^\n]*github/i.test(source), false, 'no GitHub client import')
 })
 
+// #1912: only a `**` that is its own path segment (`**/`, `/**`, `/**/`) is a
+// cross-slash globstar. Consecutive asterisks embedded in a segment are regular
+// asterisks that stop at `/`.
+test('an embedded ** is a regular asterisk and does not cross a slash', () => {
+  const files = { CODEOWNERS: '/docs/**.md @docs\n' }
+  assert.equal(codeownersFor(files, 'docs/a/b.md').kind, 'no-match', '`**` embedded before `.md` is not a globstar')
+  const single = codeownersFor(files, 'docs/a.md')
+  assert.equal(single.kind, 'matched')
+  assert.deepEqual(single.owners, ['@docs'])
+
+  const foo = { CODEOWNERS: '/foo**bar @foo\n' }
+  assert.equal(codeownersFor(foo, 'foo/bar').kind, 'no-match', '`foo**bar` does not cross `/`')
+  assert.equal(codeownersFor(foo, 'fooXXbar').kind, 'matched')
+  const mid = { CODEOWNERS: '/a/**b/c @mid\n' }
+  assert.equal(codeownersFor(mid, 'a/x/yb/c').kind, 'no-match')
+  assert.equal(codeownersFor(mid, 'a/xb/c').kind, 'matched')
+})
+
+test('segment-boundary ** stays a cross-slash globstar in all three forms', () => {
+  const middle = { CODEOWNERS: '/docs/**/guide.md @guides\n' }
+  assert.equal(codeownersFor(middle, 'docs/a/b/guide.md').kind, 'matched')
+  assert.equal(codeownersFor(middle, 'docs/guide.md').kind, 'matched', '`/**/` may match zero directories')
+  const leading = { CODEOWNERS: '**/notes.md @notes\n' }
+  assert.equal(codeownersFor(leading, 'a/b/notes.md').kind, 'matched')
+  const trailing = { CODEOWNERS: '/docs/** @docs\n' }
+  assert.equal(codeownersFor(trailing, 'docs/a/b.md').kind, 'matched')
+})
+
 // #1395 Security ①: matching is a dynamic program, so the worst accepted
 // pattern over a 255-character path costs a bounded number of steps — no
 // `RegExp` backtracking. The star cap is 16, so a 10-star pattern is accepted

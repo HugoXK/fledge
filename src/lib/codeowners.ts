@@ -127,15 +127,22 @@ function compilePattern(pattern: string): CompiledPattern {
   for (let index = 0; index < body.length; index += 1) {
     const char = body[index] as string
     if (char === '*') {
+      const start = index
       let stars = 1
       while (body[index + 1] === '*') {
         stars += 1
         index += 1
       }
-      if (stars >= 2) {
-        // `**` crosses slashes; a following slash is part of the crossing so
-        // `docs/**/guide.md` also matches `docs/guide.md`.
-        if (body[index + 1] === '/') {
+      // A gitignore globstar is its own path segment: `**/`, `/**`, or `/**/`.
+      // Consecutive asterisks inside a segment are regular asterisks, so they
+      // must not cross `/`.
+      const beforeBoundary = start === 0 || body[start - 1] === '/'
+      const followedBySlash = body[index + 1] === '/'
+      const afterBoundary = index === body.length - 1 || followedBySlash
+      if (stars >= 2 && beforeBoundary && afterBoundary) {
+        // A following slash is part of the crossing so `docs/**/guide.md` also
+        // matches `docs/guide.md`.
+        if (followedBySlash) {
           tokens.push({ kind: 'globstar-slash' })
           index += 1
         } else {
