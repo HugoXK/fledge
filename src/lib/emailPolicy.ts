@@ -91,25 +91,110 @@ function clockMinutes(value: string): number | null {
   return Number(match[1]) * 60 + Number(match[2])
 }
 
-/** The local wall clock in `timeZone`, as seconds since that day's midnight. */
-function localSecondsOfDay(nowMs: number, timeZone: string): number | null {
+interface LocalParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+}
+
+/** The wall clock in `timeZone` at `nowMs`, or null for an unusable zone. */
+function localParts(nowMs: number, timeZone: string): LocalParts | null {
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
       timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-      hour12: false,
+      hourCycle: 'h23',
     }).formatToParts(new Date(nowMs))
     const part = (type: string): number => Number(parts.find((entry) => entry.type === type)?.value ?? Number.NaN)
-    const hour = part('hour')
-    const minute = part('minute')
-    const second = part('second')
-    if (![hour, minute, second].every((value) => Number.isFinite(value))) return null
-    return hour * 3600 + minute * 60 + second
+    const [year, month, day, hour, minute, second] = [
+      part('year'),
+      part('month'),
+      part('day'),
+      part('hour'),
+      part('minute'),
+      part('second'),
+    ]
+    if (![year, month, day, hour, minute, second].every((value) => Number.isFinite(value))) return null
+    return { year, month, day, hour, minute, second }
   } catch {
     return null
   }
+}
+
+/** The zone's offset from UTC at an instant, in milliseconds, or null if unusable. */
+function timeZoneOffsetMs(instantMs: number, timeZone: string): number | null {
+  const parts = localParts(instantMs, timeZone)
+  if (parts === null) return null
+  const wallAsUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second)
+  return wallAsUtc - Math.floor(instantMs / 1000) * 1000
+}
+
+/**
+ * Every instant whose wall clock in `timeZone` is `hour:minute` on the given
+ * date. A fall-back hour occurs twice, so two instants can match; a
+ * spring-forward gap matches none because that wall time does not exist.
+ */
+function wallClockInstants(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): number[] {
+  const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute)
+  const offsets = new Set<number>()
+  for (const probe of [-86_400_000, -7_200_000, -3_600_000, 0, 3_600_000, 7_200_000, 86_400_000]) {
+    const offset = timeZoneOffsetMs(wallAsUtc + probe, timeZone)
+    if (offset !== null) offsets.add(offset)
+  }
+  const instants: number[] = []
+  for (const offset of offsets) {
+    const candidate = wallAsUtc - offset
+    const local = localParts(candidate, timeZone)
+    if (local === null) continue
+    if (local.year !== year || local.month !== month || local.day !== day) continue
+    if (local.hour !== hour || local.minute !== minute) continue
+    if (!instants.includes(candidate)) instants.push(candidate)
+  }
+  return instants.sort((left, right) => left - right)
+}
+
+/**
+ * The earliest instant strictly after `nowMs` when the target zone's wall
+ * clock reaches the end of the quiet-hours window. #1903: adding the local
+ * second delta to `nowMs` was one hour off across a DST change; this walks the
+ * next local dates and resolves the target wall time in the zone instead.
+ */
+function nextQuietHoursEnd(now: LocalParts, nowMs: number, endSeconds: number, timeZone: string): number | null {
+  const endHour = Math.floor(endSeconds / 3600)
+  const endMinute = Math.floor((endSeconds % 3600) / 60)
+  const startOfToday = Date.UTC(now.year, now.month - 1, now.day)
+  let dueAt: number | null = null
+  for (let dayOffset = 0; dayOffset <= 3; dayOffset++) {
+    const date = new Date(startOfToday + dayOffset * 86_400_000)
+    const instants = wallClockInstants(
+      date.getUTCFullYear(),
+      date.getUTCMonth() + 1,
+      date.getUTCDate(),
+      endHour,
+      endMinute,
+      timeZone,
+    )
+    for (const instant of instants) {
+      if (instant <= nowMs) continue
+      if (dueAt === null || instant < dueAt) dueAt = instant
+    }
+  }
+  return dueAt
 }
 
 /**
@@ -130,8 +215,9 @@ export function quietHoursDueAt(input: {
   const start = clockMinutes(input.start)
   const end = clockMinutes(input.end)
   if (start === null || end === null || start === end) return null
-  const local = localSecondsOfDay(input.nowMs, input.timeZone)
-  if (local === null) return null
+  const now = localParts(input.nowMs, input.timeZone)
+  if (now === null) return null
+  const local = now.hour * 3600 + now.minute * 60 + now.second
 
   const startSeconds = start * 60
   const endSeconds = end * 60
@@ -140,9 +226,7 @@ export function quietHoursDueAt(input: {
     : local >= startSeconds || local < endSeconds
   if (!inside) return null
 
-  let deltaSeconds = endSeconds - local
-  if (deltaSeconds <= 0) deltaSeconds += 24 * 3600
-  return input.nowMs + deltaSeconds * 1000
+  return nextQuietHoursEnd(now, input.nowMs, endSeconds, input.timeZone)
 }
 
 function quietHoursDeferral(
