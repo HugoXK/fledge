@@ -106,6 +106,50 @@ test('#1760 AC4: a run still executing at the head is waited on, never re-run', 
   assert.equal(plan.action, 'wait')
 })
 
+// #1904: an older completed run at the head must not be re-run while a newer
+// run of the same workflow is still executing; waiting lets the live run answer
+// the comment, and a rerun of the older run would write a stale repaint.
+test('#1904: a newer live run at the head is waited on even when an older completed run exists', () => {
+  const runs = [
+    APPROVAL_RUN({ id: 1, created_at: '2026-12-08T10:00:00Z', status: 'completed', conclusion: 'failure' }),
+    APPROVAL_RUN({ id: 2, created_at: '2026-12-08T11:00:00Z', status: 'in_progress', conclusion: null }),
+  ]
+  const plan = approvalLineRepaintPlan(runs, '999')
+  assert.equal(plan.action, 'wait')
+})
+
+test('#1904: the newer live run is selected even when the fixture carries only ids', () => {
+  const runs = [
+    { id: 1, name: 'Approval line', path: '.github/workflows/approval-line.yml', status: 'completed', run_attempt: 1, conclusion: 'failure' },
+    { id: 2, name: 'Approval line', path: '.github/workflows/approval-line.yml', status: 'in_progress', run_attempt: 1, conclusion: null },
+  ]
+  assert.equal(approvalLineRepaintPlan(runs, '999').action, 'wait')
+})
+
+test('#1904: a completed newest run still reruns the newest completed run', () => {
+  const runs = [
+    APPROVAL_RUN({ id: 1, created_at: '2026-12-08T10:00:00Z', status: 'completed', conclusion: 'failure' }),
+    APPROVAL_RUN({ id: 2, created_at: '2026-12-08T11:00:00Z', status: 'completed', conclusion: 'failure' }),
+  ]
+  const plan = approvalLineRepaintPlan(runs, '999')
+  assert.equal(plan.action, 'rerun')
+  assert.equal(plan.action === 'rerun' ? plan.runId : undefined, 2)
+})
+
+test('#1904: an empty run list still plans nothing', () => {
+  assert.equal(approvalLineRepaintPlan([], '999').action, 'none')
+})
+
+test('#1904: the live run is ignored when it is the current run, and the rest decide', () => {
+  const runs = [
+    APPROVAL_RUN({ id: 1, created_at: '2026-12-08T10:00:00Z', status: 'completed', conclusion: 'failure' }),
+    APPROVAL_RUN({ id: 2, created_at: '2026-12-08T11:00:00Z', status: 'in_progress', conclusion: null }),
+  ]
+  const plan = approvalLineRepaintPlan(runs, '2')
+  assert.equal(plan.action, 'rerun')
+  assert.equal(plan.action === 'rerun' ? plan.runId : undefined, 1)
+})
+
 test('#1760 AC4: the comment job never re-runs the run that is itself', () => {
   assert.deepEqual(approvalLineRunsToRerun([APPROVAL_RUN({ id: 907 })], '907'), [])
   assert.equal(approvalLineRepaintPlan([APPROVAL_RUN({ id: 907 })], '907').action, 'none')

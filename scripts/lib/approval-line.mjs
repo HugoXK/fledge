@@ -292,7 +292,8 @@ export function matchApprovalLine(input) {
         // The phrase and the sha on one line but not the rest of the grammar: an
         // approval that cannot be read is a timeline problem, not an absent one.
         else if (SHA.test(line)) refusals.add(APPROVAL_REFUSALS.BAD_TIMESTAMP)
-        else shaElsewhere = true
+        // #1908: a phrase-only line carries no sha to be split from; leaving it
+        // as an absent approval line (`no-line`) is the accurate refusal.
         continue
       }
       const [, retrospectiveMarker, sha, who, stamp] = match

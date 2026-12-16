@@ -167,26 +167,35 @@ export function approvalLineRunsToRerun(runs, currentRunId) {
 //     run to re-run and nothing this job can do; the next pull request trigger
 //     paints the check. A red at the head always has a run behind it.
 export function approvalLineRepaintPlan(runs, currentRunId) {
-  const completed = approvalLineRunsToRerun(runs, currentRunId)
-  const newest = completed[0]
-  if (newest !== undefined) {
+  // #1904: the newest run at this head decides, regardless of whether it has
+  // completed. An older completed run must not be re-run while a newer live run
+  // is still executing: that run will publish its own conclusion for the
+  // comment, and a re-run of the older one would write a stale repaint.
+  const headRuns = (runs ?? [])
+    .filter((run) => ownsContext(run, APPROVAL_LINE_CONTEXT) && String(run.id) !== String(currentRunId ?? ''))
+    .sort((left, right) => {
+      const byTime = newestFirst(left, right)
+      if (Number.isFinite(byTime) && byTime !== 0) return byTime
+      return Number(right.id) - Number(left.id)
+    })
+  const newestRun = headRuns[0]
+  if (newestRun === undefined) {
     return {
-      action: 'rerun',
-      runId: newest.id,
-      attempt: Number(newest.run_attempt ?? 0),
-      reason: `run ${newest.id} (attempt ${String(newest.run_attempt ?? 0)}) is the newest completed run of ${APPROVAL_LINE_CONTEXT.workflowName} at this head`,
+      action: 'none',
+      reason: `no completed ${APPROVAL_LINE_CONTEXT.workflowName} run exists at this head to re-run`,
     }
   }
-  const live = liveGateRun(runs, APPROVAL_LINE_CONTEXT, currentRunId)
-  if (live !== undefined) {
+  if (newestRun.status !== 'completed') {
     return {
       action: 'wait',
-      reason: `run ${live.id} of ${APPROVAL_LINE_CONTEXT.workflowName} is still ${String(live.status)}; its own conclusion answers the comment that woke this job`,
+      reason: `run ${newestRun.id} of ${APPROVAL_LINE_CONTEXT.workflowName} is still ${String(newestRun.status)}; its own conclusion answers the comment that woke this job`,
     }
   }
   return {
-    action: 'none',
-    reason: `no completed ${APPROVAL_LINE_CONTEXT.workflowName} run exists at this head to re-run`,
+    action: 'rerun',
+    runId: newestRun.id,
+    attempt: Number(newestRun.run_attempt ?? 0),
+    reason: `run ${newestRun.id} (attempt ${String(newestRun.run_attempt ?? 0)}) is the newest completed run of ${APPROVAL_LINE_CONTEXT.workflowName} at this head`,
   }
 }
 

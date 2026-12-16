@@ -81,6 +81,25 @@ async function mergedPulls() {
   return fail(`the walk reached MAX_PAGES (${String(MAX_PAGES)}) with a full page, so the totals would describe a prefix; narrow the window with --since/--until`)
 }
 
+// #1905: list reviews and list commit statuses are paginated endpoints, and a
+// single `per_page=100` read silently dropped any later page: a superseding
+// review at the merged head or a fence minted beyond page 1 never reached the
+// verdict. Walk pages until a short one; a full last allowed page is the same
+// prefix failure as `mergedPulls` (#862), so refuse rather than judge a prefix.
+async function listAll(path) {
+  const found = []
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const batch = await api(`${path}?per_page=100&page=${page}`)
+    if (!Array.isArray(batch)) fail(`${path} returned no list, so the merge cannot be judged (unattributable)`)
+    found.push(...batch)
+    if (batch.length < 100) return found
+    if (page === MAX_PAGES) {
+      return fail(`listing ${path} reached MAX_PAGES (${String(MAX_PAGES)}) with a full page, so the merge cannot be judged (unattributable); narrow the audit instead of judging a prefix`)
+    }
+  }
+  return found
+}
+
 // The latest object wins: a required check is judged on the newest status per
 // context, so the newest fence authorised the merge. Older fences are printed
 // as `multi-fence` evidence, never judged: a rule firing on any fence by the
@@ -100,7 +119,7 @@ async function audit(pull, admitted) {
   // The list endpoint omits `merged_by`, so the actor is read from the pull itself.
   const mergedBy = pull.merged_by?.login ?? (await api(`/repos/${repo}/pulls/${String(pull.number)}`)).merged_by?.login ?? ''
   const tag = `${repo}#${String(pull.number)} ${head.slice(0, 8)}`
-  const reviews = await api(`/repos/${repo}/pulls/${String(pull.number)}/reviews?per_page=100`)
+  const reviews = await listAll(`/repos/${repo}/pulls/${String(pull.number)}/reviews`)
   // The newest review at the merged head decides authorisation, the same way
   // review-gate reads it. Filtering to APPROVED first hides the merge that most
   // needs booking: an approval a later CHANGES_REQUESTED superseded authorised
@@ -108,7 +127,7 @@ async function audit(pull, admitted) {
   const atHead = reviews.filter((review) => review.commit_id === head)
   const newest = latest(atHead, 'submitted_at')
   const approval = newest?.state === 'APPROVED' ? newest : undefined
-  const statuses = await api(`/repos/${repo}/commits/${head}/statuses?per_page=100`)
+  const statuses = await listAll(`/repos/${repo}/commits/${head}/statuses`)
   const rows = statuses.filter((status) => status.context === FENCE)
   const minted = latest(rows.filter((status) => status.state === 'success'), 'created_at')
   // A fence is a pre-merge object: one minted after `merged_at` cannot have

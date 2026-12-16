@@ -537,6 +537,45 @@ Not run: Docker image
   assert.deepEqual(checkBody(body, POLICY), ['the PR body needs a "Ran:" section'])
 })
 
+// #1907: a nested list marker inside a container fence is content, not a close.
+// The old boolean `container` stripped any prefix from the close line, so the
+// nested `  - ```` ` closed the outer `- ```` ` fence and leaked its `Ran:`.
+test('#1907: a nested list fence inside a container fence does not close it', async () => {
+  const { unfenced, hasRanSection, checkBody } = await bodyRules()
+  assert.doesNotMatch(unfenced('- ```\n  - ```\n  Ran: npm test'), /Ran:/)
+  const body = `Written-by: HugoXK
+
+Fixes #96
+
+- \`\`\`
+  - \`\`\`
+  Ran: npm test
+  \`\`\`
+
+Not run: Docker image
+`
+  assert.equal(hasRanSection(body), false, 'the nested list fence line is content')
+  assert.deepEqual(checkBody(body, POLICY), ['the PR body needs a "Ran:" section'])
+})
+
+test('#1907: a same-level list marker closes a container fence and the next Ran: line is evidence', async () => {
+  const { unfenced, checkBody } = await bodyRules()
+  const body = `Written-by: HugoXK
+
+Fixes #96
+
+- \`\`\`
+  Ran: nothing
+- \`\`\`
+
+Ran: npm test
+
+Not run: Docker image
+`
+  assert.match(unfenced(body), /Ran: npm test/)
+  assert.deepEqual(checkBody(body, POLICY), [])
+})
+
 // --- #1849: an HTML comment is invisible to the reader, so it is not prose ---
 //
 // `proseOnly` dropped fenced blocks, indented code and inline code, but not

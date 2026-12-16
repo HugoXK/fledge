@@ -12,6 +12,9 @@ export interface AttributionList {
 }
 
 export declare function firstLine(body: unknown): string
+// The fence view: the body with fenced code blocks removed. Exported so the
+// suite can assert on the scanner directly.
+export declare function unfenced(body: unknown): string
 // The prose view the body rules read (fences, indented code, comments and inline
 // code removed); the suite asserts on it directly, not only through a rule.
 export declare function proseOnly(body: unknown): string
