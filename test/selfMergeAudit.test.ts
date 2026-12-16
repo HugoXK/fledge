@@ -29,8 +29,10 @@ const fence = (over: Record<string, unknown> = {}) => ({ id: 61217472720, contex
 // so on its own line.
 const POLICY = { writers: ['HugoXK', 'HugoXK-bot'] }
 
+type RoutedList = unknown[] | Record<string, unknown[]>
+
 async function runScript(
-  routes: { pulls: Array<Record<string, unknown>>; reviews: Record<string, unknown[]>; statuses: Record<string, unknown[]>; policy?: Record<string, unknown> },
+  routes: { pulls: Array<Record<string, unknown>>; reviews: Record<string, RoutedList>; statuses: Record<string, RoutedList>; policy?: Record<string, unknown> },
   window: { since?: string; until?: string; env?: Record<string, string | undefined>; args?: string[] } = {},
 ): Promise<{ code: number; stdout: string; stderr: string; requests: number; policyRefs: string[] }> {
   let requests = 0
@@ -38,6 +40,23 @@ async function runScript(
   const server = await startFakeServer((request: IncomingMessage, response: ServerResponse) => {
     requests += 1
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    // A routed endpoint is either one flat list (legacy fixtures: the length is
+    // short, so the first page is the whole answer) or a page map that answers
+    // by `?page=` and advertises the next page through `Link: rel="next"`.
+    const sendList = (value: RoutedList | undefined, path: string): void => {
+      const page = Number(url.searchParams.get('page') ?? '1')
+      if (Array.isArray(value)) {
+        json(response, 200, value)
+        return
+      }
+      const pages = value ?? {}
+      const items = Array.isArray(pages[String(page)]) ? (pages[String(page)] as unknown[]) : []
+      const hasNext = Array.isArray(pages[String(page + 1)])
+      const headers: Record<string, string> = hasNext
+        ? { link: `<https://api.github.com${path}?per_page=100&page=${String(page + 1)}>; rel="next"` }
+        : {}
+      json(response, 200, items, headers)
+    }
     // The real list endpoint omits `merged_by`; only the pull itself carries it.
     if (url.pathname === '/repos/o/r/pulls') {
       json(response, 200, routes.pulls.map(({ merged_by: _actor, ...rest }) => rest))
@@ -56,12 +75,12 @@ async function runScript(
     }
     const reviews = /^\/repos\/o\/r\/pulls\/(\d+)\/reviews$/.exec(url.pathname)
     if (reviews !== null) {
-      json(response, 200, routes.reviews[reviews[1] ?? ''] ?? [])
+      sendList(routes.reviews[reviews[1] ?? ''], url.pathname)
       return
     }
     const statuses = /^\/repos\/o\/r\/commits\/([0-9a-f]{40})\/statuses$/.exec(url.pathname)
     if (statuses !== null) {
-      json(response, 200, routes.statuses[statuses[1] ?? ''] ?? [])
+      sendList(routes.statuses[statuses[1] ?? ''], url.pathname)
       return
     }
     json(response, 404, { message: `unexpected ${url.pathname}` })
@@ -297,4 +316,84 @@ test('#1892: an explicit empty --base is still refused before any request', asyn
   assert.equal(result.code, 2)
   assert.equal(result.requests, 0)
   assert.match(result.stderr, /--base must name/)
+})
+
+// #1905: list reviews and list commit statuses are paged endpoints. A single
+// `per_page=100` read silently dropped page 2, so a later refusal or approval at
+// the merged head — and a fence minted on a later page — was never seen.
+
+const HEAD_PAGED_REVIEWS = '1111111111111111111111111111111111111111'
+const HEAD_PAGED_STATUSES = '2222222222222222222222222222222222222222'
+const HEAD_PAGED_CAP = '3333333333333333333333333333333333333333'
+
+test('#1905: reviews are read across pages, so a refusal on page 2 supersedes the page 1 approval', async () => {
+  const merged = pull({ number: 1850, head: { sha: HEAD_PAGED_REVIEWS }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T14:40:00Z', updated_at: '2026-12-10T14:40:00Z' })
+  const filler = Array.from({ length: 99 }, (_, index) =>
+    review({ id: 7000000000 + index, commit_id: 'e'.repeat(40), submitted_at: '2026-12-10T14:00:00Z' }))
+  const page1 = [
+    review({ id: 7000000100, commit_id: HEAD_PAGED_REVIEWS, state: 'APPROVED', user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:20:00Z' }),
+    ...filler,
+  ]
+  const page2 = [
+    review({ id: 7000000200, commit_id: HEAD_PAGED_REVIEWS, state: 'CHANGES_REQUESTED', user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:30:00Z' }),
+  ]
+  const result = await runScript({
+    pulls: [merged],
+    reviews: { 1850: { '1': page1, '2': page2 } },
+    statuses: { [HEAD_PAGED_REVIEWS]: [fence({ id: 61330000020, creator: { login: 'HugoXK' }, created_at: '2026-12-10T14:39:00Z' })] },
+  })
+  assert.equal(result.code, 1, result.stdout)
+  assert.match(result.stdout, /#1850 11111111 unattributable: the newest review at the merged head is CHANGES_REQUESTED/)
+})
+
+test('#1905: an approval on page 2 supersedes the page 1 refusal', async () => {
+  const merged = pull({ number: 1851, head: { sha: HEAD_PAGED_REVIEWS }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T14:40:00Z', updated_at: '2026-12-10T14:40:00Z' })
+  const filler = Array.from({ length: 99 }, (_, index) =>
+    review({ id: 7100000000 + index, commit_id: 'e'.repeat(40), submitted_at: '2026-12-10T14:00:00Z' }))
+  const page1 = [
+    review({ id: 7100000100, commit_id: HEAD_PAGED_REVIEWS, state: 'CHANGES_REQUESTED', user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:20:00Z' }),
+    ...filler,
+  ]
+  const page2 = [
+    review({ id: 7100000200, commit_id: HEAD_PAGED_REVIEWS, state: 'APPROVED', user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:30:00Z' }),
+  ]
+  const result = await runScript({
+    pulls: [merged],
+    reviews: { 1851: { '1': page1, '2': page2 } },
+    statuses: { [HEAD_PAGED_REVIEWS]: [fence({ id: 61330000021, creator: { login: 'HugoXK' }, created_at: '2026-12-10T14:39:00Z' })] },
+  })
+  assert.equal(result.code, 0, result.stdout)
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 0 unattributable/)
+})
+
+test('#1905: commit statuses are read across pages, so a fence on page 2 is found', async () => {
+  const merged = pull({ number: 1852, head: { sha: HEAD_PAGED_STATUSES }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T14:40:00Z', updated_at: '2026-12-10T14:40:00Z' })
+  const page1 = Array.from({ length: 100 }, (_, index) => ({
+    id: 7200000000 + index,
+    context: 'ci/other',
+    state: 'success',
+    creator: { login: 'HugoXK-bot' },
+    created_at: '2026-12-10T14:00:00Z',
+    description: 'other context',
+  }))
+  const page2 = [fence({ id: 61330000022, creator: { login: 'HugoXK' }, created_at: '2026-12-10T14:39:00Z' })]
+  const result = await runScript({
+    pulls: [merged],
+    reviews: { 1852: [review({ id: 7200000100, commit_id: HEAD_PAGED_STATUSES, user: { login: 'HugoXK-bot' }, submitted_at: '2026-12-10T14:30:00Z' })] },
+    statuses: { [HEAD_PAGED_STATUSES]: { '1': page1, '2': page2 } },
+  })
+  assert.equal(result.code, 0, result.stdout)
+  assert.match(result.stdout, /self-merge-audit: 1 merged pull request\(s\); 0 self-signed; 0 unattributable/)
+})
+
+test('#1905: a reviews list that fills the page cap is a failure, not a prefix verdict', async () => {
+  const full = Array.from({ length: 100 }, (_, index) =>
+    review({ id: 7300000000 + index, commit_id: 'e'.repeat(40), submitted_at: '2026-12-10T14:00:00Z' }))
+  const pages: Record<string, unknown[]> = {}
+  for (let page = 1; page <= 10; page += 1) pages[String(page)] = full
+  const merged = pull({ number: 1853, head: { sha: HEAD_PAGED_CAP }, merged_by: { login: 'HugoXK' }, merged_at: '2026-12-10T14:40:00Z', updated_at: '2026-12-10T14:40:00Z' })
+  const result = await runScript({ pulls: [merged], reviews: { 1853: pages }, statuses: { [HEAD_PAGED_CAP]: [] } })
+  assert.equal(result.code, 2, result.stdout)
+  assert.match(result.stderr, /MAX_PAGES|narrow/i)
+  assert.equal(result.stdout.includes('merged pull request(s)'), false)
 })

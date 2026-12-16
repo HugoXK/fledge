@@ -177,6 +177,63 @@ test('a window that has not ended still closes an in-scope card', async () => {
   assert.equal(result.error, null)
 })
 
+// #1906: `listScopedIssues` searches `created:>=${scope.start}`, so the tick's
+// close filter has to treat the same instant as inside the window.
+test('#1906: a card created exactly at scope.start is closed as inside the live window', async () => {
+  const start = '2026-12-04T02:30:00Z'
+  const path = scopeFile(scope(['fledge'], { start }))
+  const closed: Array<{ repo: string; number: number; comment: string }> = []
+
+  const result = await tick({
+    scopePath: path,
+    writer: WRITER,
+    log: () => {},
+    listIssues: async () => [issue(14, 'fledge', start)],
+    closeIssue: async (request: { repo: string; number: number; comment: string }) => {
+      closed.push(request)
+    },
+  })
+
+  assert.deepEqual(result.closed, ['fledge#14'], 'an issue created at scope.start is inside the inclusive window')
+  assert.equal(closed.length, 1)
+  assert.match(closed[0]?.comment ?? '', /freeze:new-issue/)
+  assert.match(closed[0]?.comment ?? '', /scope: fledge/)
+})
+
+test('#1906: a card created one millisecond before scope.start stays open', async () => {
+  const path = scopeFile(scope(['fledge'], { start: '2026-12-04T02:30:00Z' }))
+  const closed: string[] = []
+
+  const result = await tick({
+    scopePath: path,
+    writer: WRITER,
+    log: () => {},
+    listIssues: async () => [issue(15, 'fledge', '2026-12-04T02:29:59.999Z')],
+    closeIssue: async ({ repo, number }: { repo: string; number: number }) => {
+      closed.push(`${repo}#${number}`)
+    },
+  })
+
+  assert.deepEqual(result.closed, [])
+  assert.deepEqual(closed, [], 'a card opened before the window began is not closed')
+})
+
+test('#1906: the search query keeps the inclusive start the tick filter matches', async () => {
+  const paths: string[] = []
+  const call = async (method: string, path: string) => {
+    paths.push(`${method} ${path}`)
+    return { ok: true, status: 200, json: async () => ({ items: [] }) }
+  }
+
+  await listScopedIssues({
+    call,
+    owner: 'HugoXK',
+    scope: { start: '2026-12-04T02:30:00Z', end: null, repos: ['fledge'] },
+  })
+
+  assert.match(decodeURIComponent(paths[0] ?? ''), /created:>=2026-12-04T02:30:00Z/)
+})
+
 // The boundary is the instant the window closes: a tick started exactly then is
 // already outside it, which is the `>=` half of the rule.
 test('the instant a window ends is already outside it', async () => {

@@ -114,7 +114,9 @@ export async function tick({ scopePath, listIssues, closeIssue, writer, log = ()
     const repo = item?.repository?.name
     if (typeof repo !== 'string' || !scope.repos.includes(repo)) continue
     const createdAt = Date.parse(item.created_at)
-    if (Number.isNaN(createdAt) || createdAt <= startedAt) continue
+    // #1906: the search is `created:>=${scope.start}`, so the start instant is
+    // inside the live window; only a strictly earlier creation is left open.
+    if (Number.isNaN(createdAt) || createdAt < startedAt) continue
     await closeIssue({
       repo,
       number: item.number,

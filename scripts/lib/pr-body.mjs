@@ -43,10 +43,18 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
 // two-space close later reads as a new opener. One container level is stripped
 // before the *open* pattern on every line, because the opener is what carries
 // the marker; evidence lines are still kept as written.
-const CONTAINER_PREFIX = /^ {0,3}(?:(?:[-*+]|\d{1,9}[.)])[ \t]+|> ?)/
+const CONTAINER_PREFIX = /^( {0,3})(?:(?:([-*+])|(\d{1,9})[.)])[ \t]+|(>)[ \t]?)/
+
+function containerOf(line) {
+  const match = CONTAINER_PREFIX.exec(line)
+  if (match === null) return null
+  const marker = match[2] !== undefined ? 'bullet' : match[3] !== undefined ? 'ordered' : 'quote'
+  return { indent: match[1].length, marker, text: line.slice(match[0].length) }
+}
 
 function fenceText(line) {
-  return line.replace(CONTAINER_PREFIX, '')
+  const container = containerOf(line)
+  return container === null ? line : container.text
 }
 
 // #1793: the one fence view every reference rule reads. `pr-lint` used to read
@@ -67,13 +75,21 @@ export function unfenced(body) {
       }
       // Whether this fence lives inside a container is part of its state. A
       // fence opened by a marker may be closed by a bare run or by a run that
-      // carries the same kind of marker; a plain fence may not — inside it a
-      // line like `- ``` ` is content, and letting it close the fence would turn
-      // the following quoted text into evidence (#1303's review).
-      fence = { char: open[1][0], length: open[1].length, container: opener !== line }
+      // carries the same level and kind of marker; a plain fence may not — inside
+      // it a line like `- ``` ` is content, and letting it close the fence would
+      // turn the following quoted text into evidence (#1303's review).
+      fence = { char: open[1][0], length: open[1].length, container: containerOf(line) }
       continue
     }
-    const close = FENCE_CLOSE.exec(fence.container ? fenceText(line) : line)
+    // #1907: a nested marker (`  - ``` ` inside `- ``` `) is deeper than the
+    // container the fence opened in, so it is content, not a close.
+    let close = FENCE_CLOSE.exec(line)
+    if (close === null && fence.container !== null) {
+      const container = containerOf(line)
+      if (container !== null && container.indent === fence.container.indent && container.marker === fence.container.marker) {
+        close = FENCE_CLOSE.exec(container.text)
+      }
+    }
     if (close !== null && close[1][0] === fence.char && close[1].length >= fence.length) fence = null
   }
   return kept.join('\n')
