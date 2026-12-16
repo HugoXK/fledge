@@ -6964,6 +6964,11 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // retry. Each verb reuses the service action the console already calls, so the
     // audit rows and the timeline events are the same ones.
     if (command === 'retry' || command === 'pause' || command === 'resume' || command === 'cancel') {
+      // #1925 review: retry and resume act with the commenting member's role when
+      // Fledge knows them; an unknown commenter keeps the connection owner's
+      // identity the issue command has always used.
+      const actorUser = source.actor === '' ? undefined : store.userByLogin(source.actor)
+      const commandUserId = actorUser?.id ?? repo.user_id
       const linked = store.findWorkItemByIssueUrl(repo.id, issueUrl)
       if (linked === undefined) {
         await reply(`No work item is linked to this issue; nothing to ${command}.`)
@@ -7000,7 +7005,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
           await reply(`Job ${job.id} is ${job.status}; only a paused job can be resumed.`)
           return
         }
-        const result = await jobs.resumeJob(job.id)
+        const result = await jobs.resumeJob(job.id, commandUserId)
         await reply(result.ok && result.job !== undefined ? `Resumed job ${job.id} as job ${result.job.id}.` : `Could not resume job ${job.id}: ${result.error ?? 'unknown error'}`)
         return
       }
@@ -7008,7 +7013,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         await reply(`Job ${job.id} is still ${job.status}; pause or cancel it before retrying.`)
         return
       }
-      const result = await jobs.retryJob(job.id, repo.user_id, { workItemId: linked.id })
+      const result = await jobs.retryJob(job.id, commandUserId, { workItemId: linked.id })
       await reply(result.ok && result.job !== undefined ? `Queued job ${result.job.id} to retry job ${job.id}.` : `Could not retry job ${job.id}: ${result.error ?? 'unknown error'}`)
       return
     }

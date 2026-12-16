@@ -27,7 +27,7 @@ import { automationCommentBody } from '../lib/automationComment.js'
 import { parseEvidenceJson, withPolicyHash, type Evidence } from '../lib/evidence.js'
 import { applyReport, findingId, type FindingState } from '../lib/securityFindings.js'
 import { budgetScopeWordZh, budgetStop, type BudgetScopeCandidate } from '../lib/budgetScope.js'
-import { identityPrincipalId } from '../identity/authorization.js'
+import { actorRoleForRepo, identityPrincipalId } from '../identity/authorization.js'
 import { providerRefusalCode, REFUSAL_SENTENCES, type EnqueueRefusalCode, type FailureCode } from '../lib/failure.js'
 import type { MergeSkip, MergeSkipGate } from '../lib/mergeBanner.js'
 import { parseModelRun } from '../lib/modelRun.js'
@@ -586,12 +586,15 @@ export class Jobs {
     return { ok: true, ...prepared.stop }
   }
 
-  async resumeJob(jobId: string): Promise<{ ok: boolean; job?: JobRow; error?: string }> {
+  async resumeJob(jobId: string, actorUserId: string): Promise<{ ok: boolean; job?: JobRow; error?: string; code?: EnqueueRefusalCode; detail?: string }> {
     const job = this.store.getJob(jobId)
     if (job === undefined) return { ok: false, error: '任务不存在。' }
     if (job.status !== 'paused') return { ok: false, error: '只有已暂停的任务可以恢复。' }
     const repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return { ok: false, error: '仓库不存在。' }
+    // #1925 review: the role is the acting member's, resolved now — copying the
+    // paused row's `actor_role` let a developer resume a maintainer's review.
+    const actorRole = actorRoleForRepo(this.store, actorUserId, repo)
     const goal = job.checkpoint === null || job.checkpoint === '' ? job.goal : `${job.goal}\n\nResume from checkpoint:\n${job.checkpoint}`
     const kind = reenqueueKind(job)
     const declared = reenqueueWorkType(job, kind)
@@ -602,11 +605,19 @@ export class Jobs {
       ...(job.base_branch === null ? {} : { baseBranch: job.base_branch }),
       ...(job.work_item_id === null ? {} : { workItemId: job.work_item_id }),
       priority: job.priority,
-      // #1933: a resume continues the paused row's budget chain; #1925 keeps its role.
+      // #1933: a resume continues the paused row's budget chain; #1925 the acting
+      // member's role gates the start, never the paused row's recorded role.
       retryOf: job.id,
-      ...(job.actor_role === null ? {} : { actorRole: job.actor_role }),
+      ...(actorRole === null ? {} : { actorRole }),
     })
-    if (!result.ok || result.job === undefined) return { ok: false, error: result.error ?? '恢复失败。' }
+    if (!result.ok || result.job === undefined) {
+      return {
+        ok: false,
+        error: result.error ?? '恢复失败。',
+        ...(result.code === undefined ? {} : { code: result.code }),
+        ...(result.detail === undefined ? {} : { detail: result.detail }),
+      }
+    }
     this.store.updateJob(jobId, { status: 'cancelled', error: `resumed as ${result.job.id}`, finished_at: nowIso() })
     this.jobSpans.close(job, 'cancelled')
     this.store.audit(job.user_id, 'job.resumed', `${jobId} -> ${result.job.id}`)
@@ -626,6 +637,9 @@ export class Jobs {
     if (job.status === 'queued' || job.status === 'running') return { ok: false, error: '这个任务还在运行；请先暂停或取消。' }
     const repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return { ok: false, error: '仓库不存在。' }
+    // #1925 review: the role is the acting member's, resolved now — copying the
+    // previous row's `actor_role` let a developer retry a maintainer's review.
+    const actorRole = actorRoleForRepo(this.store, actorUserId, repo)
     // #390 review: the kind comes from the shared rule, not a ternary — mapping
     // a triage row to `iterate` turned a no-touch, read-only run into a job that
     // may write, and the same expression sat in the resume path.
@@ -645,7 +659,7 @@ export class Jobs {
       // the immediate parent every time — naming the grandparent skipped the
       // middle attempt's rows when a retry was retried (#676 review).
       retryOf: job.id,
-      ...(job.actor_role === null ? {} : { actorRole: job.actor_role }),
+      ...(actorRole === null ? {} : { actorRole }),
       // #353: both callers are a person — the console's retry button and an
       // issue-thread `/fledge retry` — so the run is theirs. The trigger alone
       // cannot say that: `followup` is also what `tick()` enqueues.

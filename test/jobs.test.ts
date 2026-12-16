@@ -1177,7 +1177,7 @@ test('a running job can be cancelled and a paused job can be resumed', async () 
     const paused = await jobs.pauseJob('job_pause')
     assert.equal(paused.ok, true)
     assert.equal(store.getJob('job_pause')?.status, 'paused')
-    const resumed = await jobs.resumeJob('job_pause')
+    const resumed = await jobs.resumeJob('job_pause', user.id)
     assert.equal(resumed.ok, true)
     assert.ok(resumed.job)
     assert.equal(store.getJob('job_pause')?.status, 'cancelled')
@@ -5199,7 +5199,7 @@ test('#1933 resuming a budget-paused job keeps the per-job budget chain', async 
     assert.equal(store.getJob('job_resume_budget_1')?.status, 'paused')
     assert.match(String(store.getJob('job_resume_budget_1')?.error), /^JOB_BUDGET_PAUSED/)
 
-    const resumed = await jobs.resumeJob('job_resume_budget_1')
+    const resumed = await jobs.resumeJob('job_resume_budget_1', user.id)
     assert.equal(resumed.ok, true)
     assert.ok(resumed.job)
     const resumedId = resumed.job!.id
@@ -5214,7 +5214,7 @@ test('#1933 resuming a budget-paused job keeps the per-job budget chain', async 
     assert.match(String(store.getJob(resumedId)?.error), /^JOB_BUDGET_PAUSED/)
 
     store.updateRepo(repo.id, { job_budget_cny: 100 })
-    const resumedAgain = await jobs.resumeJob(resumedId)
+    const resumedAgain = await jobs.resumeJob(resumedId, user.id)
     assert.equal(resumedAgain.ok, true)
     assert.ok(resumedAgain.job)
     const thirdId = resumedAgain.job!.id

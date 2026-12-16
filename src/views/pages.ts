@@ -4771,7 +4771,7 @@ export function replayPage(input: {
       ${fact(t('提供方', 'Provider'), 'provider_label')}
       ${fact(t('模型', 'Model'), 'provider_model')}
       ${fact(t('重试次数', 'Retry attempt'), 'retry_attempt')}
-      ${fact(t('重试自', 'Retry of'), 'retry_of')}
+      ${fact(t('重试或恢复自', 'Retry or resume of'), 'retry_of')}
     </div>
     <h2 class="mt-16">${escapeHtml(t('未公开的字段', 'Withheld fields'))}</h2>
     ${unknownRows}

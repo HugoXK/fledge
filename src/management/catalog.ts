@@ -256,10 +256,11 @@ const taskResume: Operation = {
     if (repo === undefined) return { status: 'failed', errorCode: 'project_not_found', errorMessage: 'the project does not exist' }
     const job = context.store.getJob(target.jobId ?? '')
     if (job === undefined || job.repo_id !== repo.id) return { status: 'failed', errorCode: 'job_not_found', errorMessage: 'the job does not exist in this project' }
-    const result = await context.jobs.resumeJob(job.id)
-    if (!result.ok || result.job === undefined) {
-      return { status: 'failed', errorCode: 'job_not_resumable', errorMessage: result.error ?? 'the job could not be resumed' }
-    }
+    // #1925 review: the resume runs with the acting member's role, and an enqueue
+    // refusal (ROLE_FORBIDDEN for a developer resuming a review) keeps its code so
+    // the console names the real cause instead of "not resumable".
+    const result = await context.jobs.resumeJob(job.id, context.principalId)
+    if (!result.ok || result.job === undefined) return refused(result.code, result.error, result.detail, 'job_not_resumable')
     return { status: 'succeeded', result: { jobId: result.job.id } }
   },
 }

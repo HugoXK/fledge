@@ -930,10 +930,12 @@ and a skipped check never read the same. The writer of that field is the drill's
   the maintainer-only plan, rule-change, execute and work-state actions require
   `maintainer`; work-level actions (priority, relations, `/work`, work
   run/scope/verify) accept `maintainer` or `developer`; a viewer is refused.
-  `enqueue` records the acting role in `jobs.actor_role`, and dispatch, resume,
-  retry and scheduled retry release carry that role forward, so authorization
-  follows the member who started the work instead of `repo.repo_role`, which
-  only declares Fledge's upstream access. Work enqueued without an actor (the
+  `enqueue` records the acting role in `jobs.actor_role`; dispatch and scheduled
+  retry release carry that record forward, while a manual retry or resume
+  resolves the acting member's role again, so a developer cannot restart a
+  maintainer-started review. Authorization therefore follows the member who
+  acted instead of `repo.repo_role`, which only declares Fledge's upstream
+  access. Work enqueued without an actor (the
   scheduled review scan) stores NULL and falls back to `repo.repo_role`; a
   repository whose `repo_role` is NULL still has no ambient role, so an
   actor-less `review` dispatch is refused with `ROLE_REQUIRED`.

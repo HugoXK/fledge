@@ -639,6 +639,75 @@ test('#1925 review authorization follows the acting member role in both directio
   }
 })
 
+test('#1925 a developer member cannot retry a failed maintainer-started review job', async () => {
+  const h = await harness()
+  try {
+    const repo = plainRepo(h, 'repo1925-review-retry', { repoRole: null })
+    h.store.addRepoMember({ repoId: repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const ownerSession = sessionFor(h.built, h.owner)
+    const memberSession = sessionFor(h.built, h.member)
+
+    const started = await postForm(h.built, ownerSession, `/repos/${repo.id}/review`, {})
+    assert.equal(started.statusCode, 302)
+    assert.equal(flashOf(started)?.error, undefined, `owner /review was refused: ${flashOf(started)?.error?.key ?? ''}`)
+    const review = h.store.listJobsForRepo(repo.id, 10).find((job) => job.kind === 'review')
+    assert.ok(review !== undefined, 'the owner started a review job')
+    assert.equal(review.actor_role, 'maintainer')
+    h.store.updateJob(review.id, { status: 'failed', error: 'bridge error', finished_at: new Date().toISOString() })
+
+    const reviewCount = () => h.store.listJobsForRepo(repo.id, 20).filter((job) => job.kind === 'review').length
+    const before = reviewCount()
+    assert.equal(before, 1)
+    const retry = await postForm(h.built, memberSession, `/repos/${repo.id}/jobs/${review.id}/retry`, {})
+    assert.equal(retry.statusCode, 302)
+    assert.match(flashOf(retry)?.error?.key ?? '', /^ROLE_FORBIDDEN:/, `developer retry of a review job must be ROLE_FORBIDDEN: ${flashOf(retry)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before, 'the developer retry created no review job')
+    assert.equal(h.store.getJob(review.id)?.status, 'failed', 'the failed review job is left for a maintainer')
+
+    // The maintainer can still retry the same job.
+    const ownerRetry = await postForm(h.built, ownerSession, `/repos/${repo.id}/jobs/${review.id}/retry`, {})
+    assert.equal(ownerRetry.statusCode, 302)
+    assert.equal(flashOf(ownerRetry)?.error, undefined, `owner retry of a review job was refused: ${flashOf(ownerRetry)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before + 1, 'the owner retry queued one review job')
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1925 a developer member cannot resume a paused maintainer-started review job', async () => {
+  const h = await harness()
+  try {
+    const repo = plainRepo(h, 'repo1925-review-resume', { repoRole: null })
+    h.store.addRepoMember({ repoId: repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const ownerSession = sessionFor(h.built, h.owner)
+    const memberSession = sessionFor(h.built, h.member)
+
+    const started = await postForm(h.built, ownerSession, `/repos/${repo.id}/review`, {})
+    assert.equal(started.statusCode, 302)
+    assert.equal(flashOf(started)?.error, undefined, `owner /review was refused: ${flashOf(started)?.error?.key ?? ''}`)
+    const review = h.store.listJobsForRepo(repo.id, 10).find((job) => job.kind === 'review')
+    assert.ok(review !== undefined, 'the owner started a review job')
+    assert.equal(review.actor_role, 'maintainer')
+    h.store.updateJob(review.id, { status: 'paused', error: 'paused for a deploy' })
+
+    const reviewCount = () => h.store.listJobsForRepo(repo.id, 20).filter((job) => job.kind === 'review').length
+    const before = reviewCount()
+    assert.equal(before, 1)
+    const resume = await postForm(h.built, memberSession, `/repos/${repo.id}/jobs/${review.id}/resume`, {})
+    assert.equal(resume.statusCode, 302)
+    assert.match(flashOf(resume)?.error?.key ?? '', /^ROLE_FORBIDDEN:/, `developer resume of a review job must be ROLE_FORBIDDEN: ${flashOf(resume)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before, 'the developer resume created no review job')
+    assert.equal(h.store.getJob(review.id)?.status, 'paused', 'the paused review job is left for a maintainer')
+
+    const ownerResume = await postForm(h.built, ownerSession, `/repos/${repo.id}/jobs/${review.id}/resume`, {})
+    assert.equal(ownerResume.statusCode, 302)
+    assert.equal(flashOf(ownerResume)?.error, undefined, `owner resume of a review job was refused: ${flashOf(ownerResume)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before + 1, 'the owner resume queued one review job')
+  } finally {
+    await h.built.close()
+  }
+})
+
 test('#1926 a developer member cannot take maintainer-only plan, acknowledgement or state actions', async () => {
   const h = await harness()
   const repo = plainRepo(h, 'repo1926-dev-deny', { repoRole: 'maintainer' })
