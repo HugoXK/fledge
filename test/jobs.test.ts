@@ -16,7 +16,7 @@ import { REVIEW_INSTRUCTION_MAX, REVIEW_INSTRUCTION_LABEL } from '../src/lib/fol
 import { nextTime } from '../src/schedules/next.js'
 import { scheduleFromRow } from '../src/schedules/tick.js'
 import { effectivePolicyHash } from '../src/lib/policy.js'
-import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig } from './helpers.js'
+import { json, makeUser, MemoryMailer, readBody, startFakeServer, testConfig, verifiedCredential } from './helpers.js'
 
 test('iterate dispatches to the Chief and review to the Reviewer', async () => {
   const config = testConfig({ flybot: { ...testConfig().flybot, instanceImage: 'image' } })
@@ -34,6 +34,7 @@ test('iterate dispatches to the Chief and review to the Reviewer', async () => {
   try {
     const user = makeUser(store, { login: 'dispatch-user', status: 'approved' })
     const repo = store.createRepo({ id: 'repo_dispatch', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: true })
+    verifiedCredential(jobs, repo.id)
     store.saveRepoInstance({
       repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/dispatch', bridge_script: '/tmp/bridge',
       dsh_port: 1, bridge_port: 2, model_port: 3, model_bind: '127.0.0.1', image: 'image',
@@ -342,6 +343,7 @@ test('one exhausted user does not end the scheduled review pass for the reposito
     const healthy = makeUser(store, { login: 'pass-quota-healthy', status: 'approved' })
     const repoA = store.createRepo({ id: 'repo_pass_a', userId: exhausted.id, owner: 'o', name: 'pass-a', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: true })
     const repoB = store.createRepo({ id: 'repo_pass_b', userId: healthy.id, owner: 'o', name: 'pass-b', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440, canReview: true, reviewerEnabled: true })
+    verifiedCredential(jobs, repoA.id, repoB.id)
 
     await jobs.tick()
 
@@ -366,6 +368,7 @@ test('one exhausted user does not end the auto pass for the repositories behind 
     const healthy = makeUser(store, { login: 'auto-pass-healthy', status: 'approved' })
     const repoA = store.createRepo({ id: 'repo_auto_pass_a', userId: exhausted.id, owner: 'o', name: 'auto-a', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: true, intervalMinutes: 1440 })
     const repoB = store.createRepo({ id: 'repo_auto_pass_b', userId: healthy.id, owner: 'o', name: 'auto-b', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: true, intervalMinutes: 1440 })
+    verifiedCredential(jobs, repoA.id, repoB.id)
 
     await jobs.tick()
 
@@ -602,6 +605,7 @@ test('plan jobs dispatch as plan and keep a checkpoint', async () => {
   try {
     const user = makeUser(store, { login: 'plan-user', status: 'approved' })
     const repo = store.createRepo({ id: 'repo_plan', userId: user.id, owner: 'o', name: 'p', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: 'plan goal', autoIterate: false, intervalMinutes: 1440 })
+    verifiedCredential(jobs, repo.id)
     const result = await jobs.enqueue(repo, 'manual', undefined, 'plan')
     assert.equal(result.ok, true)
     assert.equal(contexts[0]?.kind, 'plan')
@@ -1064,6 +1068,7 @@ test('a stale review role is refreshed before enqueue', async () => {
       autoIterate: false,
       intervalMinutes: 1440,
     })
+    verifiedCredential(jobs, repo.id)
     const result = await jobs.enqueue(repo, 'manual', undefined, 'review')
     assert.equal(result.ok, true)
     const refreshed = store.getRepo(repo.id)!
@@ -2992,6 +2997,7 @@ test('the scheduler runs one discovery session when idle, then idles', async () 
       defaultBranch: 'main', tokenEnc: 'x', permission: 'admin',
       repoRole: 'developer', goal: 'fix bugs', autoIterate: true, intervalMinutes: 60,
     })
+    verifiedCredential(jobs, repo.id)
     await jobs.tick()
     const created = store.listJobsForRepo(repo.id)
     assert.equal(created.length, 1)
@@ -3712,6 +3718,7 @@ test('a due review retry becomes one review job with retry_of and retry_attempt'
   try {
     const user = makeUser(store, { login: 'review-release-user', status: 'approved' })
     const repo = store.createRepo({ id: 'repo_review_release', userId: user.id, owner: 'o', name: 'release', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 720, canReview: true, reviewerEnabled: true })
+    verifiedCredential(jobs, repo.id)
     const item = store.createWorkItem({ id: 'work_review_release', repoId: repo.id, userId: user.id, title: 'review the pull request', prUrl: 'https://github.com/o/release/pull/5', state: 'pr_ready' })
     const secret = 'review-release-secret'
 
@@ -4945,6 +4952,7 @@ test('#1864: the tick keeps a parked routing while the repository is busy, then 
   try {
     const user = makeUser(store, { login: 'routing-retry-user', status: 'approved' })
     const repo = store.createRepo({ id: 'repo_routing_retry', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', canReview: true, reviewerEnabled: true, upstreamHtmlUrl: 'https://github.com/o/r', forkHtmlUrl: null, goal: '', autoIterate: false, intervalMinutes: 1440 })
+    verifiedCredential(jobs, repo.id)
     const prUrl = 'https://github.com/o/r/pull/1'
     const iterate = store.createJob({ id: 'job_routing_retry', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'h', platformTokenHash: '', kind: 'iterate' })
     store.updateJob(iterate.id, { pr_url: prUrl, status: 'succeeded', finished_at: new Date().toISOString() })

@@ -6,7 +6,7 @@ import { CARRY_OVER_MARKER } from '../src/jobs/continuity.js'
 import { playbookFor, playbookTextHash, teamLabelFor } from '../src/flybot/playbook.js'
 import type { InstanceManager, RepoTeam } from '../src/flybot/instances.js'
 import type { RepoRules } from '../src/rules.js'
-import { makeUser, MemoryMailer, testConfig } from './helpers.js'
+import { makeUser, MemoryMailer, testConfig, verifiedCredential } from './helpers.js'
 
 // #1118: the sealed contract has to name the playbook text the team was told.
 // `ensurePlaybook` applies `playbookFor(role, team, repo.goal)` — the goal the
@@ -87,6 +87,7 @@ function harness(goal: string, upstreamName: string) {
     upstreamDefaultBranch: 'main',
   })
   const jobs = new Jobs(store, config, { name: 'flybot', async run() { return { status: 'running' } } }, new MemoryMailer(), fakeInstances(upstreamName))
+  verifiedCredential(jobs, repo.id)
   // The rules read is the only network step; the seal is what this case is about.
   ;(jobs as unknown as { loadRules: () => Promise<{ ok: true; rules: RepoRules }> }).loadRules = async () => ({ ok: true, rules: RULES })
   return { store, jobs, repo, user }

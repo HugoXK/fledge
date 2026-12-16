@@ -13,7 +13,7 @@ import type { JobRow } from '../src/db.js'
 import { planPacketHash } from '../src/lib/planDecision.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import type { Runner } from '../src/jobs/runner.js'
-import { flashOf, formBody, json, makeUser, MemoryMailer, readBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
+import { flashOf, formBody, json, makeUser, MemoryMailer, readBody, sessionFor, startFakeServer, testConfig, verifiedCredential } from './helpers.js'
 import type { UserRow } from '../src/db.js'
 
 // #634: the fixture stays under the 16-character floor on purpose —
@@ -84,6 +84,7 @@ async function harness(options: { evidence?: boolean } = {}): Promise<Harness> {
   const item = store.createWorkItem({ id: 'wi_plan_decision', repoId: repo.id, userId: user.id, title: 'plan', issueUrl: ISSUE_URL, state: 'triaged', jobId: job.id })
   store.updateJob(job.id, { work_item_id: item.id })
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner, startScheduler: false })
+  verifiedCredential(built.jobs, repo.id)
   const session = sessionFor(built, user)
   let delivery = 0
   return {

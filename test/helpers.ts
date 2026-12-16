@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { loadConfig, type Config } from '../src/config.js'
 import type { JobRow, Store, UserRow } from '../src/db.js'
+import type { Jobs } from '../src/jobs/service.js'
 import type { Mailer, MailMessage } from '../src/email/mailer.js'
 import { randomId, sha256Hex } from '../src/lib/secrets.js'
 import { decodeFlash, FLASH_COOKIE, type FlashState } from '../src/lib/flash.js'
@@ -120,6 +121,14 @@ export function makeUser(store: Store, options: { login?: string; admin?: boolea
   })
   if (options.status !== undefined && options.status !== user.status) store.setUserStatus(user.id, options.status, 'test')
   return store.userById(user.id)!
+}
+
+// #1877: the credential preflight refuses a repository whose default branch
+// cannot be read. A test that is not about that preflight starts from the same
+// 10-minute cache entry a successful preflight writes, instead of a GitHub double.
+export function verifiedCredential(jobs: Jobs, ...repoIds: string[]): void {
+  const cache = (jobs as unknown as { credentialCache: Map<string, { at: number }> }).credentialCache
+  for (const repoId of repoIds) cache.set(repoId, { at: Date.now() })
 }
 
 export function sessionFor(built: BuiltApp, user: UserRow): { raw: string; csrf: string; cookie: string } {

@@ -4,7 +4,7 @@ import { Store } from '../src/db.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner } from '../src/jobs/runner.js'
 import { decideMention, mentionIdentity, mentionJobKind, type MentionTarget } from '../src/lib/mentionGovernance.js'
-import { MemoryMailer, makeUser, testConfig } from './helpers.js'
+import { MemoryMailer, makeUser, testConfig, verifiedCredential } from './helpers.js'
 
 // #637: the mention rule is a pure decision, so every branch of it is proven
 // here without a webhook, and the three cases that decide the card are proven
@@ -94,6 +94,7 @@ function harness(): Harness {
   })
   // A review job has to pass the role-age gate, which a console refresh would do.
   store.updateRepo(repo.id, { role_checked_at: new Date().toISOString() })
+  verifiedCredential(jobs, repo.id)
   return { jobs, store, repoId: repo.id, close: () => store.close() }
 }
 
