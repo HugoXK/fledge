@@ -3105,10 +3105,12 @@ the change story makes, so a verdict recorded before a new commit was pushed is
 reported as `stale` instead of being read as green. The card also mirrors the
 merge gate's own answers — GitHub's `behind` (base moved), `dirty` (conflict),
 `blocked`, pending and failing checks, the path guard, an unacknowledged rule
-change, changes-requested reviews, the role, and the independent review's risk —
-so a state it calls ready is not one the merge path refuses on those grounds. It
-adds no merge call and no second verdict vocabulary; the policy stays in
-`tryMerge`, and the repository's own settings stay with #885.
+change, changes-requested reviews, the role, the ownership gate (the routing
+row and the required owners' approvals at this tip, read by the route from the
+same cached pull-request read) and the independent review's risk — so a state it
+calls ready is not one the merge path refuses on those grounds. It adds no merge
+call and no second verdict vocabulary; the policy stays in `tryMerge`, and the
+repository's own settings stay with #885.
 
 The repository page's delivery list links to this card rather than rendering a
 second merge control; the bulk "merge all clean PRs" action is unchanged.
@@ -4518,7 +4520,10 @@ The read model is one function, `Store.productLoopMetrics(since)`: the page
 (`src/views/product.ts`), the CSV (`GET /admin/product.csv`) and the optional
 daily push (`src/metrics/productWebhook.ts`) all render its result, so a number
 the operator exports is the number they read. A metric with no sample is `null`
-and prints `n/a`, never a confident zero.
+and prints `n/a`, never a confident zero. The evidence band's `completeRate` is
+the intersection its sentence promises — succeeded jobs in the window that carry
+both a pull request and a known cost — not the smaller of the two marginal
+counts, which can be positive while no single job is complete.
 
 Two switches, one direction each. `settings.product.analytics = 'off'` stops the
 record before it is written: no row and no salt, and the page prints the off

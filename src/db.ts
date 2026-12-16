@@ -5263,6 +5263,10 @@ export class Store {
     const completed = count("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('succeeded', 'failed') AND created_at >= ?", sinceIso)
     const withPr = count("SELECT COUNT(*) AS n FROM jobs WHERE status = 'succeeded' AND pr_url IS NOT NULL AND created_at >= ?", sinceIso)
     const withCost = count("SELECT COUNT(*) AS n FROM jobs WHERE status = 'succeeded' AND cost_usd > 0 AND created_at >= ?", sinceIso)
+    // #1917: the page says a job is complete when it carries both. Two marginals
+    // can each be nonzero with an empty intersection, so completeRate counts the
+    // rows in both sets, not the smaller marginal.
+    const withPrAndCost = count("SELECT COUNT(*) AS n FROM jobs WHERE status = 'succeeded' AND pr_url IS NOT NULL AND cost_usd > 0 AND created_at >= ?", sinceIso)
     const unknownCost = count("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('succeeded', 'failed') AND cost_usd <= 0 AND created_at >= ?", sinceIso)
     return {
       windowEvents: rows.length,
@@ -5276,7 +5280,7 @@ export class Store {
         succeeded,
         withPr,
         withCost,
-        completeRate: succeeded === 0 ? null : Math.round((Math.min(withPr, withCost) / succeeded) * 1000) / 10,
+        completeRate: succeeded === 0 ? null : Math.round((withPrAndCost / succeeded) * 1000) / 10,
         completed,
         unknownCost,
         unknownCostRate: completed === 0 ? null : Math.round((unknownCost / completed) * 1000) / 10,

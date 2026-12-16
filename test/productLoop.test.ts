@@ -138,6 +138,44 @@ test('a quiet window reports n/a instead of a confident zero', () => {
   assert.equal(snapshot.returning.repositories, 0)
 })
 
+test('completeRate counts the jobs that carry both a pull request and a known cost', () => {
+  const store = memoryStore()
+  const user = makeUser(store, { login: 'complete-rate-owner' })
+  const repoId = repoFor(store, user.id, 'repo-complete-rate')
+  const add = (id: string, prUrl: string | null, cost: number): void => {
+    store.createJob({
+      id, repoId, userId: user.id, trigger: 'manual', goal: 'g',
+      callbackHash: sha256Hex(`cb-${id}`), platformTokenHash: '', kind: 'iterate', baseBranch: 'main',
+    })
+    store.updateJob(id, { status: 'succeeded', ...(prUrl === null ? {} : { pr_url: prUrl }), ...(cost > 0 ? { cost_usd: cost } : {}) })
+  }
+  // #1917: both marginals are 1 but the sets are disjoint, so the intersection
+  // the page promises ("carry both") is empty.
+  add('job_pr_no_cost', 'https://github.com/o/r/pull/1', 0)
+  add('job_cost_no_pr', null, 1.5)
+  const disjoint = store.productLoopMetrics(new Date(0).toISOString())
+  assert.equal(disjoint.evidence.succeeded, 2)
+  assert.equal(disjoint.evidence.withPr, 1, 'the PR marginal keeps its own meaning')
+  assert.equal(disjoint.evidence.withCost, 1, 'the cost marginal keeps its own meaning')
+  assert.equal(disjoint.evidence.completeRate, 0, 'neither marginal is a complete job')
+  // One of three succeeded jobs carries both: 1/3, not min(2, 2)/3.
+  add('job_both', 'https://github.com/o/r/pull/2', 2)
+  const partial = store.productLoopMetrics(new Date(0).toISOString())
+  assert.equal(partial.evidence.succeeded, 3)
+  assert.equal(partial.evidence.withPr, 2)
+  assert.equal(partial.evidence.withCost, 2)
+  assert.equal(partial.evidence.completeRate, 33.3)
+  // Three of five succeeded jobs carry both: 60, not min(4, 4)/5 = 80.
+  add('job_both_2', 'https://github.com/o/r/pull/3', 0.25)
+  add('job_both_3', 'https://github.com/o/r/pull/4', 0.25)
+  const more = store.productLoopMetrics(new Date(0).toISOString())
+  assert.equal(more.evidence.succeeded, 5)
+  assert.equal(more.evidence.withPr, 4)
+  assert.equal(more.evidence.withCost, 4)
+  assert.equal(more.evidence.completeRate, 60)
+  store.close()
+})
+
 test('the funnel is computed from the events, in order, per repository', () => {
   const store = memoryStore()
   const user = makeUser(store)

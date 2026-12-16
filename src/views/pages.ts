@@ -53,6 +53,7 @@ import { MIN_DISCOVERY_INTERVAL_MINUTES, carryOverHeaderFromBlock, carryOverHead
 import { parseModelRun } from '../lib/modelRun.js'
 import { mergeReadiness, parsePathGuard, parseVerification } from '../lib/verification.js'
 import { reviewMergeCard, reviewMergeState, type PullTip } from './reviewMerge.js'
+import type { OwnershipBlock } from '../lib/mergeOwnership.js'
 import { parseAdversarialRecord, type AdversarialRecord } from '../lib/adversarialReview.js'
 import { UNTRUSTED_EVENT_KIND } from '../lib/firewall.js'
 import { parseUntrustedMeta } from '../lib/untrusted.js'
@@ -3929,6 +3930,10 @@ export function jobPage(input: {
   // story uses. Without it the card says it could not read the tip instead of
   // assuming the stored verdict still covers it.
   pullTip?: PullTip | null
+  // #1915: the ownership verdict the merge route reads, assembled by the route
+  // from the routing row and the reviews at this tip. Absent on a surface that
+  // has no pull request to read.
+  ownership?: OwnershipBlock | null
   cancel?: { revision: number; idempotencyKey: string }
   pause?: { revision: number; idempotencyKey: string }
   execute?: { revision: number; idempotencyKey: string }
@@ -4476,6 +4481,7 @@ export function jobPage(input: {
     guard: pathGuard,
     adversarial,
     tip: supportMode ? null : input.pullTip ?? null,
+    ownership: supportMode ? null : input.ownership ?? null,
   })
   const reviewMerge = supportMode || mergeState.kind === 'none'
     ? ''
