@@ -1321,8 +1321,9 @@ it cannot map instead of reporting the history complete, and `listPullRequestFil
 (`GET /pulls/{number}/files`) refuses instead of reporting a complete change with
 zero paths. The error class is the module's existing one, so the callers'
 existing catches turn each case into a named refusal rather than an unhandled
-crash. `getContentAtRef` (`GET /contents/{path}`) refuses a 2xx body that is not
-a file instead of returning `null`; `404` still means "not found" (#1889).
+crash. `getContentAtRef` (`GET /contents/{path}`) refuses a 2xx object that is not
+a Contents body instead of returning `null` (a directory listing still maps to
+`null`, since the path holds no file); `404` still means "not found" (#1889).
 `compareCommits` (`GET /compare/{base}...{head}`) and `getBranchProtection` (the
 `contexts` of `GET /branches/{branch}/protection`) are part of the same
 contract: an unmappable body throws instead of mapping to an empty answer

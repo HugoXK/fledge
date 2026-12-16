@@ -249,6 +249,7 @@ test('#1889: getContentAtRef refuses an unmappable body with reason unmappable, 
   const github = await guarded([
     ['/repos/o/r/contents/.github/workflows/ci.yml', UNMAPPABLE],
     ['/repos/o/r/contents/README.md', { type: 'file', sha: 'a'.repeat(40), size: 6, content: Buffer.from('hello\n').toString('base64'), encoding: 'base64' }],
+    ['/repos/o/r/contents/emptydir', []],
   ])
   try {
     const client = new GithubClient('token', github.url)
@@ -260,6 +261,7 @@ test('#1889: getContentAtRef refuses an unmappable body with reason unmappable, 
     const real = await client.getContentAtRef('o', 'r', 'README.md', 'main')
     assert.deepEqual(real, { type: 'file', sha: 'a'.repeat(40), size: 6, content: 'hello\n' })
     assert.equal(await client.getContentAtRef('o', 'r', 'missing.yml', 'main'), null, '404 keeps its null meaning')
+    assert.equal(await client.getContentAtRef('o', 'r', 'emptydir', 'main'), null, 'a directory listing is a mapped shape, and holds no file to read')
   } finally {
     await github.close()
   }

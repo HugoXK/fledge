@@ -401,7 +401,8 @@ export class GithubClient implements SourceProvider {
         content?: string
         encoding?: string
       }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`)
-      if (Array.isArray(data) || typeof data.type !== 'string') throw new GithubError(500, `file ${path} at ${ref} could not be read; refusing to read an unmappable body as a missing file`, 'unmappable')
+      if (Array.isArray(data)) return null // a directory listing holds no file to read
+      if (typeof data.type !== 'string') throw new GithubError(500, `file ${path} at ${ref} could not be read; refusing to read an unmappable body as a missing file`, 'unmappable')
       if (data.type !== 'file') {
         return { type: data.type, sha: typeof data.sha === 'string' ? data.sha : '', size: Number(data.size ?? 0), content: '' }
       }
