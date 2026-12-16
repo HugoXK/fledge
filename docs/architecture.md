@@ -1332,8 +1332,10 @@ and a skipped check never read the same. The writer of that field is the drill's
   refreshes the title only, and a `pull_request_review` submission does not
   change its state. Jobs
   link to a work item, and issue/PR/review webhooks keep state and PR outcome in
-  sync. Issue labels map `priority:high|medium|low` (or `p0`–`p3`) to work-item
-  priority, and an `agent-ready` label moves a proposed item to triaged. A
+  sync. Issue labels map `priority:P0`–`priority:P3` (and the legacy
+  `priority:high|medium|low` or `p0`–`p3` aliases) to work-item priority on the
+  P0=30/P1=20/P2=10/P3=0 ladder, and an `agent-ready` label moves a proposed
+  item to triaged. A
   repository can require a plan before code; a maintainer approves or
   rejects it with allowed/forbidden path constraints, and execution is blocked
   until approval. #634: the decision is one record on the job row —
@@ -3751,7 +3753,10 @@ test command; the default branch requires a check; and no pull request merged in
 the window landed without a successful check. A gap names the workflow file or the
 branch it read, so the operator can re-read the same evidence on GitHub. A
 protection read GitHub refuses is `unknown`, never `gated`; a report with no
-branch protection is `gaps`.
+branch protection is `gaps`. A read GitHub answers 2xx for but the client
+cannot map (`GithubError` with `reason === 'unmappable'`) turns only the
+affected finding into `unknown` on a 200 page; a transport failure still
+rethrows to the generic 500 page (#1889).
 
 The workflow trigger and test command are read as text, not parsed YAML, and the
 report quotes the line it matched. Nothing here creates a branch, a commit or a

@@ -83,6 +83,15 @@ branch (#1721): one `cost_known = 0` row whose `meta` names `body_truncated`, it
 audit entry and its job event, one ERROR `chat` span, and a `502` with
 `provider_error` to the client — never the socket's own `ECONNRESET` text.
 
+A non-stream provider answer larger than `MAX_RESPONSE_BYTES` (20 MiB, the same
+ceiling as the request body) is refused as an attempt, not forwarded (#1875). A
+declared `content-length` past the limit is refused before the body is read, and
+a chunked body is cut as soon as the running byte count passes it. The attempt
+writes one `cost_known = 0` row whose `meta` names `provider_response_too_large`,
+its audit entry and its job event, one ERROR `chat` span, and the client gets a
+`502` with `provider_response_too_large`; no success row is written. The
+streaming path is forwarded chunk by chunk and has no such ceiling (#1876).
+
 An attempt that never reached a model is not billed: a `404` whose body says the
 model does not exist writes no ledger row, so a model its provider has retired
 costs nothing, and the fallback to the next selected model is priced on its own
@@ -94,6 +103,13 @@ parses each SSE `data:` line. It keeps the last `usage` object, including nested
 `completion_tokens_details` / `prompt_tokens_details`, and meters after the
 stream ends. A request that is already in flight is allowed to finish; the
 **next** request sees the updated balance.
+
+A stream is forwarded with backpressure (#1876): when the client's socket buffer
+fills and `write()` returns false, the gateway pauses the upstream read and
+resumes it on the reply's `drain`, so a slow reader does not make Fledge buffer
+the whole answer in memory. If the client disconnects mid-stream, the upstream
+response is destroyed and the attempt is closed once with the same one-row rule
+as any mid-flight stream failure.
 
 ## Enforcement
 
@@ -280,6 +296,23 @@ carries `repo_id` resolves `body.model` to the selected provider model and calls
 that provider; an unselected model falls back to the user's legacy own model,
 then the platform model.
 
+A token without a repository (a personal access token) resolves `body.model`
+against the user's own provider models instead of a repository selection (#1896):
+a hit calls that provider and is never platform-funded, so it spends no platform
+quota. A hit whose provider is disabled is refused with
+`FLEDGE_PROVIDER_DISABLED` and never falls back to the platform model; a miss, or
+a request with no `model`, keeps the legacy own model then platform model
+fallback. Every provider destination, whether repository-selected or reached
+through a user provider model, passes the same use-time URL guard
+(`resolveSafeModelUrl`); a refused destination answers `502` with
+`provider_destination_refused` / `FLEDGE_MODEL_DESTINATION_REFUSED` and is not
+retried or fallen back to another target.
+
+Provider base URLs may carry a query string (for example
+`https://host/v1?api-version=2024-01-01`); the gateway appends
+`/chat/completions` to the parsed URL path, so the query survives and a single
+trailing slash never doubles the separator (#1874).
+
 `/v1/models` answers with what the same token can call. A repository token lists
 its selected aliases; when the repository sets a provider policy, an alias the
 policy refuses (provider disabled, outside the allowlist or outside the required
@@ -287,8 +320,19 @@ region) is dropped, and an all-refused selection answers an empty list rather
 than the platform model, because `POST` refuses every entry with
 `FLEDGE_PROVIDER_NOT_ALLOWED`, `FLEDGE_PROVIDER_DISABLED`,
 `FLEDGE_PROVIDER_REGION_NOT_ALLOWED` or `FLEDGE_PROVIDER_POLICY_NO_MODEL`. A
-repository token with no selection, and a token with no repository, fall back to
-the user's own model and then the platform model.
+token without a repository lists the user's own provider models when there are
+any, dropping the models of a provider that is disabled; with no usable provider
+model it follows the same fallback as `POST`.
+
+The legacy own-model fallback counts only when both `own_llm_base_url` and the
+stored key (`own_llm_key_enc`) are present, the same predicate `POST` uses, so
+discovery never advertises a model the token cannot call. The fallback's model
+name is `own_llm_model` when set, otherwise the configured platform model.
+Finally, the platform model is listed only when `PLATFORM_LLM_KEY` is
+configured, because `POST` refuses an unset key with `503`
+`platform_model_unavailable`; an unconfigured platform key therefore answers
+`{"object":"list","data":[]}` instead of advertising a model it cannot call
+(#1895).
 
 Adding a model performs a 1-token test from Fledge. A failed test is an error and
 nothing is saved. A provider can be edited after re-testing every existing model,

@@ -156,7 +156,7 @@ import { applyGatePlan } from './gates/apply.js'
 import { memoryMissingPage, memoryPage } from './views/memory.js'
 import { rulesOverridesPage } from './views/rules.js'
 import { ciGatePage } from './views/ciGate.js'
-import { reportCiGate } from './lib/ciGate.js'
+import { reportCiGate, type CiGateUnreadable } from './lib/ciGate.js'
 import { isRulePath, MAX_RULE_FILE_BYTES } from './rules.js'
 import { AGENT_NOTE_LIMIT, audienceVisible, canDecideProposal, MEMORY_DOCUMENT_VERIFICATION, memoryDigest, parseAgentNoteInput, parseMemoryInput, proposalDecisionStatus, proposalDecisionVerification, searchMemories, visibleMemories } from './lib/memory.js'
 import { documentRefusal, fileBlobSha, isAncestorStatus, isDocumentPath, type DocumentProof } from './lib/memoryDocument.js'
@@ -2404,13 +2404,33 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (token === '') throw httpError(400, '这个仓库没有可用的 GitHub token。', 'REPO_TOKEN_MISSING')
     const client = sourceForToken(token, config.github.apiBase)
     const branch = repo.default_branch
-    const entries = await client.listDirectory(repo.owner, repo.name, '.github/workflows', branch)
-    const workflows: Array<{ path: string; content: string }> = []
-    for (const entry of (entries ?? []).filter((item) => item.type === 'file' && /\.ya?ml$/i.test(item.name)).slice(0, 20)) {
-      const file = await client.getContentAtRef(repo.owner, repo.name, entry.path, branch)
-      if (file !== null && file.type === 'file') workflows.push({ path: entry.path, content: file.content.slice(0, 100_000) })
+    // #1889: the five reads share one catch boundary. A 2xx body the client
+    // could not map marks that read unreadable and the affected rows render
+    // `unknown`; every other error rethrows unchanged, so a transport failure
+    // is still the generic 500 page.
+    const unreadable: CiGateUnreadable[] = []
+    const readOrMark = async <T,>(kind: CiGateUnreadable, read: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> => {
+      try {
+        return { ok: true, value: await read() }
+      } catch (error) {
+        if (error instanceof GithubError && error.reason === 'unmappable') {
+          if (!unreadable.includes(kind)) unreadable.push(kind)
+          return { ok: false }
+        }
+        throw error
+      }
     }
-    const gate = await client.getBranchProtection(repo.owner, repo.name, branch)
+    const directory = await readOrMark('workflows', () => client.listDirectory(repo.owner, repo.name, '.github/workflows', branch))
+    const workflows: Array<{ path: string; content: string }> = []
+    if (directory.ok) {
+      for (const entry of (directory.value ?? []).filter((item) => item.type === 'file' && /\.ya?ml$/i.test(item.name)).slice(0, 20)) {
+        const file = await readOrMark('workflow-files', () => client.getContentAtRef(repo.owner, repo.name, entry.path, branch))
+        if (!file.ok) break
+        if (file.value !== null && file.value.type === 'file') workflows.push({ path: entry.path, content: file.value.content.slice(0, 100_000) })
+      }
+    }
+    const protection = await readOrMark('protection', () => client.getBranchProtection(repo.owner, repo.name, branch))
+    const gate = protection.ok ? protection.value : null
     // A window, not a sample: one page of the newest merged pull requests, then
     // the ones merged inside the reported window. The merge commit is the commit
     // that landed, so its check runs are the evidence for that landing.
@@ -2418,13 +2438,20 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const mergedPulls: Array<{ number: number; mergedAt: string; conclusions: string[] }> = []
     // #1736: the walk answers with the list and whether it reached the end; this
     // page reads one page on purpose, so the flag is not its business.
-    for (const pull of (await client.listMergedPullRequests(repo.owner, repo.name, 1)).pulls.filter((item) => Date.parse(item.mergedAt) >= since).slice(0, 10)) {
-      const conclusions = pull.mergeCommitSha === null
-        ? []
-        : (await client.listCheckRuns(repo.owner, repo.name, pull.mergeCommitSha)).map((run) => run.conclusion ?? 'running')
-      mergedPulls.push({ number: pull.number, mergedAt: pull.mergedAt, conclusions })
+    const merged = await readOrMark('merged-pulls', () => client.listMergedPullRequests(repo.owner, repo.name, 1))
+    if (merged.ok) {
+      for (const pull of merged.value.pulls.filter((item) => Date.parse(item.mergedAt) >= since).slice(0, 10)) {
+        const mergeCommitSha = pull.mergeCommitSha
+        if (mergeCommitSha === null) {
+          mergedPulls.push({ number: pull.number, mergedAt: pull.mergedAt, conclusions: [] })
+          continue
+        }
+        const checks = await readOrMark('check-runs', () => client.listCheckRuns(repo.owner, repo.name, mergeCommitSha))
+        if (!checks.ok) break
+        mergedPulls.push({ number: pull.number, mergedAt: pull.mergedAt, conclusions: checks.value.map((run) => run.conclusion ?? 'running') })
+      }
     }
-    const report = reportCiGate({ repo: `${repo.owner}/${repo.name}`, defaultBranch: branch, workflows, gate, mergedPulls })
+    const report = reportCiGate({ repo: `${repo.owner}/${repo.name}`, defaultBranch: branch, workflows, gate, mergedPulls, unreadable })
     return htmlPage(reply, 200, ciGatePage({ config, locale: request.locale ?? 'zh', viewer: viewOf(viewer), repo, report }))
   })
 

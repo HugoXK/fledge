@@ -350,7 +350,11 @@ test('#1727 a policy-set repository whose selection is all refused lists nothing
 })
 
 test('#1727 a repository without a policy and a token without a repository keep their platform answer', async () => {
+  // #1895: GET /v1/models lists the platform model only when the platform key is
+  // configured, because an unset key makes POST answer 503. Configure the key so
+  // this test keeps asserting the configured-platform fallback it was written for.
   const config = testConfig()
+  config.llm.key = 'platform-key'
   const store = new Store(':memory:')
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
   try {

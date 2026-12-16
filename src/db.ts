@@ -454,6 +454,16 @@ export interface ProviderModelRow {
   created_at: string
 }
 
+export interface UserProviderModelRow extends ProviderModelRow {
+  provider_label: string
+  provider_region: string
+  provider_data_policy_url: string
+  provider_allowed: number
+  base_url: string
+  key_enc: string
+  allow_private: number
+}
+
 export interface RepoProviderModelRow extends ProviderModelRow {
   provider_label: string
   provider_region: string
@@ -5815,6 +5825,17 @@ export class Store {
       provider_allowlist: allowlist.join(','),
       required_region: normalizeProviderRegion(requiredRegion),
     })
+  }
+
+  // #1896: a token without a repository resolves body.model against the user's
+  // own provider models, with the same connection fields a repository selection
+  // carries. The user_id predicate keeps one user's alias from naming another
+  // user's provider.
+  userProviderModelForRun(userId: string, alias: string): UserProviderModelRow | undefined {
+    return this.get<UserProviderModelRow>(
+      'SELECT pm.*, mp.label AS provider_label, mp.region AS provider_region, mp.data_policy_url AS provider_data_policy_url, mp.allowed AS provider_allowed, mp.base_url, mp.key_enc, mp.allow_private FROM provider_models pm JOIN model_providers mp ON mp.id = pm.provider_id WHERE mp.user_id = ? AND pm.id = ?',
+      userId, alias,
+    )
   }
 
   listRepoModelSelection(repoId: string): RepoProviderModelRow[] {

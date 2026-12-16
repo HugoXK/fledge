@@ -416,9 +416,39 @@ test('the quiet-hours window is read in the digest timezone and spans midnight',
     at('2025-12-31T23:00:00Z'),
   )
 
+  // #1903: a window that crosses a DST change ends at the target zone's wall
+  // clock, not one local-hour delta after now. 2026-11-01 is the fall-back day
+  // (02:00 EDT -> 01:00 EST) and 2026-03-08 the spring-forward day.
+  const newYork = { start: '23:00', end: '07:00', timeZone: 'America/New_York' }
+  const newYorkClock = (ms: number): string => new Intl.DateTimeFormat('en-GB', {
+    timeZone: newYork.timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(ms))
+
+  const fallBackNow = at('2026-11-01T05:30:00Z')
+  const fallBackDue = quietHoursDueAt({ ...newYork, nowMs: fallBackNow })
+  assert.equal(fallBackDue, at('2026-11-01T12:00:00Z'), '07:00 EST is 12:00Z after the fall-back')
+  assert.ok(fallBackDue !== null && fallBackDue > fallBackNow, 'a fall-back due instant is in the future')
+  assert.equal(fallBackDue === null ? '' : newYorkClock(fallBackDue), '07:00', 'the due instant reads 07:00 in New York')
+
+  const springNow = at('2026-03-08T06:30:00Z')
+  const springDue = quietHoursDueAt({ ...newYork, nowMs: springNow })
+  assert.equal(springDue, at('2026-03-08T11:00:00Z'), '07:00 EDT is 11:00Z after the spring-forward')
+  assert.ok(springDue !== null && springDue > springNow, 'a spring-forward due instant is in the future')
+  assert.equal(springDue === null ? '' : newYorkClock(springDue), '07:00', 'the due instant reads 07:00 in New York')
+
+  assert.equal(
+    quietHoursDueAt({ start: '23:00', end: '01:30', timeZone: 'America/New_York', nowMs: at('2026-11-01T05:20:00Z') }),
+    at('2026-11-01T05:30:00Z'),
+    'an end inside the repeated fall-back hour uses the earlier occurrence',
+  )
+
   assert.equal(quietHoursDueAt({ ...window, start: '07:00', end: '07:00', nowMs: at('2026-01-01T03:30:00Z') }), null, 'an empty window is no window')
   assert.equal(quietHoursDueAt({ ...window, start: '7:00', nowMs: at('2026-01-01T03:30:00Z') }), null, 'a malformed time never holds mail')
   assert.equal(quietHoursDueAt({ ...window, end: '', nowMs: at('2026-01-01T03:30:00Z') }), null, 'half a window never holds mail')
+  assert.equal(quietHoursDueAt({ ...window, timeZone: 'Not/AZone', nowMs: at('2026-01-01T03:30:00Z') }), null, 'an unknown timezone never holds mail')
 })
 
 

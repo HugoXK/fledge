@@ -328,6 +328,20 @@ test('AC6: the old concatenated greps are not satisfied by two comments', () => 
   assert.equal(result.code, APPROVAL_REFUSALS.SPLIT_ACROSS_COMMENTS)
 })
 
+// #1908: a comment that only says the phrase has no sha anywhere to be split
+// from; it is an absent approval line (`no-line`), not a timeline splice.
+test('#1908: a phrase-only comment is no-line, not split-across-comments', () => {
+  const result = judge({ comments: [comment('HugoXK', 'Owner approval')] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.NO_LINE)
+})
+
+test('#1908: a phrase-only comment split from a separate sha comment is still split-across-comments', () => {
+  const result = judge({ comments: [comment('HugoXK', 'Owner approval'), comment('HugoXK-bot', `the tip under review is ${HEAD}`)] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, APPROVAL_REFUSALS.SPLIT_ACROSS_COMMENTS)
+})
+
 test('AC6: the phrase and the sha on one line of a comment still need the whole grammar', () => {
   const result = judge({ comments: [comment('HugoXK-bot', `Owner approval ${HEAD} seen, ok?`)] })
   assert.equal(result.ok, false)

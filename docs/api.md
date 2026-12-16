@@ -1321,7 +1321,13 @@ it cannot map instead of reporting the history complete, and `listPullRequestFil
 (`GET /pulls/{number}/files`) refuses instead of reporting a complete change with
 zero paths. The error class is the module's existing one, so the callers'
 existing catches turn each case into a named refusal rather than an unhandled
-crash.
+crash. `getContentAtRef` (`GET /contents/{path}`) refuses a 2xx object that is not
+a Contents body instead of returning `null` (a directory listing still maps to
+`null`, since the path holds no file); `404` still means "not found" (#1889).
+`compareCommits` (`GET /compare/{base}...{head}`) and `getBranchProtection` (the
+`contexts` of `GET /branches/{branch}/protection`) are part of the same
+contract: an unmappable body throws instead of mapping to an empty answer
+(#1901, #1887).
 
 Four more reads refuse a 2xx body they cannot map instead of answering a smaller
 one (#1878–#1882). `installationRepos` throws when a repository page carries no
@@ -1336,6 +1342,19 @@ missing, so a truncated body is a refusal instead of a `TypeError` or a guessed
 `false`. `compareCommits` throws when `status` is not one of the four compare
 values or `ahead_by` is not a non-negative integer, so `temporalDelta` records
 the delta as partial rather than complete.
+
+`GithubError` carries a machine-readable `reason`: `'unmappable'` on every
+unmappable-body refusal in `src/repos/github.ts`, `'http'`
+by default for non-2xx transport failures, and `'network'` reserved for a future
+wrapped fetch failure. Callers branch on `reason`, never on message text. On
+`/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
+error marks that read in `CiGateInput.unreadable` and the affected finding row
+renders `unknown` on a 200 page; every other error (`'http'`, raw fetch errors)
+is rethrown unchanged and still reaches the generic 500 page. The five
+`unreadable` kinds are `workflows`, `workflow-files`, `protection`,
+`merged-pulls` and `check-runs`; one bad workflow file makes the whole workflow
+segment unknown, and an unreadable merged-pull or check-run read suppresses both
+the "nothing merged" and "all carried a successful check" sentences (#1889).
 
 ### Release management calls
 
@@ -1434,11 +1453,15 @@ pull request merged before the previous tag is absent however recent its merge
 date looks; its merge commit is then not printed again as a bare commit, so every
 source appears exactly once. `total_commits` greater than the returned commits,
 or a pull-request walk that hit its page cap, marks the notes partial and the body
-says so instead of describing a smaller release. The range is read only at the
-moment a draft is about to be written: a running, failed or already-released run
-costs no compare, and a failed read keeps the placeholder body rather than losing
-the Release. The exact sources are stored in `repo_releases.notes_source_json` and
-the repository page lists them with their links.
+says so instead of describing a smaller release. A compare body that carries no
+`commits` array, or no finite `total_commits`, is a failed read rather than an
+empty range (#1888): the fallback to `commits.length` made "the range was read
+whole" true by construction, so it is refused and no draft is written from it.
+The range is read only at the moment a draft is about to be written: a running,
+failed or already-released run costs no compare, and a failed read keeps the
+placeholder body rather than losing the Release. The exact sources are stored in
+`repo_releases.notes_source_json` and the repository page lists them with their
+links.
 
 ### `GET /repos/:id/release-readiness`
 

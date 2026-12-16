@@ -152,6 +152,7 @@ export class GithubError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly reason: 'http' | 'network' | 'unmappable' = 'http',
   ) {
     super(message)
     this.name = 'GithubError'
@@ -317,7 +318,7 @@ export class GithubClient implements SourceProvider {
       const page = await this.requestWithHeaders<unknown>('GET', path)
       // #1756 shape on the installation walk: a 2xx page that is not the array
       // the client maps is a failed read, not an empty page the walk steps past.
-      if (!Array.isArray(page.data)) throw new GithubError(500, 'the user installation list page could not be mapped; ownership cannot be answered from a short read')
+      if (!Array.isArray(page.data)) throw new GithubError(500, 'the user installation list page could not be mapped; ownership cannot be answered from a short read', 'unmappable')
       return { items: page.data as Array<{ id: number }>, link: page.link }
     })
     // #1753/#1759: a spent cap and a refused next page both truncate this list,
@@ -367,7 +368,7 @@ export class GithubClient implements SourceProvider {
   async getBranch(owner: string, name: string, branch: string): Promise<{ name: string; sha: string } | null> {
     try {
       const data = await this.request<{ name?: string; commit?: { sha?: string } }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}`)
-      if (typeof data.name !== 'string' || typeof data.commit?.sha !== 'string') throw new GithubError(500, `branch ${branch} could not be mapped; a branch read must name its commit`)
+      if (typeof data.name !== 'string' || typeof data.commit?.sha !== 'string') throw new GithubError(500, `branch ${branch} could not be mapped; a branch read must name its commit`, 'unmappable')
       return { name: data.name, sha: data.commit.sha }
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
@@ -400,13 +401,14 @@ export class GithubClient implements SourceProvider {
         content?: string
         encoding?: string
       }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`)
-      if (Array.isArray(data) || typeof data.type !== 'string') return null
+      if (Array.isArray(data)) return null // a directory listing holds no file to read
+      if (typeof data.type !== 'string') throw new GithubError(500, `file ${path} at ${ref} could not be read; refusing to read an unmappable body as a missing file`, 'unmappable')
       if (data.type !== 'file') {
         return { type: data.type, sha: typeof data.sha === 'string' ? data.sha : '', size: Number(data.size ?? 0), content: '' }
       }
       // #1879: a big file's `encoding:"none"` is a failed read, not empty content.
       const refusal = contentMappingRefusal(path, data)
-      if (refusal !== null) throw new GithubError(500, refusal)
+      if (refusal !== null) throw new GithubError(500, refusal, 'unmappable')
       const content = typeof data.content === 'string' && data.encoding === 'base64'
         ? Buffer.from(data.content, 'base64').toString('utf8')
         : typeof data.content === 'string' ? data.content : ''
@@ -434,7 +436,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
       )
-      if (!Array.isArray(data)) throw new GithubError(500, `directory ${path} could not be mapped; refusing to read it as an empty directory`)
+      if (!Array.isArray(data)) throw new GithubError(500, `directory ${path} could not be mapped; refusing to read it as an empty directory`, 'unmappable')
       return data.flatMap((entry) => {
         if (typeof entry.name !== 'string' || typeof entry.type !== 'string') return []
         return [{
@@ -530,7 +532,7 @@ export class GithubClient implements SourceProvider {
     // on `head.ref` and not a guessed `false` for `draft`/`merged`.
     const mapped = mapPullRequestPayload(pr)
     if (mapped === null) {
-      throw new GithubError(500, `pull request ${owner}/${name}#${String(number)} could not be mapped; refusing to answer from a short read`)
+      throw new GithubError(500, `pull request ${owner}/${name}#${String(number)} could not be mapped; refusing to answer from a short read`, 'unmappable')
     }
     return mapped
   }
@@ -553,7 +555,7 @@ export class GithubClient implements SourceProvider {
       // #1756: a page the caller cannot map is a failed read, not an empty one;
       // `verifyPullRequest` turns the throw into a refusal.
       if (!Array.isArray(page.data)) {
-        throw new GithubError(500, `${label} list page ${pages} could not be mapped; the merge gate cannot trust a short read`)
+        throw new GithubError(500, `${label} list page ${pages} could not be mapped; the merge gate cannot trust a short read`, 'unmappable')
       }
       items.push(...page.data)
       const step = walkStep(page.link, this.apiBase, pages, MERGE_INPUT_PAGE_CAP)
@@ -585,7 +587,7 @@ export class GithubClient implements SourceProvider {
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${encodeURIComponent(ref)}/status`,
     )
-    if (typeof result.state !== 'string' || !Array.isArray(result.statuses)) throw new GithubError(500, 'combined status could not be mapped; the merge gate cannot read an unreadable status as none')
+    if (typeof result.state !== 'string' || !Array.isArray(result.statuses)) throw new GithubError(500, 'combined status could not be mapped; the merge gate cannot read an unreadable status as none', 'unmappable')
     return { state: result.state, count: result.statuses.length }
   }
 
@@ -605,7 +607,7 @@ export class GithubClient implements SourceProvider {
       )
       // #1756 shape on the job list: a page that is not the array the client
       // maps is a failed read, not an empty page that ends the walk as complete.
-      if (!Array.isArray(result.jobs)) throw new GithubError(500, `workflow run ${runId} job list page ${page} could not be mapped`)
+      if (!Array.isArray(result.jobs)) throw new GithubError(500, `workflow run ${runId} job list page ${page} could not be mapped`, 'unmappable')
       const batch = result.jobs
       for (const job of batch) {
         if (typeof job.id !== 'number' || !Number.isInteger(job.id) || job.id <= 0) continue
@@ -757,7 +759,7 @@ export class GithubClient implements SourceProvider {
     while (true) {
       const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string } }>>('GET', path)
       pages += 1
-      if (!Array.isArray(page.data)) throw new GithubError(500, `open pull request list page ${pages} could not be mapped; the duplicate preflight cannot answer from a short list`)
+      if (!Array.isArray(page.data)) throw new GithubError(500, `open pull request list page ${pages} could not be mapped; the duplicate preflight cannot answer from a short list`, 'unmappable')
       const batch = page.data
       if (batch.length === 0) break
       for (const pull of batch) {
@@ -808,7 +810,7 @@ export class GithubClient implements SourceProvider {
     while (path !== null) {
       const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string }; merged_at?: string | null; merge_commit_sha?: string | null }>>('GET', path)
       pages += 1
-      if (!Array.isArray(page.data)) throw new GithubError(500, `merged pull request history page ${pages} could not be mapped; the duplicate preflight cannot read an unreadable page as the end of the history`)
+      if (!Array.isArray(page.data)) throw new GithubError(500, `merged pull request history page ${pages} could not be mapped; the duplicate preflight cannot read an unreadable page as the end of the history`, 'unmappable')
       const batch = page.data
       if (batch.length === 0) break
       for (const pull of batch) {
@@ -851,7 +853,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/files?per_page=100&page=${page}`,
       )
-      if (!Array.isArray(batch)) throw new GithubError(500, `pull request file list page ${page} could not be mapped; an unreadable page is not a complete change`)
+      if (!Array.isArray(batch)) throw new GithubError(500, `pull request file list page ${page} could not be mapped; an unreadable page is not a complete change`, 'unmappable')
       for (const file of batch) {
         if (typeof file.filename !== 'string' || file.filename === '') continue
         files.push({
@@ -898,7 +900,7 @@ export class GithubClient implements SourceProvider {
         required_pull_request_reviews?: { required_approving_review_count?: number } | null
       }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}/protection`)
       // #1887: "protected with nothing required" is a legal answer, so an unmappable 2xx passed for it and skipped both merge-gate sub-gates.
-      const unmappable = new GithubError(500, `branch protection for ${branch} could not be mapped; refusing to read it as no required checks`)
+      const unmappable = new GithubError(500, `branch protection for ${branch} could not be mapped; refusing to read it as no required checks`, 'unmappable')
       if (typeof result !== 'object' || result === null || Array.isArray(result)) throw unmappable
       const statusChecks = result.required_status_checks
       const approvals = result.required_pull_request_reviews?.required_approving_review_count
@@ -934,7 +936,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/tags?per_page=100&page=${page}`,
       )
-      if (!Array.isArray(list)) throw new GithubError(500, `tag list page ${page} could not be mapped; refusing to read a short list as the whole one`)
+      if (!Array.isArray(list)) throw new GithubError(500, `tag list page ${page} could not be mapped; refusing to read a short list as the whole one`, 'unmappable')
       for (const entry of list) tags.push({ name: entry.name, sha: entry.commit?.sha ?? '' })
       if (list.length < 100) break
     }
@@ -950,7 +952,7 @@ export class GithubClient implements SourceProvider {
     // into `complete: false` instead of reporting the range as read whole.
     const mapped = mapComparePayload(result)
     if (mapped === null) {
-      throw new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to answer from a short read`)
+      throw new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to answer from a short read`, 'unmappable')
     }
     return mapped
   }
@@ -968,14 +970,15 @@ export class GithubClient implements SourceProvider {
     const result = await this.request<{
       status?: string
       ahead_by?: number
-      total_commits?: number
-      commits?: Array<{ sha?: string; html_url?: string; commit?: { message?: string } }>
+      total_commits: number
+      commits: Array<{ sha?: string; html_url?: string; commit?: { message?: string } }>
     }>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     )
+    if (!Array.isArray(result.commits) || !Number.isFinite(result.total_commits)) throw new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to describe a release from an unreadable range`, 'unmappable')
     const commits: Array<{ sha: string; title: string; url: string }> = []
-    for (const entry of Array.isArray(result.commits) ? result.commits : []) {
+    for (const entry of result.commits) {
       if (typeof entry.sha !== 'string') continue
       // The first line is the title: everything after the blank line is the
       // commit body and does not belong in a release-note bullet.
@@ -989,7 +992,7 @@ export class GithubClient implements SourceProvider {
     return {
       status: result.status ?? 'unknown',
       aheadBy: result.ahead_by ?? 0,
-      totalCommits: typeof result.total_commits === 'number' ? result.total_commits : commits.length,
+      totalCommits: result.total_commits,
       commits,
     }
   }
@@ -1034,7 +1037,7 @@ export class GithubClient implements SourceProvider {
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits?sha=${encodeURIComponent(branch)}&per_page=${Math.max(1, Math.min(100, Math.round(perPage)))}`,
     )
-    if (!Array.isArray(data)) throw new GithubError(500, 'recent commit list page could not be mapped; refusing to read a short history as none')
+    if (!Array.isArray(data)) throw new GithubError(500, 'recent commit list page could not be mapped; refusing to read a short history as none', 'unmappable')
     return data.flatMap((entry) => (typeof entry?.sha === 'string' && typeof entry?.commit?.message === 'string'
       ? [{ sha: entry.sha, message: entry.commit.message }]
       : []))
@@ -1068,7 +1071,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`,
       )
-      if (!Array.isArray(batch)) throw new GithubError(500, `merged pull request list page ${page} could not be mapped; refusing to report a short window as complete`)
+      if (!Array.isArray(batch)) throw new GithubError(500, `merged pull request list page ${page} could not be mapped; refusing to report a short window as complete`, 'unmappable')
       if (batch.length === 0) { complete = true; break }
       let oldestUpdated = Number.POSITIVE_INFINITY
       for (const pull of batch) {
@@ -1112,7 +1115,7 @@ export class GithubClient implements SourceProvider {
       )
       if (file.content === undefined) return null
       const refusal = contentMappingRefusal(path, file)
-      if (refusal !== null) throw new GithubError(500, refusal)
+      if (refusal !== null) throw new GithubError(500, refusal, 'unmappable')
       return Buffer.from(file.content, 'base64').toString('utf8')
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
@@ -1153,7 +1156,7 @@ export class GithubClient implements SourceProvider {
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs?branch=${encodeURIComponent(ref)}&per_page=100&page=${page}`,
       )
-      if (!Array.isArray(list.workflow_runs)) throw new GithubError(500, `workflow run list page ${page} could not be mapped; refusing to read a short run list as none`)
+      if (!Array.isArray(list.workflow_runs)) throw new GithubError(500, `workflow run list page ${page} could not be mapped; refusing to read a short run list as none`, 'unmappable')
       const entries = list.workflow_runs
       for (const entry of entries) runs.push(mapWorkflowRun(entry))
       if (entries.length < 100) break
