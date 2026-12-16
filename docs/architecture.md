@@ -1332,8 +1332,10 @@ and a skipped check never read the same. The writer of that field is the drill's
   refreshes the title only, and a `pull_request_review` submission does not
   change its state. Jobs
   link to a work item, and issue/PR/review webhooks keep state and PR outcome in
-  sync. Issue labels map `priority:high|medium|low` (or `p0`–`p3`) to work-item
-  priority, and an `agent-ready` label moves a proposed item to triaged. A
+  sync. Issue labels map `priority:P0`–`priority:P3` (and the legacy
+  `priority:high|medium|low` or `p0`–`p3` aliases) to work-item priority on the
+  P0=30/P1=20/P2=10/P3=0 ladder, and an `agent-ready` label moves a proposed
+  item to triaged. A
   repository can require a plan before code; a maintainer approves or
   rejects it with allowed/forbidden path constraints, and execution is blocked
   until approval. #634: the decision is one record on the job row —
