@@ -151,6 +151,24 @@ test('a budget field is refused at the writer with the field named', () => {
   assert.match(unknown.error, /jobBudgetAction/)
 })
 
+test('a budget field beyond the safe integer range is refused, never Infinite or rounded', () => {
+  // #1909: /^\d+$/ accepts any length, so Number(text) can become Infinity
+  // (400 nines) or silently round past MAX_SAFE_INTEGER. Both must refuse with
+  // the field named; the largest exact integer stays a valid value.
+  assert.deepEqual(parseBudgetAmount('monthlyBudgetCny', String(Number.MAX_SAFE_INTEGER)), { value: Number.MAX_SAFE_INTEGER })
+
+  const tooLarge: Array<[string, string]> = [
+    ['monthlyBudgetCny', '9'.repeat(400)],
+    ['jobBudgetCny', String(Number.MAX_SAFE_INTEGER + 1)],
+  ]
+  for (const [field, raw] of tooLarge) {
+    const parsed = parseBudgetAmount(field, raw)
+    assert.ok('error' in parsed, `${field}=${raw} must be refused`)
+    assert.match(parsed.error, new RegExp(field), 'the refusal names the field')
+    assert.doesNotMatch(parsed.error, /Infinity|NaN/, 'the refusal never leaks a coerced number')
+  }
+})
+
 // The two surfaces that write the three numbers and the one that prints them.
 import { buildApp } from '../src/app.js'
 import { MockRunner } from '../src/jobs/mock.js'
@@ -218,6 +236,26 @@ test('the settings card saves the three numbers, and a refused number writes not
     const unknownFlash = flashOf(unknown)?.error
     assert.match(typeof unknownFlash === 'string' ? unknownFlash : unknownFlash?.text ?? '', /jobBudgetAction/)
     assert.equal(store.getPolicy(user.id, null)?.jobBudgetAction, 'cancel', 'the earlier action survives the refusal')
+  })
+})
+
+test('an over-limit budget refuses the whole save and writes nothing', async () => {
+  await withApp(testConfig({ policyDocuments: 'on' }), async (built, store) => {
+    const { user } = budgetOwner(store, 'budget-over-limit')
+    const { cookie, csrf } = sessionFor(built, user)
+    store.setPolicy({ userId: user.id, repoId: null, allowPaths: null, denyPaths: null, monthlyBudgetCny: 500, jobBudgetCny: 50 })
+
+    const refused = await postBudget(
+      built,
+      '/settings/policy',
+      cookie,
+      formBody({ csrf, monthlyBudgetCny: String(Number.MAX_SAFE_INTEGER + 1), jobBudgetCny: '77', jobBudgetAction: 'cancel' }),
+    )
+    assert.equal(refused.statusCode, 302)
+    const refusedFlash = flashOf(refused)?.error
+    assert.match(typeof refusedFlash === 'string' ? refusedFlash : refusedFlash?.text ?? '', /monthlyBudgetCny/, 'the refusal names the field')
+    assert.equal(store.getPolicy(user.id, null)?.monthlyBudgetCny, 500, 'the over-limit value is not saved')
+    assert.equal(store.getPolicy(user.id, null)?.jobBudgetCny, 50, 'a refused request does not save its other field either')
   })
 })
 
