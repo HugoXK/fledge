@@ -129,6 +129,34 @@ test('a 4096-character path matches without exhausting the stack', () => {
   assert.equal(result.kind, 'matched', 'a long path is matched, not refused')
 })
 
+// #1911: the 64 KiB cap is a byte cap, so a multi-byte comment that fits in
+// UTF-16 units but exceeds 64 KiB of UTF-8 must be refused, and the exact byte
+// boundary stays accepted.
+test('the parser applies the file cap to UTF-8 bytes, not UTF-16 code units', () => {
+  const accented = `#${'é'.repeat(65535)}`
+  assert.equal(accented.length, 65536)
+  assert.equal(Buffer.byteLength(accented, 'utf8'), 131071)
+  assert.throws(() => parseCodeowners(accented), /larger than 65536 bytes/)
+
+  const cjk = `#${'中'.repeat(30000)}`
+  assert.equal(Buffer.byteLength(cjk, 'utf8'), 90001)
+  assert.throws(() => parseCodeowners(cjk), /larger than 65536 bytes/)
+
+  const emoji = `#${'😀'.repeat(20000)}`
+  assert.equal(Buffer.byteLength(emoji, 'utf8'), 80001)
+  assert.throws(() => parseCodeowners(emoji), /larger than 65536 bytes/)
+})
+
+test('a file of exactly MAX_FILE_BYTES UTF-8 bytes is accepted while one more byte is refused', () => {
+  const atCap = `#${'中'.repeat(21845)}`
+  assert.equal(Buffer.byteLength(atCap, 'utf8'), MAX_FILE_BYTES)
+  assert.equal(parseCodeowners(atCap).length, 0, 'a comments-only file at the byte cap parses')
+
+  const overCap = `${atCap}a`
+  assert.equal(Buffer.byteLength(overCap, 'utf8'), MAX_FILE_BYTES + 1)
+  assert.throws(() => parseCodeowners(overCap), /larger than 65536 bytes/)
+})
+
 test('the parser refuses an unbounded pattern, a star pile, an oversized file and too many rules', () => {
   const long = `/${'a'.repeat(MAX_PATTERN_LENGTH)} @owner\n`
   assert.throws(() => parseCodeowners(long), /longer than 200 characters/)
