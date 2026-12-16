@@ -496,6 +496,142 @@ test('refreshTeam replaces stale session IDs with the live DSH state', async () 
   }
 })
 
+test('refreshTeam records the Chief bot session id, not the main bot id', async () => {
+  const bridge = await startFakeServer(async (request, response) => {
+    if (request.url === '/dsh') {
+      return json(response, 200, { ok: true, value: { mainBotId: 'bot_1', bots: [
+        { id: 'bot_1', name: 'Repo Chief', sessionId: 'sess_1' },
+        { id: 'lead-bot', name: 'Repo Lead', sessionId: 'lead-sess' },
+        { id: 'product-bot', name: 'Repo Product', sessionId: 'product-sess' },
+        { id: 'test-bot', name: 'Repo Test', sessionId: 'test-sess' },
+        { id: 'security-bot', name: 'Repo Security', sessionId: 'security-sess' },
+        { id: 'reviewer-bot', name: 'Repo Reviewer', sessionId: 'reviewer-sess' },
+        { id: 'dev1-bot', name: 'Repo Dev-1', sessionId: 'dev1-sess' },
+        { id: 'dev2-bot', name: 'Repo Dev-2', sessionId: 'dev2-sess' },
+      ] } })
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const manager = new InstanceManager(store, config)
+  try {
+    const user = makeUser(store, { login: 'refresh-chief-session', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_refresh_chief_session', userId: user.id, owner: 'o', name: 'rcs', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.saveRepoInstance({
+      repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/rcs', bridge_script: '/tmp/bridge',
+      dsh_port: 1, bridge_port: Number(new URL(bridge.url).port), model_port: 2, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'chief-old',
+      team_json: JSON.stringify({ chief: 'chief-old', lead: 'lead-old', product: 'p-old', test: 't-old', security: 's-old', reviewer: 'r-old', dev1: 'd1-old', dev2: 'd2-old', reviewerScope: 'upstream', team: 'Repo', playbook: 8, playbookHash: 'h' }),
+      bridge_token_enc: encryptSecret('bridge-token', config.tokenEncryptionKey), bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    assert.equal(await manager.refreshTeam(repo.id), true)
+    const row = store.getRepoInstance(repo.id)
+    const team = parseTeam(row?.team_json ?? null)
+    assert.equal(team?.chief, 'sess_1')
+    assert.notEqual(team?.chief, 'bot_1')
+    assert.equal(row?.chief_session, 'sess_1')
+    assert.equal(team?.lead, 'lead-sess')
+  } finally {
+    store.close()
+    await bridge.close()
+  }
+})
+
+test('refreshTeam keeps the stored Chief session when mainBotId is absent', async () => {
+  const bridge = await startFakeServer(async (request, response) => {
+    if (request.url === '/dsh') {
+      return json(response, 200, { ok: true, value: { bots: [
+        { id: 'bot_1', name: 'Repo Chief', sessionId: 'sess_1' },
+        { id: 'lead-bot', name: 'Repo Lead', sessionId: 'lead-sess' },
+        { id: 'product-bot', name: 'Repo Product', sessionId: 'product-sess' },
+        { id: 'test-bot', name: 'Repo Test', sessionId: 'test-sess' },
+        { id: 'security-bot', name: 'Repo Security', sessionId: 'security-sess' },
+        { id: 'reviewer-bot', name: 'Repo Reviewer', sessionId: 'reviewer-sess' },
+        { id: 'dev1-bot', name: 'Repo Dev-1', sessionId: 'dev1-sess' },
+        { id: 'dev2-bot', name: 'Repo Dev-2', sessionId: 'dev2-sess' },
+      ] } })
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const manager = new InstanceManager(store, config)
+  try {
+    const user = makeUser(store, { login: 'refresh-chief-missing-main', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_refresh_chief_missing_main', userId: user.id, owner: 'o', name: 'rcm', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.saveRepoInstance({
+      repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/rcm', bridge_script: '/tmp/bridge',
+      dsh_port: 1, bridge_port: Number(new URL(bridge.url).port), model_port: 2, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'chief-keep',
+      team_json: JSON.stringify({ chief: 'chief-keep', lead: 'lead-old', product: 'p-old', test: 't-old', security: 's-old', reviewer: 'r-old', dev1: 'd1-old', dev2: 'd2-old', reviewerScope: 'upstream', team: 'Repo', playbook: 8, playbookHash: 'h' }),
+      bridge_token_enc: encryptSecret('bridge-token', config.tokenEncryptionKey), bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    assert.equal(await manager.refreshTeam(repo.id), true)
+    const row = store.getRepoInstance(repo.id)
+    const team = parseTeam(row?.team_json ?? null)
+    assert.equal(team?.chief, 'chief-keep')
+    assert.equal(row?.chief_session, 'chief-keep')
+    assert.equal(team?.lead, 'lead-sess')
+  } finally {
+    store.close()
+    await bridge.close()
+  }
+})
+
+test('refreshTeam keeps the stored Chief session and warns when the main bot has no session id', async () => {
+  const bridge = await startFakeServer(async (request, response) => {
+    if (request.url === '/dsh') {
+      return json(response, 200, { ok: true, value: { mainBotId: 'bot_1', bots: [
+        { id: 'bot_1', name: 'Repo Chief' },
+        { id: 'lead-bot', name: 'Repo Lead', sessionId: 'lead-sess' },
+        { id: 'product-bot', name: 'Repo Product', sessionId: 'product-sess' },
+        { id: 'test-bot', name: 'Repo Test', sessionId: 'test-sess' },
+        { id: 'security-bot', name: 'Repo Security', sessionId: 'security-sess' },
+        { id: 'reviewer-bot', name: 'Repo Reviewer', sessionId: 'reviewer-sess' },
+        { id: 'dev1-bot', name: 'Repo Dev-1', sessionId: 'dev1-sess' },
+        { id: 'dev2-bot', name: 'Repo Dev-2', sessionId: 'dev2-sess' },
+      ] } })
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const manager = new InstanceManager(store, config)
+  const lines: string[] = []
+  const stdout = process.stdout.write
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+    lines.push(text)
+    return (stdout as unknown as (this: NodeJS.WriteStream, value: string | Uint8Array, ...args: unknown[]) => boolean).call(process.stdout, chunk, ...rest)
+  }) as unknown as typeof process.stdout.write
+  try {
+    const user = makeUser(store, { login: 'refresh-chief-no-session', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_refresh_chief_no_session', userId: user.id, owner: 'o', name: 'rcn', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.saveRepoInstance({
+      repo_id: repo.id, user_id: user.id, container: 'c', network: 'n', data_dir: '/tmp/rcn', bridge_script: '/tmp/bridge',
+      dsh_port: 1, bridge_port: Number(new URL(bridge.url).port), model_port: 2, model_bind: '127.0.0.1', image: 'image',
+      status: 'ready', chief_session: 'chief-keep',
+      team_json: JSON.stringify({ chief: 'chief-keep', lead: 'lead-old', product: 'p-old', test: 't-old', security: 's-old', reviewer: 'r-old', dev1: 'd1-old', dev2: 'd2-old', reviewerScope: 'upstream', team: 'Repo', playbook: 8, playbookHash: 'h' }),
+      bridge_token_enc: encryptSecret('bridge-token', config.tokenEncryptionKey), bridge_pid: null, log_pid: null,
+      last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_health_at: null,
+    })
+    assert.equal(await manager.refreshTeam(repo.id), true)
+    const row = store.getRepoInstance(repo.id)
+    const team = parseTeam(row?.team_json ?? null)
+    assert.equal(team?.chief, 'chief-keep')
+    assert.equal(row?.chief_session, 'chief-keep')
+    assert.equal(team?.lead, 'lead-sess')
+    assert.match(lines.join(''), /"level":"warn".*chief.*session/i)
+  } finally {
+    process.stdout.write = stdout
+    store.close()
+    await bridge.close()
+  }
+})
+
 test('a stale DSH team lock is removed before a container restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fledge-dsh-lock-'))
   try {
