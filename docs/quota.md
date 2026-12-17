@@ -316,10 +316,11 @@ Provider base URLs may carry a query string (for example
 trailing slash never doubles the separator (#1874).
 
 `/v1/models` answers with what the same token can call. A repository token lists
-its selected aliases; when the repository sets a provider policy, an alias the
-policy refuses (provider disabled, outside the allowlist or outside the required
-region) is dropped, and an all-refused selection answers an empty list rather
-than the platform model, because `POST` refuses every entry with
+its selected aliases, dropping any alias whose provider is disabled even when
+the repository sets no provider policy. A provider policy additionally drops
+aliases outside the allowlist or the required region; an all-refused selection
+or a policy-set repository with no selection answers an empty list rather than
+the platform model, because `POST` refuses every entry with
 `FLEDGE_PROVIDER_NOT_ALLOWED`, `FLEDGE_PROVIDER_DISABLED`,
 `FLEDGE_PROVIDER_REGION_NOT_ALLOWED` or `FLEDGE_PROVIDER_POLICY_NO_MODEL`. A
 token without a repository lists the user's own provider models when there are

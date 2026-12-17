@@ -231,15 +231,14 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
     if (repoId !== null) {
       const providerPolicy = providerPolicyFor(store.getRepo(repoId))
       const repoModels = store.listRepoModelSelection(repoId)
-      // #1727: a repository that sets a policy lists only what that policy
-      // admits, and an all-refused selection lists nothing — the platform model
-      // is not callable by this token when `FLEDGE_PROVIDER_POLICY_NO_MODEL`
-      // applies, so advertising it would be the same disagreement reversed.
-      if (hasProviderPolicy(providerPolicy)) {
-        const admitted = repoModels.filter((entry) => providerPolicyRefusal({ id: entry.provider_id, region: entry.provider_region, allowed: entry.provider_allowed }, providerPolicy) === null)
-        return { object: 'list', data: admitted.map(listEntry) }
-      }
-      if (repoModels.length > 0) return { object: 'list', data: repoModels.map(listEntry) }
+      // #1727 + #1944: the list is the set POST accepts. A disabled provider is
+      // refused without any policy, so filter with the same predicate in both
+      // cases; a policy also applies its allowlist and region. A selection
+      // returns even when all entries are refused, and a policy-set repository
+      // with no selection keeps returning nothing: falling through would
+      // advertise the platform model while POST refuses it.
+      const admitted = repoModels.filter((entry) => providerPolicyRefusal({ id: entry.provider_id, region: entry.provider_region, allowed: entry.provider_allowed }, providerPolicy) === null)
+      if (hasProviderPolicy(providerPolicy) || repoModels.length > 0) return { object: 'list', data: admitted.map(listEntry) }
     }
     // #1896: a disabled provider is refused by POST, so its models are not
     // advertised to a token without a repository.
