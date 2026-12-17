@@ -267,11 +267,116 @@ test('#1889: getContentAtRef refuses an unmappable body with reason unmappable, 
   }
 })
 
-test('#1889: all 15 could-not-be-mapped constructions carry reason unmappable', async () => {
+test('#1992: a recent commit page with any nameless entry is refused, not filtered', async () => {
+  const good = { sha: 'a'.repeat(40), commit: { message: 'the good commit' } }
+  for (const bad of [
+    { commit: { message: 'no sha' } },
+    { sha: '', commit: { message: 'empty sha' } },
+    { sha: 7, commit: { message: 'number sha' } },
+    { sha: null, commit: { message: 'null sha' } },
+    { sha: 'b'.repeat(40) },
+    { sha: 'c'.repeat(40), commit: null },
+    { sha: 'd'.repeat(40), commit: { message: 7 } },
+  ]) {
+    const github = await guarded([['/repos/o/r/commits?sha=main', [good, bad]]])
+    try {
+      await assert.rejects(
+        () => new GithubClient('token', github.url).listRecentCommits('o', 'r', 'main'),
+        (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable'
+          && /recent commit list page 1 could not be mapped/.test(error.message),
+        `entry ${JSON.stringify(bad)} must refuse the list`,
+      )
+    } finally {
+      await github.close()
+    }
+  }
+})
+
+test('#1992: listRecentCommits still accepts an empty commit message and an empty history', async () => {
+  const sha = 'a'.repeat(40)
+  const github = await guarded([['/repos/o/r/commits?sha=main', [{ sha, commit: { message: '' } }]]])
+  try {
+    assert.deepEqual(await new GithubClient('token', github.url).listRecentCommits('o', 'r', 'main'), [{ sha, message: '' }])
+  } finally {
+    await github.close()
+  }
+  const empty = await guarded([['/repos/o/r/commits?sha=main', []]])
+  try {
+    assert.deepEqual(await new GithubClient('token', empty.url).listRecentCommits('o', 'r', 'main'), [])
+  } finally {
+    await empty.close()
+  }
+})
+
+test('#1993: an open pull request entry without a positive integer number is refused', async () => {
+  for (const number of [undefined, null, 0, -1, 1.5, '7', Number.MAX_SAFE_INTEGER + 1]) {
+    const entry: Record<string, unknown> = {
+      title: 'Fix it', body: '', head: { ref: 'fix' }, base: { ref: 'main' },
+      html_url: 'https://github.com/o/r/pull/7',
+    }
+    if (number !== undefined) entry.number = number
+    const github = await guarded([['/repos/o/r/pulls?state=open', [entry]]])
+    try {
+      await assert.rejects(
+        () => new GithubClient('token', github.url).listOpenPullRequests('o', 'r'),
+        (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable'
+          && /open pull request list page 1 could not be mapped/.test(error.message),
+        `number ${JSON.stringify(number)} must refuse the list`,
+      )
+    } finally {
+      await github.close()
+    }
+  }
+})
+
+test('#1993: listOpenPullRequests fills a missing html_url from the API origin', async () => {
+  const github = await guarded([
+    ['/api/v3/repos/o/r/pulls?state=open', [
+      { number: 7, title: 'Fix it', body: '', head: { ref: 'fix' }, base: { ref: 'main' } },
+      { number: 8, title: 'Keep it', body: null, head: { ref: 'other' }, base: { ref: 'main' }, html_url: 'https://ghe.example/o/r/pull/8' },
+    ]],
+  ])
+  try {
+    const client = new GithubClient('token', `${github.url}/api/v3`)
+    const { pulls, complete } = await client.listOpenPullRequests('o', 'r')
+    assert.equal(complete, true)
+    assert.equal(pulls[0]?.url, `${github.url}/o/r/pull/7`, 'the fallback drops /api/v3 and uses the API base origin')
+    assert.equal(pulls[1]?.url, 'https://ghe.example/o/r/pull/8', 'a recorded html_url is kept verbatim')
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1993: listOpenPullRequests keeps an empty list, and a two-entry page in order', async () => {
+  const empty = await guarded([['/repos/o/r/pulls?state=open', []]])
+  try {
+    assert.deepEqual(await new GithubClient('token', empty.url).listOpenPullRequests('o', 'r'), { pulls: [], complete: true })
+  } finally {
+    await empty.close()
+  }
+  const github = await guarded([['/repos/o/r/pulls?state=open', [
+    { number: 2, title: 'Second', body: 'body two', head: { ref: 'topic-two' }, base: { ref: 'main' }, html_url: 'https://github.com/o/r/pull/2' },
+    { number: 1, title: 'First', body: 'body one', head: { ref: 'topic-one' }, base: { ref: 'main' }, html_url: 'https://github.com/o/r/pull/1' },
+  ]]])
+  try {
+    const { pulls, complete } = await new GithubClient('token', github.url).listOpenPullRequests('o', 'r')
+    assert.equal(complete, true)
+    assert.deepEqual(pulls.map((pull) => pull.number), [2, 1], 'the page order must be preserved')
+    assert.deepEqual(pulls.map((pull) => pull.url), ['https://github.com/o/r/pull/2', 'https://github.com/o/r/pull/1'])
+  } finally {
+    await github.close()
+  }
+})
+
+test('#1889: all 20 could-not-be-mapped constructions carry reason unmappable', async () => {
   const { readFile } = await import('node:fs/promises')
   const source = await readFile(new URL('../src/repos/github.ts', import.meta.url), 'utf8')
-  const lines = source.split('\n').filter((line) => line.includes('could not be mapped'))
-  assert.equal(lines.length, 15, 'the #1889 contract names 15 could-not-be-mapped throw sites')
+  // The five-card bundle moved the entry-level refusals into a helper to keep
+  // github.ts inside the architecture ratchet. On the unbroken tip the helper
+  // does not exist, so the old 15 sites are all the scan can see.
+  const helpers = await readFile(new URL('../src/repos/listEntries.ts', import.meta.url), 'utf8').catch(() => '')
+  const lines = `${source}\n${helpers}`.split('\n').filter((line) => line.includes('could not be mapped'))
+  assert.equal(lines.length, 20, 'the five-card repos bundle adds five sites to the #1889 contract')
   for (const line of lines) {
     assert.match(line, /['"]unmappable['"]/, `unmappable throw without the reason tag: ${line.trim()}`)
   }

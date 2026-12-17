@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Store } from '../src/db.js'
-import { makeUser } from './helpers.js'
+import { GithubClient } from '../src/repos/github.js'
+import { json, makeUser, startFakeServer } from './helpers.js'
 import type { ReleaseAnalysisJob } from '../src/releases/analysis.js'
 
 // The module under test is loaded inside each test that needs it. A static
@@ -176,6 +177,40 @@ test('#1755 a truncated job list is refused instead of analysed as a green run',
   assert.match(result.message, /more jobs than the 3 pages read/)
   assert.equal(result.tokenRevoked, true, 'the token is revoked even when the list is truncated')
   assert.deepEqual(fake.calls, [`jobs:${OWNER}/${NAME}/${String(RUN_ID)}`], 'no log is fetched from a list the read did not finish')
+})
+
+// #1971: the client now refuses a job entry it cannot name. The analysis must
+// keep the token-revoking catch and answer "unreadable", never "no failed job".
+test('#1971 a malformed job entry makes the analysis unreadable instead of reporting no failed job', async () => {
+  const { analyzeReleaseRun } = await analysisModule()
+  const github = await startFakeServer((request, response) => {
+    if ((request.url ?? '').startsWith(`/repos/${OWNER}/${NAME}/actions/runs/${String(RUN_ID)}/jobs`)) {
+      return json(response, 200, {
+        total_count: 2,
+        jobs: [
+          { id: 1, name: 'build', status: 'completed', conclusion: 'success' },
+          { name: 'deploy', status: 'completed', conclusion: 'failure' },
+        ],
+      })
+    }
+    return json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const minted: Minted = { token: '', revoked: 0 }
+    const result = await analyzeReleaseRun({
+      owner: OWNER,
+      name: NAME,
+      run: failedRun(),
+      mint: tokenSource(minted),
+      client: () => new GithubClient('token', github.url),
+    })
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'log_unreadable')
+    assert.match(result.message, /workflow run 4242 job list page 1 could not be mapped/)
+    assert.equal(result.tokenRevoked, true, 'the token is revoked even when the list cannot be mapped')
+  } finally {
+    await github.close()
+  }
 })
 
 test('a running or green run is refused before any token is minted', async () => {

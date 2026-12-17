@@ -1,13 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { Store } from '../src/db.js'
+import { Store, type UserRow } from '../src/db.js'
 import { buildApp } from '../src/app.js'
 import { followUpLinks, revertMatchOf, summariseDeliveries, type DeliveryOutcomeRow } from '../src/lib/deliveryOutcome.js'
 import { RETENTION_CLASSES, retentionDefaultWindows } from '../scripts/lib/retention.mjs'
 import { Jobs } from '../src/jobs/service.js'
 import { MockRunner } from '../src/jobs/mock.js'
-import { GithubClient } from '../src/repos/github.js'
+import { GithubClient, GithubError } from '../src/repos/github.js'
+import { encryptSecret } from '../src/lib/secrets.js'
+import { log } from '../src/lib/log.js'
 import { quotaMoney } from '../src/views/layout.js'
 import { repoPage } from '../src/views/pages.js'
 import { json, makeUser, MemoryMailer, startFakeServer, testConfig } from './helpers.js'
@@ -296,13 +298,18 @@ test('a merge copies the producing job cost and model, and a merge with no job c
   }
 })
 
-test('the commit read returns one page and drops an entry it cannot name', async () => {
+test('the commit read returns one page and refuses an entry it cannot name', async () => {
   const seen: string[] = []
   const github = await startFakeServer((request, response) => {
     seen.push(request.url ?? '')
     if ((request.url ?? '').startsWith('/repos/o/recent/commits')) {
       return json(response, 200, [
         { sha: MERGE_A, commit: { message: `fix the adder\n\nThis reverts commit ${MERGE_B}.` } },
+      ])
+    }
+    if ((request.url ?? '').startsWith('/repos/o/recent-bad/commits')) {
+      return json(response, 200, [
+        { sha: MERGE_A, commit: { message: 'a valid commit' } },
         { sha: MERGE_B },
         { commit: { message: 'no sha to name' } },
       ])
@@ -314,6 +321,12 @@ test('the commit read returns one page and drops an entry it cannot name', async
     const commits = await client.listRecentCommits('o', 'recent', 'main')
     assert.deepEqual(commits, [{ sha: MERGE_A, message: `fix the adder\n\nThis reverts commit ${MERGE_B}.` }])
     assert.match(seen[0] ?? '', /^\/repos\/o\/recent\/commits\?sha=main&per_page=50$/)
+    // #1992: a commit entry without the name the ledger needs is a failed read,
+    // not an entry that silently drops out of the revert scan.
+    await assert.rejects(
+      () => client.listRecentCommits('o', 'recent-bad', 'main'),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable',
+    )
     // #1867: a 2xx that is not the list this read maps is a failed read, not an
     // empty history — the post-merge ledger must not report "no revert" from it.
     await assert.rejects(() => client.listRecentCommits('o', 'other', 'main'), /could not be mapped/)
@@ -332,23 +345,41 @@ function signWebhook(body: Buffer, secret = 'secret'): string {
   return `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
 }
 
-async function webhookApp(tag: string): Promise<{ built: Awaited<ReturnType<typeof buildApp>>; store: Store; repoId: string; github: { close: () => Promise<void> } }> {
+async function webhookApp(tag: string, options: { commits?: unknown[]; useUserToken?: boolean } = {}): Promise<{ built: Awaited<ReturnType<typeof buildApp>>; store: Store; repoId: string; github: { close: () => Promise<void> }; user: UserRow }> {
   // Every GitHub call answers 500: the revert scan and the log fetch are
   // best-effort, so a refused read must leave the delivery recorded and the
-  // failure counted, not throw out of the webhook.
-  const github = await startFakeServer((_request, response) => json(response, 500, { message: 'no installation token' }))
+  // failure counted, not throw out of the webhook. The #1992 scan tests opt
+  // into a readable commit page and a user token, so they reach the mapping
+  // instead of stopping at the installation-token lookup.
+  const commitsPath = `/repos/o/delivery-webhook-${tag}/commits`
+  const github = await startFakeServer((request, response) => {
+    if (options.commits !== undefined && (request.url ?? '').startsWith(commitsPath)) {
+      return json(response, 200, options.commits)
+    }
+    return json(response, 500, { message: 'no installation token' })
+  })
   const config = testConfig({
     github: { ...testConfig().github, apiBase: github.url },
-    githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: '/tmp/fake.pem', webhookSecret: 'secret', useUserToken: false },
+    githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: '/tmp/fake.pem', webhookSecret: 'secret', useUserToken: options.useUserToken === true },
   })
   const store = new Store(':memory:')
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
   const user = makeUser(store, { login: `delivery-webhook-${tag}`, status: 'approved' })
+  if (options.useUserToken === true) store.setUserGithubToken(user.id, encryptSecret('read-token', config.tokenEncryptionKey), 'repo')
   const repo = store.createRepo({
     id: `repo_delivery_webhook_${tag}`, userId: user.id, owner: 'o', name: `delivery-webhook-${tag}`, defaultBranch: 'main',
     tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', installationId: 4242, goal: '', autoIterate: false, intervalMinutes: 1440,
   })
-  return { built, store, repoId: repo.id, github }
+  return { built, store, repoId: repo.id, github, user }
+}
+
+async function waitFor(check: () => boolean, message: string, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check()) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert.fail(message)
 }
 
 test('a merged pull request webhook writes the delivery the repository page reads', async () => {
@@ -486,6 +517,80 @@ test('a failing default-branch run at a merge commit counts one post-merge failu
     assert.equal(store.getDeliveryOutcomeByMerge(repoId, MERGE_A)?.post_merge_failures, 2, 'a second failing run is a second fact, not the same one seen twice')
   } finally {
     // built.close() closes the store it was given.
+    await built.close()
+    await github.close()
+  }
+})
+
+// #1992: the revert scan reads the default branch through `listRecentCommits`.
+// A readable revert commit marks the delivery; a page with one unnameable entry
+// now rejects, so the scan logs its existing warning and marks nothing.
+test('a merged delivery whose revert commit is readable is marked with its revert event', async () => {
+  const revertSha = 'c'.repeat(40)
+  const commits = [{ sha: revertSha, commit: { message: `Revert "delivered change"\n\nThis reverts commit ${MERGE_A}.` } }]
+  const { built, store, repoId, github } = await webhookApp('revert-readable', { commits, useUserToken: true })
+  try {
+    const fullName = 'o/delivery-webhook-revert-readable'
+    const prUrl = `https://github.com/${fullName}/pull/31`
+    const send = async (action: string, pull: Record<string, unknown>, delivery: string): Promise<number> => {
+      const body = Buffer.from(JSON.stringify({
+        action, installation: { id: 4242 }, repository: { full_name: fullName }, pull_request: pull,
+      }))
+      const response = await built.app.inject({
+        method: 'POST',
+        url: '/api/github/webhook',
+        headers: { 'content-type': 'application/json', 'x-github-event': 'pull_request', 'x-github-delivery': delivery, 'x-hub-signature-256': signWebhook(body) },
+        payload: body,
+      })
+      return response.statusCode
+    }
+    assert.equal(await send('opened', { number: 31, html_url: prUrl, title: 'deliver the change', merged: false, state: 'open' }, 'delivery-opened-31'), 200)
+    assert.equal(await send('closed', { number: 31, html_url: prUrl, title: 'deliver the change', merged: true, state: 'closed', merge_commit_sha: MERGE_A }, 'delivery-merged-31'), 200)
+    await waitFor(() => store.getDeliveryOutcomeByMerge(repoId, MERGE_A)?.reverted_at !== null, 'the readable revert commit marks the merge')
+    assert.equal(store.getDeliveryOutcomeByMerge(repoId, MERGE_A)?.revert_commit, revertSha)
+    assert.equal(store.countEvents('delivery_reverted'), 1, 'the mark writes its one revert event')
+  } finally {
+    await built.close()
+    await github.close()
+  }
+})
+
+test('a merged delivery whose revert entry has no sha is not marked reverted', async () => {
+  const commits = [
+    { sha: 'a'.repeat(40), commit: { message: 'the good commit' } },
+    { commit: { message: `Revert "delivered change"\n\nThis reverts commit ${MERGE_A}.` } },
+  ]
+  const { built, store, repoId, github } = await webhookApp('revert-malformed', { commits, useUserToken: true })
+  const warnings: Array<{ message: string; error: string }> = []
+  const originalWarn = log.warn
+  log.warn = (message: string, fields?: Record<string, unknown>): void => {
+    if (message === 'delivery revert scan failed') warnings.push({ message, error: String(fields?.error ?? '') })
+    originalWarn(message, fields)
+  }
+  try {
+    const fullName = 'o/delivery-webhook-revert-malformed'
+    const prUrl = `https://github.com/${fullName}/pull/32`
+    const send = async (action: string, pull: Record<string, unknown>, delivery: string): Promise<number> => {
+      const body = Buffer.from(JSON.stringify({
+        action, installation: { id: 4242 }, repository: { full_name: fullName }, pull_request: pull,
+      }))
+      const response = await built.app.inject({
+        method: 'POST',
+        url: '/api/github/webhook',
+        headers: { 'content-type': 'application/json', 'x-github-event': 'pull_request', 'x-github-delivery': delivery, 'x-hub-signature-256': signWebhook(body) },
+        payload: body,
+      })
+      return response.statusCode
+    }
+    assert.equal(await send('opened', { number: 32, html_url: prUrl, title: 'deliver the change', merged: false, state: 'open' }, 'delivery-opened-32'), 200)
+    assert.equal(await send('closed', { number: 32, html_url: prUrl, title: 'deliver the change', merged: true, state: 'closed', merge_commit_sha: MERGE_A }, 'delivery-merged-32'), 200)
+    assert.ok(store.getDeliveryOutcomeByMerge(repoId, MERGE_A), 'the merge row is written before the best-effort scan')
+    await waitFor(() => warnings.length > 0, 'the failed revert scan is logged')
+    assert.match(warnings[0]?.error ?? '', /recent commit list page 1 could not be mapped/, 'the scan fails on the unnameable entry, not on the token')
+    assert.equal(store.getDeliveryOutcomeByMerge(repoId, MERGE_A)?.reverted_at, null, 'an unreadable list marks no delivery')
+    assert.equal(store.countEvents('delivery_reverted'), 0, 'an unreadable list writes no revert event')
+  } finally {
+    log.warn = originalWarn
     await built.close()
     await github.close()
   }

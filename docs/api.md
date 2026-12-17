@@ -655,9 +655,14 @@ commit outside that page is simply not seen yet, not judged and skipped.
 
 A 2xx whose body is not the array this read maps is a refused read
 (`GithubError(500, ...could not be mapped...)`), not an empty history: the revert
-scan must not report "no revert" from a hole (#1867). An entry missing either
-`sha` or `commit.message` is still dropped instead of being half-read, because a
-row that cannot name itself is a hole inside a list that did arrive. A revert marks
+scan must not report "no revert" from a hole (#1867). The same rule applies to
+every entry (#1992): `sha` must be a non-empty string and `commit.message` must
+be a string (an empty message is still a valid commit message), or the whole page
+is refused with status 500 and reason `'unmappable'`. Dropping the entry would let
+a nameless revert commit disappear from the ledger while the scan still looked
+complete. The scan runs beside the merge row best-effort: a refused read leaves
+the row un-reverted and logs `delivery revert scan failed`; it marks nothing and
+emits no `delivery_reverted` event. A revert marks
 `merge_commit` only when the ledger already holds that merge, so the read is
 additive: an unrecorded commit, or a second scan of the same history, changes no
 row and moves no clock.
@@ -1336,7 +1341,26 @@ cannot truncate the path (#1868). The same rule covers the list walks `listTags`
 follow it too: `listMergedPullRequests` (`GET /pulls?state=closed`) refuses a page
 it cannot map instead of reporting the history complete, and `listPullRequestFiles`
 (`GET /pulls/{number}/files`) refuses instead of reporting a complete change with
-zero paths. The error class is the module's existing one, so the callers'
+zero paths.
+
+Entry-level mapping is held to the same rule where dropping a row would turn a
+short list into an answer (#1971, #1972, #1992, #1993, #1997). `listWorkflowJobs`
+refuses a job entry whose `id` is not a positive integer, so a malformed failed
+job cannot make a run look green and produce a draft. `listWorkflowRunsForRef`
+refuses a run entry whose `id` is not a positive integer or whose `head_sha` is not
+a non-empty string before `mapWorkflowRun` can turn it into run 0 or a filterable
+empty ref. `listRecentCommits` refuses a commit entry whose `sha` is empty or not a
+string, or whose `commit.message` is not a string. `listOpenPullRequests` refuses a
+pull entry whose `number` is not a positive safe integer; when `html_url` is
+missing or empty its fallback URL is built from the web origin behind
+`GITHUB_API_BASE` (the same `api.`-label and path rule the merge path uses), never
+from a literal `github.com`. `listTags` reads at most ten pages of 100; a tenth full
+page is refused as `tag list is incomplete after 10 pages`, because completeness
+cannot be proved without an eleventh request. Empty arrays and entries with legal
+ids but missing optional fields still map, so these refusals do not turn valid
+short lists into errors.
+
+The error class is the module's existing one, so the callers'
 existing catches turn each case into a named refusal rather than an unhandled
 crash. `getContentAtRef` (`GET /contents/{path}`) refuses a 2xx object that is not
 a Contents body instead of returning `null` (a directory listing still maps to
@@ -1347,7 +1371,8 @@ contract: an unmappable body throws instead of mapping to an empty answer
 (#1901, #1887).
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
-`could not be mapped` throw site in `src/repos/github.ts` (15 sites), `'http'`
+`could not be mapped` throw site in `src/repos/github.ts` and
+`src/repos/listEntries.ts` (20 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
@@ -1371,7 +1396,7 @@ instead of growing two that can drift apart.
 
 `GithubClient` carries the release writes and reads used by `src/releases/release.ts`:
 `commitExists` (`GET /commits/{sha}`, `false` on 404, so a hand-typed SHA is a
-named refusal instead of a crash), `listTags` (paginated tags with their commit; an unmappable page is a refusal),
+named refusal instead of a crash), `listTags` (paginated tags with their commit; an unmappable page or a tenth full page is a refusal, #1972),
 `compareCommits` (status and `ahead_by` for `GET /compare/{base}...{head}`),
 `getRepoFile` (one file at a ref, every path segment percent-encoded, `null` on
 404), `createAnnotatedTag`
@@ -1398,11 +1423,14 @@ from one already released.
 
 Workflow tracking uses bounded reads and one draft-only write:
 `listWorkflowRunsForRef` (up to three pages of `GET /actions/runs?branch=<tag>`,
-so other workflows cannot push the tag's run out of the window),
+so other workflows cannot push the tag's run out of the window; a run entry
+without a positive integer `id` or a non-empty string `head_sha` is refused as
+unmappable rather than filtered away, #1997),
 `listWorkflowJobs` (up to three pages of `GET /actions/runs/{id}/jobs`; the
 client default stays at two, so the tracker and the failure-log intake both ask
 for three explicitly — a job that failed on page 3 of a 300-job run is still that
-run's reason),
+run's reason; an entry without a positive integer `id` is refused rather than
+dropped, #1971),
 `getReleaseByTag` (`GET /releases/tags/{tag}`, `null` on 404), `createRelease`
 (`POST /releases`, `draft` fixed `true`, so this client cannot publish) and
 `updateRelease` (`PATCH /releases/{id}`). Only a run whose head is the tag commit

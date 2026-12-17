@@ -4,9 +4,12 @@ import { endSpan, startSpan } from '../lib/otel.js'
 import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js'
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
+import { GithubError } from './githubError.js'
+import { incompleteTagList, pullUrlOf, requireOpenPullRequestEntry, requireRecentCommitEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
 import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
+export { GithubError } from './githubError.js'
 
 const DEFAULT_API = 'https://api.github.com'
 const SEGMENT = /^[A-Za-z0-9_.-]+$/
@@ -147,17 +150,6 @@ export interface GithubReleaseInput {
   prerelease: boolean
 }
 
-
-export class GithubError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly reason: 'http' | 'network' | 'unmappable' = 'http',
-  ) {
-    super(message)
-    this.name = 'GithubError'
-  }
-}
 
 export function parseRepoInput(input: string): { owner: string; name: string } {
   const cleaned = input.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '')
@@ -623,7 +615,7 @@ export class GithubClient implements SourceProvider {
     const jobs: WorkflowJobInfo[] = []
     let complete = true
     for (let page = 1; page <= maxPages; page += 1) {
-      const result = await this.request<{ jobs?: Array<{ id?: number; name?: string; status?: string; conclusion?: string | null; html_url?: string }> }>(
+      const result = await this.request<{ jobs?: Array<{ id?: number; name?: string; status?: string; conclusion?: string | null; html_url?: string } | null> }>(
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs/${runId}/jobs?filter=latest&per_page=100&page=${page}`,
       )
@@ -631,8 +623,8 @@ export class GithubClient implements SourceProvider {
       // maps is a failed read, not an empty page that ends the walk as complete.
       if (!Array.isArray(result.jobs)) throw new GithubError(500, `workflow run ${runId} job list page ${page} could not be mapped`, 'unmappable')
       const batch = result.jobs
-      for (const job of batch) {
-        if (typeof job.id !== 'number' || !Number.isInteger(job.id) || job.id <= 0) continue
+      for (const entry of batch) {
+        const job = requireWorkflowJobEntry(entry, runId, page)
         jobs.push({
           id: job.id,
           name: typeof job.name === 'string' ? job.name : 'job',
@@ -779,16 +771,16 @@ export class GithubClient implements SourceProvider {
     // so this condition has no false branch. Keep `true` and let the two breaks
     // be the exits; the comparison it replaces was dead code.
     while (true) {
-      const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string } }>>('GET', path)
+      const page = await this.requestWithHeaders<Array<{ number?: number; html_url?: string; title?: string; body?: string | null; head?: { ref?: string }; base?: { ref?: string } } | null>>('GET', path)
       pages += 1
       if (!Array.isArray(page.data)) throw new GithubError(500, `open pull request list page ${pages} could not be mapped; the duplicate preflight cannot answer from a short list`, 'unmappable')
       const batch = page.data
       if (batch.length === 0) break
-      for (const pull of batch) {
-        if (typeof pull.number !== 'number') continue
+      for (const entry of batch) {
+        const pull = requireOpenPullRequestEntry(entry, pages)
         pulls.push({
           number: pull.number,
-          url: typeof pull.html_url === 'string' ? pull.html_url : `https://github.com/${owner}/${name}/pull/${pull.number}`,
+          url: pullUrlOf(pull.html_url, owner, name, pull.number, this.apiBase),
           title: typeof pull.title === 'string' ? pull.title : '',
           body: typeof pull.body === 'string' ? capBody(pull.body) : '',
           head: typeof pull.head?.ref === 'string' ? pull.head.ref : '',
@@ -960,9 +952,9 @@ export class GithubClient implements SourceProvider {
       )
       if (!Array.isArray(list)) throw new GithubError(500, `tag list page ${page} could not be mapped; refusing to read a short list as the whole one`, 'unmappable')
       for (const entry of list) tags.push({ name: entry.name, sha: entry.commit?.sha ?? '' })
-      if (list.length < 100) break
+      if (list.length < 100) return tags
     }
-    return tags
+    throw incompleteTagList(tags.length)
   }
 
   async compareCommits(owner: string, name: string, base: string, head: string): Promise<{ status: string; aheadBy: number }> {
@@ -1049,14 +1041,12 @@ export class GithubClient implements SourceProvider {
   // commits is enough for the merges a window can see; a page cap is reported
   // instead of pretending the history ended.
   async listRecentCommits(owner: string, name: string, branch: string, perPage = 50): Promise<Array<{ sha: string; message: string }>> {
-    const data = await this.request<Array<{ sha?: string; commit?: { message?: string } }>>(
+    const data = await this.request<Array<{ sha?: string; commit?: { message?: string } } | null>>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits?sha=${encodeURIComponent(branch)}&per_page=${Math.max(1, Math.min(100, Math.round(perPage)))}`,
     )
     if (!Array.isArray(data)) throw new GithubError(500, 'recent commit list page could not be mapped; refusing to read a short history as none', 'unmappable')
-    return data.flatMap((entry) => (typeof entry?.sha === 'string' && typeof entry?.commit?.message === 'string'
-      ? [{ sha: entry.sha, message: entry.commit.message }]
-      : []))
+    return data.map((entry) => requireRecentCommitEntry(entry))
   }
 
   // Merged pull requests after one instant, with the labels the feature rule
@@ -1171,7 +1161,7 @@ export class GithubClient implements SourceProvider {
       )
       if (!Array.isArray(list.workflow_runs)) throw new GithubError(500, `workflow run list page ${page} could not be mapped; refusing to read a short run list as none`, 'unmappable')
       const entries = list.workflow_runs
-      for (const entry of entries) runs.push(mapWorkflowRun(entry))
+      for (const entry of entries) runs.push(mapWorkflowRun(requireWorkflowRunEntry(entry, page)))
       if (entries.length < 100) break
     }
     return runs.filter((run) => run.headSha === ref || run.headBranch === ref)
