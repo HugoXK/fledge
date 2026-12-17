@@ -7,6 +7,7 @@ import type { Mailer } from '../email/mailer.js'
 import { notifyEmail } from '../email/recipient.js'
 import { testEmail } from '../email/templates.js'
 import { assertSafeModelUrl, normalizeDataPolicyUrl, normalizeProviderRegion } from '../gateway/modelUrl.js'
+import { guardedModelRequest } from '../lib/modelProviderGuard.js'
 import { translator } from '../i18n.js'
 import { EMPTY_POLICY_DOCUMENT } from '../lib/policy.js'
 import { queryText } from '../lib/queryText.js'
@@ -35,7 +36,7 @@ export interface SettingsRouteDeps {
   formList: (request: FastifyRequest, key: string) => string[]
   viewOf: (viewer: Viewer) => PageViewer
   htmlPage: (reply: FastifyReply, status: number, page: string) => FastifyReply
-  testOwnModel: (baseUrl: string, key: string, model: string) => Promise<void>
+  testOwnModel: (baseUrl: string, key: string, model: string, allowPrivate: boolean) => Promise<void>
   approvedCsrfGuard: (request: FastifyRequest) => Viewer
   requireRecentAuth: (request: FastifyRequest, reply: FastifyReply, viewer: Viewer, action: string) => boolean
   // The app's own flash redirect. A module outside `src/app.ts` may not assemble
@@ -47,6 +48,21 @@ export interface SettingsRouteDeps {
   // under their own names so a paced call site reads exactly like the tree's.
   destructiveLimit: RouteLimitConfig
   destructiveClassLimit: RouteLimitConfig
+}
+
+// #1969: create and update must derive the stored private-URL permission the
+// same way. ALLOW_PRIVATE_MODEL_URLS is a deployment-level allowance and applies
+// even when the form's checkbox is unchecked; a per-user flag or superadmin only
+// permits a private base URL when the request asks for it.
+function providerAllowPrivate(config: Config, user: Viewer['user'], requested: boolean): boolean {
+  const canPrivate = config.allowPrivateModelUrls || user.allow_private_models === 1 || user.role === 'superadmin'
+  return canPrivate && (config.allowPrivateModelUrls || requested)
+}
+
+// #1994: single add and bulk add share the same model ID normalization; the
+// bulk handler additionally refuses an empty result instead of skipping it.
+function normalizeModelId(raw: string): string {
+  return raw.trim().slice(0, 120)
 }
 
 // #1225: the settings surface lives here so its registrations declare how they
@@ -123,8 +139,7 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
       const baseUrl = (body.baseUrl ?? '').trim()
       const key = (body.apiKey ?? '').trim()
       if (label === '' || baseUrl === '' || key === '') throw new Error('请填写名称、Base URL 和 API Key')
-      const canPrivate = config.allowPrivateModelUrls || viewer.user.allow_private_models === 1 || viewer.user.role === 'superadmin'
-      const allowPrivate = canPrivate && (config.allowPrivateModelUrls || body.allowPrivate === '1')
+      const allowPrivate = providerAllowPrivate(config, viewer.user, body.allowPrivate === '1')
       const safeUrl = await assertSafeModelUrl(baseUrl, allowPrivate)
       const region = normalizeProviderRegion(body.region)
       const dataPolicyUrl = normalizeDataPolicyUrl(body.dataPolicyUrl)
@@ -156,8 +171,7 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
     try {
       const label = (body.label ?? '').trim().slice(0, 80) || provider.label
       const baseUrl = (body.baseUrl ?? '').trim() || provider.base_url
-      const canPrivate = config.allowPrivateModelUrls || viewer.user.allow_private_models === 1 || viewer.user.role === 'superadmin'
-      const allowPrivate = canPrivate && body.allowPrivate === '1'
+      const allowPrivate = providerAllowPrivate(config, viewer.user, body.allowPrivate === '1')
       const safeUrl = await assertSafeModelUrl(baseUrl, allowPrivate)
       const key = (body.apiKey ?? '').trim() !== '' ? (body.apiKey ?? '').trim() : decryptSecret(provider.key_enc, config.tokenEncryptionKey)
       const region = body.region === undefined ? provider.region : normalizeProviderRegion(body.region)
@@ -165,7 +179,7 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
       const allowed = body.allowed === undefined ? provider.allowed === 1 : body.allowed === '1'
       if (safeUrl !== provider.base_url || key !== decryptSecret(provider.key_enc, config.tokenEncryptionKey)) {
         for (const model of store.listProviderModels(provider.id)) {
-          await testOwnModel(safeUrl, key, model.model)
+          await testOwnModel(safeUrl, key, model.model, allowPrivate)
         }
       }
       store.updateModelProvider(provider.id, viewer.user.id, {
@@ -191,12 +205,13 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
     if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
     try {
       const key = decryptSecret(provider.key_enc, config.tokenEncryptionKey)
-      const response = await fetch(`${provider.base_url.replace(/\/$/, '')}/models`, {
-        headers: { authorization: `Bearer ${key}` },
-        signal: AbortSignal.timeout(20_000),
+      const response = await guardedModelRequest(provider.base_url, provider.allow_private === 1, '/models', {
+        method: 'GET',
+        headers: { accept: 'application/json', authorization: `Bearer ${key}` },
+        timeoutMs: 20_000,
       })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const payload = await response.json() as { data?: Array<{ id?: unknown }> }
+      if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`)
+      const payload = JSON.parse(response.body) as { data?: Array<{ id?: unknown }> }
       const models = Array.isArray(payload.data) ? payload.data.map((entry) => entry.id).filter((value): value is string => typeof value === 'string').slice(0, 100) : []
       if (models.length === 0) throw new Error('提供方没有返回模型')
       return reply.redirect(banner(`/settings?discoveredProvider=${encodeURIComponent(provider.id)}&discovered=${encodeURIComponent(models.join(','))}#model-providers`, 'notice', `发现 ${models.length} 个模型。`))
@@ -210,8 +225,22 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
     const id = String((request.params as Record<string, string>).id)
     const provider = store.modelProviderById(id, viewer.user.id)
     if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
-    const requested = [...new Set(formList(request, 'models'))].slice(0, 50)
-    if (requested.length === 0) return reply.redirect(banner('/settings#model-providers', 'error', '请选择至少一个模型。'))
+    const submitted = formList(request, 'models')
+    // formList drops a lone empty string, so read the raw form value to tell
+    // "nothing selected" from "one empty model ID" for the rejection rule.
+    const rawModels = ((request.body ?? {}) as Record<string, unknown>).models
+    const loneEmpty = typeof rawModels === 'string' && rawModels.trim() === ''
+    if (submitted.length === 0 && !loneEmpty) return reply.redirect(banner('/settings#model-providers', 'error', '请选择至少一个模型。'))
+    const normalized = loneEmpty ? [''] : submitted.map(normalizeModelId)
+    if (normalized.some((model) => model === '')) {
+      const t = translator(request.locale ?? 'zh')
+      return reply.redirect(banner('/settings#model-providers', 'error', t('模型 ID 不能为空。', 'A model ID cannot be empty.')))
+    }
+    const requested = [...new Set(normalized)]
+    if (requested.length > 100) {
+      const t = translator(request.locale ?? 'zh')
+      return reply.redirect(banner('/settings#model-providers', 'error', t(`一次最多添加 100 个模型，本次提交 ${requested.length} 个，未保存。`, `A single bulk add accepts at most 100 models; this request submitted ${requested.length} and nothing was saved.`)))
+    }
     const key = decryptSecret(provider.key_enc, config.tokenEncryptionKey)
     const existing = new Set(store.listProviderModels(provider.id).map((model) => model.model))
     let added = 0
@@ -219,7 +248,7 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
     for (const model of requested) {
       if (existing.has(model)) continue
       try {
-        await testOwnModel(provider.base_url, key, model)
+        await testOwnModel(provider.base_url, key, model, provider.allow_private === 1)
         store.createProviderModel({ id: randomId('pvm'), providerId: provider.id, model, label: model })
         store.audit(viewer.user.id, 'model.added', `${provider.id}/${model}`)
         added += 1
@@ -266,11 +295,11 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
     if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
     const body = form(request)
     try {
-      const model = (body.model ?? '').trim().slice(0, 120)
+      const model = normalizeModelId(body.model ?? '')
       const label = (body.label ?? '').trim().slice(0, 120) || model
       if (model === '') throw new Error('请填写模型 ID')
       const key = decryptSecret(provider.key_enc, config.tokenEncryptionKey)
-      await testOwnModel(provider.base_url, key, model)
+      await testOwnModel(provider.base_url, key, model, provider.allow_private === 1)
       const created = store.createProviderModel({ id: randomId('pvm'), providerId: provider.id, model, label })
       store.audit(viewer.user.id, 'model.added', `${created.id} ${provider.label}/${model}`)
       return reply.redirect(banner('/settings#model-providers', 'notice', '模型已通过连接测试并保存。'))
@@ -282,13 +311,22 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
 
   app.post('/settings/providers/:id/models/:modelId/delete', { auth: 'approved', csrf: 'required' }, async (request, reply) => {
     const viewer = approvedCsrfGuard(request)
+    const id = String((request.params as Record<string, string>).id)
     const modelId = String((request.params as Record<string, string>).modelId)
+    // #1999: both route parameters are part of the contract. The provider must
+    // belong to the viewer and the model must belong to that provider; a model
+    // under another provider of the same user is a 404, not a delete.
+    const provider = store.modelProviderById(id, viewer.user.id)
+    if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
+    if (!store.listProviderModels(provider.id).some((model) => model.id === modelId)) {
+      return reply.code(404).send({ error: '模型不存在。' })
+    }
     // #849: same silent fallback one level down — deleting a single provider model
     // drops the selections that point at it, so flag the repositories that used it.
     const affected = store.listRepos(viewer.user.id).filter((repo) =>
       store.listRepoModelSelection(repo.id).some((selection) => selection.id === modelId),
     )
-    const removed = store.deleteProviderModel(modelId, viewer.user.id)
+    const removed = store.deleteProviderModel(provider.id, modelId, viewer.user.id)
     if (!removed) return reply.code(404).send({ error: '模型不存在。' })
     for (const repo of affected) store.updateRepo(repo.id, { models_dirty: 1 })
     store.audit(viewer.user.id, 'model.removed', `${modelId}${affected.length === 0 ? '' : ` repos=${affected.length}`}`)

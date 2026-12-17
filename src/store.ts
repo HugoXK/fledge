@@ -290,7 +290,7 @@ export interface ModelProvidersStore {
   createModelProvider(input: { id: string; userId: string; label: string; baseUrl: string; keyEnc: string; allowPrivate: boolean; region?: string; dataPolicyUrl?: string; allowed?: boolean; }): ModelProviderRow
   createProviderModel(input: { id: string; providerId: string; model: string; label: string; }): ProviderModelRow
   deleteModelProvider(id: string, userId: string): void
-  deleteProviderModel(id: string, userId: string): boolean
+  deleteProviderModel(providerId: string, modelId: string, userId: string): boolean
   listModelProviders(userId: string): ModelProviderRow[]
   listProviderModels(providerId: string): ProviderModelRow[]
   listRepoBotModels(repoId: string): RepoBotModelRow[]

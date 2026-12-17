@@ -1014,14 +1014,23 @@ User model base URLs are validated before saving and re-validated on every call,
   to reach that address.
 - Without the opt-in, IP literals in private/loopback/link-local ranges are
   rejected and hostnames are resolved and every answer checked.
-- The guard runs again at use time on every model call: the host is resolved
-  once, every answer is checked, and the approved addresses are pinned into the
-  connection (`lookup`), so a second DNS answer is never used. A host that
-  resolves public at save and private at use is refused before the connection;
-  a mixed answer is refused, never narrowed to the public address. The refusal
-  is terminal (no retry, no fallback), consumes no quota, and the log line
-  carries a category, never the provider key or the resolved address. A 3xx from
-  the provider is returned to the caller and never followed.
+- Creating and editing a provider use the same derivation. With
+  `ALLOW_PRIVATE_MODEL_URLS=true`, a saved private base URL stays accepted on
+  update even when the form checkbox is not posted; a per-user
+  `allow_private_models=1` flag or superadmin still grants a private address
+  only when the update asks for it, so an unchecked update that keeps a private
+  address is refused.
+- The guard runs again at use time on every model call, including the settings
+  "Discover models" and connection-test requests on add, bulk add and update:
+  the host is resolved once, every answer is checked, and the approved addresses
+  are pinned into the connection (`lookup`), so a second DNS answer is never
+  used. A host that resolves public at save and private at use is refused before
+  the connection; a mixed answer is refused, never narrowed to the public
+  address. The refusal is terminal (no retry, no fallback), consumes no quota,
+  and the log line carries a category, never the provider key or the resolved
+  address. A 3xx from the provider is never followed: the gateway returns it to
+  the caller, and settings discovery/connection tests refuse it with an error
+  banner and save nothing.
 - Credentials in the URL are rejected.
 - Model connection keys are encrypted with the platform key and never rendered;
   a repository can only select connections owned by the same user.

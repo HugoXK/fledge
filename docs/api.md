@@ -1287,12 +1287,12 @@ keep a stale correction signing.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/settings/providers` | approved + CSRF | Add a provider; HTTP/private URLs need the per-user permission or the global flag |
-| POST | `/settings/providers/:id/update` | approved + CSRF | Update a provider; existing models are re-tested before saving |
+| POST | `/settings/providers/:id/update` | approved + CSRF | Update a provider; existing models are re-tested through the use-time URL guard before saving |
 | POST | `/settings/providers/:id/delete` | approved + CSRF | Delete a provider and its models |
-| POST | `/settings/providers/:id/discover` | approved + CSRF | Read the provider's `/v1/models` list from Fledge |
-| POST | `/settings/providers/:id/models/bulk` | approved + CSRF | Add selected discovered models, testing each before saving |
-| POST | `/settings/providers/:id/models` | approved + CSRF | Run a 1-token test from Fledge and save the model only on success; there is no `/settings/model` form post |
-| POST | `/settings/providers/:id/models/:modelId/delete` | approved + CSRF | Delete a provider model |
+| POST | `/settings/providers/:id/discover` | approved + CSRF | Read the provider's `/v1/models` list from Fledge through the use-time URL guard; a 3xx is refused and never followed |
+| POST | `/settings/providers/:id/models/bulk` | approved + CSRF | Trim and test up to 100 distinct selected discovered models before saving; an empty ID or more than 100 selections rejects the whole batch |
+| POST | `/settings/providers/:id/models` | approved + CSRF | Run a 1-token test from Fledge through the use-time URL guard and save the model only on success; there is no `/settings/model` form post |
+| POST | `/settings/providers/:id/models/:modelId/delete` | approved + CSRF | Delete a provider model; the model must belong to the provider in `:id` |
 | POST | `/admin/users/:id/private-models` | superadmin + CSRF | Grant or revoke the private/HTTP model permission for a user |
 
 Issue comments from `OWNER`, `MEMBER` or `COLLABORATOR` accounts can run

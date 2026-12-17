@@ -608,7 +608,7 @@ test('model providers and provider models can be selected per repository', () =>
     assert.deepEqual(selected.map((model) => model.id), [first.id, second.id])
     assert.equal(selected.find((model) => model.is_default === 1)?.id, second.id)
     assert.equal(store.providerModelForRun(repo.id, second.id)?.model, 'model-b')
-    assert.equal(store.deleteProviderModel(first.id, user.id), true)
+    assert.equal(store.deleteProviderModel(provider.id, first.id, user.id), true)
     assert.equal(store.listRepoModelSelection(repo.id).length, 1)
   } finally {
     store.close()
