@@ -27,6 +27,7 @@ export type ShadowFailureCategory =
 export type ShadowRefusalCode =
   | 'NO_FIXTURES'
   | 'NO_VERSIONS'
+  | 'MALFORMED_VERSIONS'
   | 'UNREDACTED_FIXTURES'
   | 'LIVE_REPOSITORY'
   | 'LIVE_HOST'
@@ -444,6 +445,22 @@ export async function runShadow(
   }
   if (versions.length === 0) {
     return { ok: false, code: 'NO_VERSIONS', detail: 'no version was given; a run needs at least one playbook, model or router to score' }
+  }
+  // #2011: a version id is the only identity a task record carries, so a blank
+  // or repeated id cannot be scored honestly; fail closed before any host call.
+  const seenVersions = new Set<string>()
+  for (const version of versions) {
+    const candidate: unknown = version
+    if (candidate === null || typeof candidate !== 'object') {
+      return { ok: false, code: 'MALFORMED_VERSIONS', detail: 'version entry is not an object' }
+    }
+    if (typeof version.id !== 'string' || version.id.trim() === '') {
+      return { ok: false, code: 'MALFORMED_VERSIONS', detail: 'empty version id' }
+    }
+    if (seenVersions.has(version.id)) {
+      return { ok: false, code: 'MALFORMED_VERSIONS', detail: `duplicate version id "${version.id}"` }
+    }
+    seenVersions.add(version.id)
   }
   const live = set.fixtures.find((fixture) => fixture.repository.origin === 'live')
   if (live !== undefined) {

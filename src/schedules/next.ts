@@ -130,7 +130,9 @@ interface FieldParse {
 function parseField(raw: string, label: Label, min: number, max: number, t: Translate): FieldParse {
   const denied = (reason: string): FieldParse => ({ ok: false, values: [], wildcard: false, reason })
   const values = new Set<number>()
-  const wildcard = raw === '*'
+  // #2016: Vixie counts any field that starts with `*` on the star side, so
+  // `*/2` is a star with a step, not a restricted range.
+  const wildcard = raw.startsWith('*')
   for (const part of raw.split(',')) {
     if (part === '') {
       return denied(t(
@@ -380,11 +382,10 @@ function dayMatches(fields: CronFields, year: number, month: number, day: number
   if (!fields.months.includes(month)) return false
   const domMatches = fields.daysOfMonth.includes(day)
   const dowMatches = fields.daysOfWeek.includes(weekdayOf(year, month, day))
-  // Standard cron semantics: with both day fields restricted either may match;
-  // with one wildcard the restricted one decides.
-  if (fields.domWildcard && fields.dowWildcard) return true
-  if (fields.domWildcard) return dowMatches
-  if (fields.dowWildcard) return domMatches
+  // Standard cron semantics: a field that starts with `*` is on the star side
+  // even when it carries a step. With either side there both day fields must
+  // match; only two restricted fields use OR.
+  if (fields.domWildcard || fields.dowWildcard) return domMatches && dowMatches
   return domMatches || dowMatches
 }
 
