@@ -7,7 +7,7 @@ import { assertSafeNotificationWebhook, assertSafeWebhookUrl, postNotificationWe
 import { parseHostAllowlist } from '../src/config.js'
 import { MemoryMailer, testConfig } from './helpers.js'
 
-const publicResolve: WebhookResolver = async () => [{ address: '203.0.113.10', family: 4 }]
+const publicResolve: WebhookResolver = async () => [{ address: '93.184.216.34', family: 4 }]
 const privateResolve: WebhookResolver = async () => [{ address: '10.0.0.1', family: 4 }]
 
 test('a public https webhook is accepted', async () => {
@@ -48,6 +48,34 @@ test('loopback, RFC1918, metadata, link-local, multicast and IPv4-mapped private
   for (const url of refused) {
     await assert.rejects(() => assertSafeWebhookUrl(url), /host .* (?:is a private or reserved address|resolves to a private or reserved address)/, url)
   }
+})
+
+test('#1967: a hostname that resolves to a documentation or benchmark range is refused', async () => {
+  const resolveTo = (address: string): WebhookResolver => async () => [{ address, family: address.includes(':') ? 6 : 4 }]
+  for (const address of ['192.0.0.1', '192.0.2.1', '198.18.0.1', '198.19.0.1', '198.51.100.1', '203.0.113.10', '192.88.99.1', '2001:db8::1', '100::1', '2001:2::1']) {
+    await assert.rejects(
+      () => assertSafeWebhookUrl('https://docs.example/hook', { resolve: resolveTo(address) }),
+      (error: unknown) => error instanceof Error && /docs\.example.*private or reserved/.test(String(error)),
+      `${address} must be refused`,
+    )
+  }
+  let calls = 0
+  await assert.rejects(
+    () => postNotificationWebhook(
+      testConfig({ notifyWebhookUrl: 'https://docs.example/hook' }),
+      'job.succeeded',
+      { text: 'iterate job job_1 succeeded' },
+      {
+        resolve: resolveTo('203.0.113.10'),
+        fetch: async () => {
+          calls += 1
+          return new Response('', { status: 200 })
+        },
+      },
+    ),
+    (error: unknown) => error instanceof Error && (error as { kind?: string }).kind === 'blocked' && /private or reserved/.test(String(error)),
+  )
+  assert.equal(calls, 0, 'a documentation-range destination must never receive the payload')
 })
 
 test('a hostname that resolves to a private address is refused and names the host in the error', async () => {

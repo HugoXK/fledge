@@ -371,7 +371,8 @@ around the policy.
 
 The model URL guard and the notification-webhook guard share one IP classifier
 (`src/lib/ipAddress.ts`), so loopback, RFC1918, carrier-grade NAT, link-local,
-multicast, ULA and IPv4-mapped private addresses are refused consistently. The
+multicast, ULA, protocol-assignment, documentation and benchmarking ranges and
+IPv4-mapped private or reserved addresses are refused consistently. The
 webhook check runs at send time and after every redirect; it does not change
 quota accounting, and a refused webhook spends no quota and calls no provider.
 

@@ -9,7 +9,7 @@ function parseIpv4(address: string): number[] | null {
 function isBlockedIpv4(address: string): boolean {
   const octets = parseIpv4(address)
   if (octets === null) return false
-  const [a, b] = octets as [number, number, number, number]
+  const [a, b, c] = octets as [number, number, number, number]
   return (
     a === 0 ||
     a === 10 ||
@@ -18,6 +18,16 @@ function isBlockedIpv4(address: string): boolean {
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
+    // IANA protocol assignments, documentation and benchmarking ranges:
+    // 192.0.0.0/24, 192.0.2.0/24, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24.
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 0 && c === 2) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    // 192.88.99.0/24 is the deprecated 6to4 relay anycast prefix; refusing it
+    // stays on the conservative side of the reserved-range contract.
+    (a === 192 && b === 88 && c === 99) ||
     a >= 224
   )
 }
@@ -72,5 +82,16 @@ export function isBlockedIpAddress(address: string): boolean {
     return isBlockedIpv4(compatible)
   }
   const first = groups[0] ?? 0
-  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00
+  const second = groups[1] ?? 0
+  const third = groups[2] ?? 0
+  return (
+    (first & 0xfe00) === 0xfc00 ||
+    (first & 0xffc0) === 0xfe80 ||
+    (first & 0xff00) === 0xff00 ||
+    // Documentation (2001:db8::/32), discard-only (100::/64) and
+    // benchmarking (2001:2::/48) prefixes are reserved.
+    (first === 0x2001 && second === 0x0db8) ||
+    (first === 0x0100 && second === 0 && third === 0 && (groups[3] ?? 0) === 0) ||
+    (first === 0x2001 && second === 0x0002 && third === 0)
+  )
 }

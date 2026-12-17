@@ -199,7 +199,7 @@ test('an email row with no address blocks instead of sending to an empty recipie
 
 test('the webhook transport maps a status to sent, retry or dead, and a timeout to unknown', async () => {
   const config = testConfig({ notifyWebhookUrl: 'https://hooks.example.com/fledge' })
-  const resolve = async () => [{ address: '203.0.113.10', family: 4 }]
+  const resolve = async () => [{ address: '93.184.216.34', family: 4 }]
   const ok = webhookTransport(config, {
     resolve,
     fetch: async () => new Response('', { status: 200 }),
@@ -224,7 +224,7 @@ test('the webhook transport maps a status to sent, retry or dead, and a timeout 
 
 test('a fetch-level network error is retried, but a private destination is blocked', async () => {
   const config = testConfig({ notifyWebhookUrl: 'https://hooks.example.com/fledge' })
-  const resolve = async () => [{ address: '203.0.113.10', family: 4 }]
+  const resolve = async () => [{ address: '93.184.216.34', family: 4 }]
   const dns = webhookTransport(config, {
     resolve,
     fetch: async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }) },
@@ -238,7 +238,7 @@ test('a fetch-level network error is retried, but a private destination is block
 
 test('a reset on the fetch cause is unknown and is not claimed on the next pass', async () => {
   const config = testConfig({ notifyWebhookUrl: 'https://hooks.example.com/fledge' })
-  const resolve = async () => [{ address: '203.0.113.10', family: 4 }]
+  const resolve = async () => [{ address: '93.184.216.34', family: 4 }]
   const transport = webhookTransport(config, {
     resolve,
     fetch: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }) },
