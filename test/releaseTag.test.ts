@@ -189,6 +189,32 @@ test('only a tags: entry inside the on: block counts as a tag-triggered workflow
   const unknownTag = await releasePreflight({ ...client, async listTags() { return [{ name: 'nightly', sha: 'd'.repeat(40) }] } }, { owner: 'acme', name: 'widget', defaultBranch: 'main', requestedVersion: 'v1.1.0', targetSha: 'a'.repeat(40) })
   assert.equal(unknownTag.ok, true, 'a non-SemVer tag is never used as the previous version')
   assert.equal(unknownTag.previousTag, null)
+
+  const blockForm = await releasePreflight({ ...client, async getRepoFile() { return 'on:\n  - push\n' } }, { owner: 'acme', name: 'widget', defaultBranch: 'main', requestedVersion: 'v1.1.0', targetSha: 'a'.repeat(40) })
+  assert.equal(blockForm.ok, true, 'a block-sequence push is a release workflow')
+
+  const flowForm = await releasePreflight({ ...client, async getRepoFile() { return 'on: [push]\n' } }, { owner: 'acme', name: 'widget', defaultBranch: 'main', requestedVersion: 'v1.1.0', targetSha: 'a'.repeat(40) })
+  assert.equal(flowForm.ok, true, 'a flow-sequence push is a release workflow')
+
+  const commentForm = await releasePreflight({ ...client, async getRepoFile() { return 'on: # tag release\n  push:\n    tags: [\'v*\']\n' } }, { owner: 'acme', name: 'widget', defaultBranch: 'main', requestedVersion: 'v1.1.0', targetSha: 'a'.repeat(40) })
+  assert.equal(commentForm.ok, true, 'a line-end on: comment does not hide the push block')
+})
+
+test('the on: event list accepts flow sequence, block sequence and a line-end comment', () => {
+  const cases: Array<[string, string, boolean]> = [
+    ['flow sequence', 'on: [push]\n', true],
+    ['flow sequence with another event', 'on: [pull_request, push]\n', true],
+    ['flow sequence with a trailing comment', 'on: [push] # tag release\n', true],
+    ['block sequence', 'on:\n  - push\n', true],
+    ['block sequence with another event', 'on:\n  - pull_request\n  - push\n', true],
+    ['comment before a push block', 'on: # tag release\n  push:\n    tags: [\'v*\']\n', true],
+    ['comment before a bare push', 'on: # tag release\n  push:\n', true],
+    ['flow sequence without push', 'on: [pull_request]\n', false],
+    ['flow sequence without push, with a push comment', 'on: [pull_request] # push\n', false],
+    ['block sequence without push', 'on:\n  - pull_request\n', false],
+    ['comment says push, block is another event', 'on: # push\n  pull_request:\n', false],
+  ]
+  for (const [name, text, expected] of cases) assert.equal(hasTagTriggeredWorkflow(text), expected, name)
 })
 
 test('a target SHA that is not a commit is refused by name, before any tag is written', async () => {
