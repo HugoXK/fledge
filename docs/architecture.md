@@ -3260,9 +3260,14 @@ compares the version in `package.json` and the commit stamp this process booted
 with against the recorded tag target, so an operator can see at a glance whether
 the instance they are looking at is the release the chain names. The header says
 `released and running` only when every artifact link is ok and the live row is
-the tag target; otherwise it says `published; running differs` or `chain
-incomplete`. A published GitHub Release is therefore never labelled "not
-released" just because the host runs a local build. A snapshot that claims `ok`
+the tag target; `published; running differs` only for a real mismatch, `published;
+running unverified` when the running build cannot be checked (`unknown`, such as
+a build with no commit stamp), or `chain incomplete`. An `unknown` running row
+renders its own `unknown` badge rather than `skipped`, the card is not marked bad,
+and the admin summary says `unverified`; the real mismatch row keeps `mismatch`
+and its bad state. A published GitHub Release is therefore never labelled "not
+released" or "running differs" just because the host runs a local build. A
+snapshot that claims `ok`
 with no links, or that contradicts its own problems, is refused as unparseable —
 a green header over an empty table is the one shape the card must never render.
 

@@ -3298,6 +3298,7 @@ export function adminPage(input: {
     if (state === 'ok') return `<span class="badge good">${escapeHtml(t('正常', 'ok'))}</span>`
     if (state === 'missing') return `<span class="badge bad">${escapeHtml(t('缺失', 'missing'))}</span>`
     if (state === 'mismatch') return `<span class="badge bad">${escapeHtml(t('不一致', 'mismatch'))}</span>`
+    if (state === 'unknown') return `<span class="badge busy">${escapeHtml(t('未核对', 'unknown'))}</span>`
     return `<span class="badge busy">${escapeHtml(t('跳过', 'skipped'))}</span>`
   }
   const linkLabel = (id: string) => {
@@ -3330,13 +3331,17 @@ export function adminPage(input: {
       ? t('发布链未完成', 'chain incomplete')
       : running?.state === 'ok'
         ? t('已发布并运行', 'released and running')
-        : t('已发布，运行实例不一致', 'published; running differs')
+        : running?.state === 'mismatch'
+          ? t('已发布，运行实例不一致', 'published; running differs')
+          : t('已发布，运行实例未核对', 'published; running unverified')
   const linkRow = (entry: { id: string; state: string; detail: string }): string =>
     `<div class="list-row"><div class="list-main"><strong>${escapeHtml(linkLabel(entry.id))}</strong><small>${escapeHtml(entry.detail)}</small></div><div class="row">${stateBadge(entry.state)}</div></div>`
   const problemLinks = visibleLinks.filter((entry) => entry.state === 'missing' || entry.state === 'mismatch')
   const releaseProblemRows = problemLinks.map(linkRow).join('')
   const fullRows = visibleLinks.map(linkRow).join('')
-  const releaseTone = releaseStatus !== null && releaseArtifactsOk && running?.state === 'ok' ? 'good' : 'bad'
+  const releaseTone = releaseStatus === null || !releaseArtifactsOk
+    ? 'bad'
+    : running?.state === 'ok' ? 'good' : running?.state === 'unknown' ? 'busy' : 'bad'
   const releaseTimeline = releaseStatus === null
     ? ''
     : [
@@ -3530,7 +3535,8 @@ export function adminPage(input: {
     ? t('未记录', 'not recorded')
     : !releaseArtifactsOk
       ? t('未完成', 'incomplete')
-      : running?.state === 'ok' ? t('正常', 'ok') : t('不一致', 'differs')
+      : running?.state === 'ok' ? t('正常', 'ok')
+        : running?.state === 'unknown' ? t('未核对', 'unverified') : t('不一致', 'differs')
   const backupShort = newest === null ? t('无副本', 'none') : backup.stale ? t('过期', 'stale') : t('正常', 'fresh')
   const adminSummary = `<div class="admin-summary">
     <a href="#pending"><strong>${pending.length}</strong><span>${escapeHtml(t('待审批', 'Pending'))}</span></a>
