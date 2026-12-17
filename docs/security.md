@@ -923,7 +923,12 @@ repository token is supplied later, per repository. The route is rate-limited
 and writes `login.github-token` to the audit log. The code→token exchange is
 posted to `GITHUB_OAUTH_TOKEN_URL` (default
 `https://github.com/login/oauth/access_token`), which tests point at a fake
-server. A production instance that has no OAuth app must set
+server. The sign-in authorize redirect is derived from that configured host
+(`<origin>/login/oauth/authorize`), so a GitHub Enterprise deployment that points
+`GITHUB_OAUTH_TOKEN_URL` at its own host sends the browser to the same host
+instead of hard-coding github.com; the default stays
+`https://github.com/login/oauth/authorize` with unchanged query parameters. A
+production instance that has no OAuth app must set
 `ALLOW_TOKEN_LOGIN_ONLY=true` explicitly; the default is fail-closed. Configure
 an OAuth App to make OAuth the primary path.
 
@@ -957,6 +962,13 @@ managed by those products.
   timestamps, IP and queue number, and is the fallback if SMTP fails.
 - The administrator login (`ADMIN_GITHUB_LOGIN`) is auto-approved. Keep it
   correct; it is the bootstrap identity.
+- The application mail goes to `ADMIN_EMAIL`, while the approval decision and
+  trial-expiry notices go only to the account's usable notification address
+  (`notify_email`, falling back to the GitHub email). A rejected or trial-expired
+  account with no usable address is still updated and audited, and those user
+  notices never fall back to `ADMIN_EMAIL` or an empty recipient. The rejection
+  and trial-expiry copy points to administrator re-approval, not to a
+  reapplication or reply path the platform does not offer.
 
 ### Notification webhook egress
 
