@@ -39,25 +39,29 @@ interface Harness {
   close: () => Promise<void>
 }
 
-async function harness(options: { repoRole?: 'maintainer' | 'developer'; apiBase?: string; token?: string; apiKey?: string } = {}): Promise<Harness> {
+async function harness(options: { repoRole?: 'maintainer' | 'developer' | null; apiBase?: string; token?: string; apiKey?: string; memberRole?: 'developer' | 'maintainer' } = {}): Promise<Harness> {
   const base = testConfig()
   const config = testConfig({ github: { ...base.github, apiBase: options.apiBase ?? 'https://api.github.com' } })
   const store = new Store(':memory:')
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), startScheduler: false })
-  const user = makeUser(store, { login: `gate-${Math.random().toString(36).slice(2, 8)}`, status: 'approved' })
+  const owner = makeUser(store, { login: `gate-${Math.random().toString(36).slice(2, 8)}`, status: 'approved' })
+  const user = options.memberRole === undefined ? owner : makeUser(store, { login: `gate-member-${Math.random().toString(36).slice(2, 8)}`, status: 'approved' })
   const repo = store.createRepo({
     id: `repo_${Math.random().toString(36).slice(2, 8)}`,
-    userId: user.id,
+    userId: owner.id,
     owner: 'owner',
     name: 'repo',
     defaultBranch: 'main',
     tokenEnc: options.token === undefined ? '' : encryptSecret(options.token, config.tokenEncryptionKey),
     permission: 'admin',
-    repoRole: options.repoRole ?? 'maintainer',
+    repoRole: options.repoRole === undefined ? 'maintainer' : options.repoRole,
     goal: '',
     autoIterate: false,
     intervalMinutes: 1440,
   })
+  if (options.memberRole !== undefined) {
+    store.addRepoMember({ repoId: repo.id, userId: user.id, role: options.memberRole, grantedBy: owner.id })
+  }
   const session = sessionFor(built, user)
   return { store, built, user, repo, cookie: session.cookie, csrf: session.csrf, close: () => built.close() }
 }
@@ -198,7 +202,7 @@ test('a missing or unknown session answers 404 on read and confirm', async () =>
 })
 
 test('only a maintainer can confirm a proposed plan', async () => {
-  const h = await harness({ repoRole: 'developer' })
+  const h = await harness({ repoRole: 'developer', memberRole: 'developer' })
   try {
     const checked = validateGatePlan(basePlan())
     assert.equal(checked.ok, true)
@@ -282,6 +286,90 @@ test('when GitHub is unavailable a plan with an explicit baseSha is still stored
     assert.equal(created.statusCode, 201)
     const body = JSON.parse(created.body) as { baseSha: string }
     assert.equal(body.baseSha, BASE_SHA)
+  } finally {
+    await h.close()
+  }
+})
+
+test('a developer member of a maintainer connection cannot propose, see or confirm a gate plan', async () => {
+  const h = await harness({ repoRole: 'maintainer', memberRole: 'developer' })
+  try {
+    const created = await createSession(h)
+    assert.equal(created.statusCode, 403)
+    assert.equal((JSON.parse(created.body) as { error: { type: string } }).error.type, 'MAINTAINER_ONLY')
+    assert.equal(h.store.listGateSessionsForRepo(h.repo.id).length, 0)
+
+    const checked = validateGatePlan(basePlan())
+    assert.equal(checked.ok, true)
+    if (!checked.ok) return
+    const proposedId = 'gate_developer_member'
+    h.store.createGateSession({
+      id: proposedId,
+      repoId: h.repo.id,
+      status: 'proposed',
+      baseSha: checked.plan.baseSha,
+      planJson: JSON.stringify(checked.plan),
+      planHash: planHash(checked.plan),
+    })
+    const confirmedId = 'gate_developer_member_confirmed'
+    h.store.createGateSession({
+      id: confirmedId,
+      repoId: h.repo.id,
+      status: 'confirmed',
+      baseSha: checked.plan.baseSha,
+      planJson: JSON.stringify(checked.plan),
+      planHash: planHash(checked.plan),
+      confirmedBy: h.user.login,
+      confirmedAt: new Date().toISOString(),
+    })
+
+    const page = await h.built.app.inject({ method: 'GET', url: `/repos/${h.repo.id}/gate`, headers: { cookie: `${h.cookie}; fledge_lang=en` } })
+    assert.equal(page.statusCode, 200)
+    assert.doesNotMatch(page.body, /Confirm this plan/)
+    assert.doesNotMatch(page.body, /data-gate-create/)
+    assert.match(page.body, /Only a maintainer can confirm a plan\./)
+    assert.match(page.body, /Only a maintainer can create the gate pull request\./)
+
+    const refused = await confirm(h, proposedId)
+    assert.equal(refused.statusCode, 403)
+    assert.equal((JSON.parse(refused.body) as { error: { type: string } }).error.type, 'MAINTAINER_ONLY')
+    assert.equal(h.store.getGateSession(proposedId)?.status, 'proposed')
+    assert.equal(h.store.getGateSession(proposedId)?.confirmed_by, null)
+    assert.equal(h.store.listGateSessionsForRepo(h.repo.id).length, 2)
+  } finally {
+    await h.close()
+  }
+})
+
+test('a connection owner with no upstream role can create and confirm a gate plan', async () => {
+  const h = await harness({ repoRole: null })
+  try {
+    const created = await createSession(h)
+    assert.equal(created.statusCode, 201, created.body)
+    const id = (JSON.parse(created.body) as { id: string }).id
+
+    const page = await h.built.app.inject({ method: 'GET', url: `/repos/${h.repo.id}/gate`, headers: { cookie: `${h.cookie}; fledge_lang=en` } })
+    assert.equal(page.statusCode, 200)
+    assert.match(page.body, new RegExp(`action="/repos/${h.repo.id}/gate/sessions/${id}/confirm"`))
+    assert.doesNotMatch(page.body, /Only a maintainer can confirm a plan\./)
+
+    const confirmed = await confirm(h, id)
+    assert.equal(confirmed.statusCode, 200, confirmed.body)
+    assert.equal(h.store.getGateSession(id)?.status, 'confirmed')
+  } finally {
+    await h.close()
+  }
+})
+
+test('a maintainer member can propose a gate plan when the connection role is developer', async () => {
+  const h = await harness({ repoRole: 'developer', memberRole: 'maintainer' })
+  try {
+    const created = await createSession(h)
+    assert.equal(created.statusCode, 201, created.body)
+    const id = (JSON.parse(created.body) as { id: string }).id
+    const confirmed = await confirm(h, id)
+    assert.equal(confirmed.statusCode, 200, confirmed.body)
+    assert.equal(h.store.getGateSession(id)?.status, 'confirmed')
   } finally {
     await h.close()
   }

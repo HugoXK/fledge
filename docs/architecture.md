@@ -1423,10 +1423,14 @@ and a skipped check never read the same. The writer of that field is the drill's
   `data-bulk-merge` hook when it is withheld. `tryMerge` with `manual: false`
   (the scheduler, which has no actor) keeps reading the column, and the
   capability-checked `task.merge` command keeps the column fallback because
-  `job.merge` is already maintainer-only there. The same wrong source is still
-  read at the review job kind, the gate-session and decision/relations/work-item
-  surfaces, and the chat `approve` command; those are named follow-ups, not
-  converted here — see
+  `job.merge` is already maintainer-only there. The gate page and the three
+  gate-session POST routes now answer from the same `ownedRepo` role (#1927):
+  only a maintainer sees the create/confirm controls or may propose, confirm or
+  create a gate pull request, so a developer member cannot act on a
+  maintainer connection and an owner with no chosen upstream role is no longer
+  refused. The same wrong source is still read at the review job kind, the
+  decision/relations/work-item surfaces, and the chat `approve` command; those
+  are named follow-ups, not converted here — see
   [0026](decisions/0026-merge-press-actor-role.md).
 
 ### Public API v1

@@ -3253,13 +3253,13 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // #543 first slice: a gate plan is proposed and confirmed, and nothing is
   // written to the repository. The API is the handoff for the gate-PR slice.
   app.get('/repos/:id/gate', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id))
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id))
     return reply.type('text/html').send(gatePage({
       config,
       locale: request.locale ?? 'zh',
       viewer: viewOf(viewer),
       repo,
-      canMaintain: repo.repo_role === 'maintainer',
+      canMaintain: role === 'maintainer',
       sessions: store.listGateSessionsForRepo(repo.id),
       notice: request.flash?.notice?.text,
       error: request.flash?.error?.text,
@@ -3267,8 +3267,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/gate/sessions', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
-    if (repo.repo_role !== 'maintainer') return gateMaintainerRefusal(reply, request)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    if (role !== 'maintainer') return gateMaintainerRefusal(reply, request)
     const body = (request.body ?? {}) as Record<string, unknown>
     const submitted = Object.keys(body).length === 1 && 'plan' in body ? body.plan : body
     const result = validateGatePlan(submitted)
@@ -3317,8 +3317,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/gate/sessions/:sessionId/confirm', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
-    if (repo.repo_role !== 'maintainer') return gateMaintainerRefusal(reply, request)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    if (role !== 'maintainer') return gateMaintainerRefusal(reply, request)
     const sessionId = String((request.params as Record<string, string>).sessionId)
     const session = store.getGateSessionForRepo(repo.id, sessionId)
     const t = translator(request.locale ?? 'zh')
@@ -3369,8 +3369,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // request; the loser gets a 409 and the winner records the branch and PR URL on
   // the same row. Planning and confirming still write nothing to the repository.
   app.post('/repos/:id/gate/sessions/:sessionId/create', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
-    if (repo.repo_role !== 'maintainer') return gateMaintainerRefusal(reply, request)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    if (role !== 'maintainer') return gateMaintainerRefusal(reply, request)
     const sessionId = String((request.params as Record<string, string>).sessionId)
     const t = translator(request.locale ?? 'zh')
     const session = store.getGateSessionForRepo(repo.id, sessionId)

@@ -143,15 +143,16 @@ interface Harness {
   close: () => Promise<void>
 }
 
-async function harness(apiBase: string): Promise<Harness> {
+async function harness(apiBase: string, options: { memberRole?: 'developer' } = {}): Promise<Harness> {
   const base = testConfig()
   const config = testConfig({ github: { ...base.github, apiBase } })
   const store = new Store(':memory:')
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), startScheduler: false })
-  const user = makeUser(store, { login: `gate-${Math.random().toString(36).slice(2, 8)}`, status: 'approved' })
+  const owner = makeUser(store, { login: `gate-${Math.random().toString(36).slice(2, 8)}`, status: 'approved' })
+  const user = options.memberRole === undefined ? owner : makeUser(store, { login: `gate-member-${Math.random().toString(36).slice(2, 8)}`, status: 'approved' })
   const repo = store.createRepo({
     id: `repo_${Math.random().toString(36).slice(2, 8)}`,
-    userId: user.id,
+    userId: owner.id,
     owner: 'owner',
     name: 'repo',
     defaultBranch: 'main',
@@ -162,6 +163,9 @@ async function harness(apiBase: string): Promise<Harness> {
     autoIterate: false,
     intervalMinutes: 1440,
   })
+  if (options.memberRole !== undefined) {
+    store.addRepoMember({ repoId: repo.id, userId: user.id, role: options.memberRole, grantedBy: owner.id })
+  }
   const session = sessionFor(built, user)
   return { store, built, repo, cookie: session.cookie, csrf: session.csrf, close: () => built.close() }
 }
@@ -397,6 +401,37 @@ test('the create form redirects to the gate page and the page links the pull req
     assert.equal(response.headers.location, `/repos/${h.repo.id}/gate`)
     const page = await h.built.app.inject({ method: 'GET', url: `/repos/${h.repo.id}/gate`, headers: { cookie: `${h.cookie}; fledge_lang=en` } })
     assert.ok(page.body.includes('href="https://github.com/owner/repo/pull/7"'), 'the gate page links the pull request')
+  } finally {
+    await h.close()
+    await fake.close()
+  }
+})
+
+test('a developer member of a maintainer connection cannot create a gate pull request', async () => {
+  const fake = await fakeGithub()
+  const h = await harness(fake.url, { memberRole: 'developer' })
+  try {
+    const checked = validateGatePlan(basePlan())
+    assert.equal(checked.ok, true)
+    if (!checked.ok) return
+    const id = 'gate_developer_create'
+    h.store.createGateSession({
+      id,
+      repoId: h.repo.id,
+      status: 'confirmed',
+      baseSha: checked.plan.baseSha,
+      planJson: JSON.stringify(checked.plan),
+      planHash: planHash(checked.plan),
+      confirmedBy: 'owner',
+      confirmedAt: new Date().toISOString(),
+    })
+    const refused = await post(h, `/repos/${h.repo.id}/gate/sessions/${id}/create`, {})
+    assert.equal(refused.statusCode, 403)
+    assert.equal((JSON.parse(refused.body) as { error: { type: string } }).error.type, 'MAINTAINER_ONLY')
+    assert.deepEqual(writes(fake), [])
+    assert.equal(fake.pulls.length, 0)
+    assert.equal(h.store.getGateSession(id)?.status, 'confirmed')
+    assert.equal(h.store.getGateSession(id)?.pr_url, null)
   } finally {
     await h.close()
     await fake.close()
