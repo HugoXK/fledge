@@ -116,11 +116,11 @@ function findingStateText(t: Translate, row: { state: string; reason: string | n
 // #379: the repository card lists the four states and offers the two written
 // decisions. The forms are maintainer-only, matching the routes; the listing
 // itself is readable by whoever can see the repository.
-function securityFindingsCard(t: Translate, viewer: Viewer, repo: RepoRow, rows: SecurityFindingRow[]): string {
+function securityFindingsCard(t: Translate, viewer: Viewer, repo: RepoRow, rows: SecurityFindingRow[], canMaintain: boolean): string {
   const count = (state: string): number => rows.filter((row) => row.state === state).length
   const summary = `Open ${count('open')} · Fixed ${count('fixed')} · Regressed ${count('regressed')} · Dismissed ${count('dismissed')}`
   const actions = (row: SecurityFindingRow): string => {
-    if (repo.repo_role !== 'maintainer') return ''
+    if (!canMaintain) return ''
     const base = `/repos/${escapeHtml(repo.id)}/security-findings/${escapeHtml(encodeURIComponent(row.id))}`
     const hidden = csrf(viewer)
     return `<div class="row">
@@ -2184,7 +2184,7 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   </section>`
   // #538: console overrides sit between the repository file and the built-in
   // behaviour. The page is maintainer-only, so the entry point is too.
-  const rulesCard = repo.repo_role !== 'maintainer' ? '' : `<section class="card" id="repo-rules">
+  const rulesCard = input.canMaintain !== true ? '' : `<section class="card" id="repo-rules">
     <h2>${escapeHtml(t('仓库规则覆盖', 'Repository rule overrides'))}</h2>
     <p class="muted">${escapeHtml(t('仓库文件优先；没有仓库文件时，可以用控制台覆盖三个规则文件。', 'A repository file wins; when there is none, a console override can supply the three rule files.'))}</p>
     <p><a class="link" href="/repos/${escapeHtml(repo.id)}/rules">${escapeHtml(t('打开规则覆盖', 'Open rule overrides'))}</a></p>
@@ -2501,7 +2501,7 @@ export function repoPage(input: { config: Config; locale: Locale; viewer: Viewer
   // #1255: the page that offers Run now carries the verdict that refuses it,
   // above the tabs so it is visible without expanding anything.
   const clockBanner = clockFailBanner(input.clock, t)
-  const body = `<div class="repo-page">${clockBanner}${repoHeader}${repoTabs}${repoSection('overview', `${triageCard}${inboxSection(locale, viewer, questions, `/repos/${repo.id}`)}${chiefCard}${memoryCard}${gateCard}${rulesCard}${skillsCard}${securityFindingsCard(t, viewer, repo, securityFindings)}`)}${repoSection('delivery', `${releaseCard}${workflowFailuresCard}${postmortemCard}${reviewTrendCard}${deliveryOutcomesCard}${deliveryCard}${jobsCard}`)}${repoSection('work', `${workCard}`)}${repoSection('team', `${roleCard}${instanceCard}`)}${repoSection('settings', settingsColumn)}${repoSection('danger', dangerCard)}</div>`
+  const body = `<div class="repo-page">${clockBanner}${repoHeader}${repoTabs}${repoSection('overview', `${triageCard}${inboxSection(locale, viewer, questions, `/repos/${repo.id}`)}${chiefCard}${memoryCard}${gateCard}${rulesCard}${skillsCard}${securityFindingsCard(t, viewer, repo, securityFindings, input.canMaintain === true)}`)}${repoSection('delivery', `${releaseCard}${workflowFailuresCard}${postmortemCard}${reviewTrendCard}${deliveryOutcomesCard}${deliveryCard}${jobsCard}`)}${repoSection('work', `${workCard}`)}${repoSection('team', `${roleCard}${instanceCard}`)}${repoSection('settings', settingsColumn)}${repoSection('danger', dangerCard)}</div>`
   return layout({ title: `${upstreamOwner}/${upstreamName}`, viewer, body: `${body}${advanced ? '' : `<script src="${assetUrl('/assets/chief.js')}" defer></script>`}<script src="${assetUrl('/assets/repoTabs.js')}" defer></script>`, config, locale, path: `/repos/${repo.id}`, active: 'dashboard', notice, error, notifications: pageMessages })
 }
 
@@ -4200,7 +4200,7 @@ export function jobPage(input: {
   const retryAvailable = job.status === 'failed'
   const resumeAvailable = job.status === 'paused'
   const executeAvailable = job.kind === 'plan' && job.status === 'succeeded' && job.plan_approved_at !== null
-  const ackAvailable = ruleChange !== null && !ruleChange.acknowledged && repo.repo_role === 'maintainer'
+  const ackAvailable = ruleChange !== null && !ruleChange.acknowledged && input.viewerRole === 'maintainer'
   const primaryAction = ackAvailable
     ? 'ack-rule-change'
     : executeAvailable
@@ -4275,7 +4275,7 @@ export function jobPage(input: {
     : planState === 'rejected'
       ? `<p class="fine" data-plan-record>${escapeHtml(t('决策人', 'Decided by'))} ${escapeHtml(job.plan_approved_by ?? '—')} · ${escapeHtml(planWhen(job.plan_rejected_at))} · ${escapeHtml(t('拒绝理由', 'Reason'))} ${escapeHtml(job.plan_reject_reason ?? '—')}</p>`
       : ''
-  const planDecisionBody = planState === 'pending' && repo.repo_role === 'maintainer'
+  const planDecisionBody = planState === 'pending' && input.viewerRole === 'maintainer'
     ? `<form method="post" action="/repos/${escapeHtml(repo.id)}/jobs/${escapeHtml(job.id)}/approve-plan" class="form">${csrf(viewer)}<input type="hidden" name="planHash" value="${escapeHtml(planHash)}" />
         <div class="row"><label class="grow">${escapeHtml(t('允许修改路径', 'Allowed paths'))} <input name="allowPaths" value="${escapeHtml(job.plan_allow_paths ?? repo.allow_paths)}" placeholder="src/, docs/" /></label><label class="grow">${escapeHtml(t('禁止修改路径', 'Forbidden paths'))} <input name="denyPaths" value="${escapeHtml(job.plan_deny_paths ?? repo.deny_paths)}" placeholder=".github/, deploy/" /></label></div>
         <label class="grow">${escapeHtml(t('理由（拒绝或要求修改计划时必填）', 'Reason (required to reject or ask for a revision)'))} <textarea name="reason" rows="2" maxlength="500"></textarea></label>
@@ -4290,7 +4290,7 @@ export function jobPage(input: {
         // so they stay: "cannot approve" is not a reason to strand a maintainer
         // with one greyed-out button. Both still post the hash they read; a row
         // with no work item keeps reject and says why it cannot revise.
-        ? repo.repo_role === 'maintainer'
+        ? input.viewerRole === 'maintainer'
           ? `<p class="muted" id="plan-incomplete-reason">${escapeHtml(t('这个计划没有结构化证据（范围、验收、测试计划、回滚），不能批准；仍然可以拒绝，或要求一份完整的计划。', 'This plan carries no structured evidence (scope, acceptance, test plan, rollback), so it cannot be approved; you can still reject it or ask for a complete plan.'))}</p>
         <form method="post" action="/repos/${escapeHtml(repo.id)}/jobs/${escapeHtml(job.id)}/approve-plan" class="form">${csrf(viewer)}<input type="hidden" name="planHash" value="${escapeHtml(planHash)}" />
         <label class="grow">${escapeHtml(t('理由（拒绝或要求修改计划时必填）', 'Reason (required to reject or ask for a revision)'))} <textarea name="reason" rows="2" maxlength="500"></textarea></label>

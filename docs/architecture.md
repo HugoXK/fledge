@@ -1428,7 +1428,13 @@ and a skipped check never read the same. The writer of that field is the drill's
   only a maintainer sees the create/confirm controls or may propose, confirm or
   create a gate pull request, so a developer member cannot act on a
   maintainer connection and an owner with no chosen upstream role is no longer
-  refused. The same wrong source is still read at the review job kind, the
+  refused. The rule-override and security-finding controls on the repository page
+  and the rule-change and plan-decision controls on the job page now also follow
+  the resolved actor role (#1928): the pages use `canMaintain` and `viewerRole`
+  rather than `repo.repo_role`, so a developer member sees no such controls on a
+  maintainer connection and an owner with no chosen upstream role keeps them;
+  support mode leaves the viewer role unset and draws none. The same wrong source
+  is still read at the review job kind, the
   decision/relations/work-item surfaces, and the chat `approve` command; those
   are named follow-ups, not converted here — see
   [0026](decisions/0026-merge-press-actor-role.md).
