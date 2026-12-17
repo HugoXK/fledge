@@ -387,6 +387,14 @@ export function previewSchedule(request: PreviewRequest, t: Translate = ENGLISH)
   if (!Number.isFinite(request.from)) {
     return refuse(t('from 必须是有限的时间点', 'from must be a finite instant'))
   }
+  // #2017: refuse an out-of-range `from` before it reaches the planner or
+  // `new Date(...).toISOString()`; the Date ceiling itself stays representable.
+  if (Math.abs(request.from) > MAX_DATE_MS) {
+    return refuse(t(
+      'from 超出可表示的时间范围',
+      'from is outside the representable time range',
+    ))
+  }
   if (!Number.isInteger(count) || count < 1 || count > MAX_COUNT) {
     return refuse(t(
       `count ${String(count)} 必须是 1 到 ${MAX_COUNT} 之间的整数`,

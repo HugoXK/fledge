@@ -693,3 +693,14 @@ test('the last two representable preview instants are still returned', async () 
     await built.close()
   }
 })
+
+test('a preview whose from is outside the Date range is refused before formatting', async () => {
+  const { previewSchedule } = await import('../src/schedules/preview.js')
+  const { parseSchedule } = await import('../src/schedules/next.js')
+  const schedule = parseSchedule({ everyMs: 60_000, endAt: 1_000 })
+  assert.equal(schedule.ok, true)
+  if (!schedule.ok) return
+  const result = previewSchedule({ schedule: schedule.schedule, from: 8_640_000_000_000_001, count: 1 })
+  assert.equal(result.ok, false, 'an out-of-range from is a refusal, not a RangeError')
+  if (!result.ok) assert.match(result.reason, /time range|时间范围/)
+})
