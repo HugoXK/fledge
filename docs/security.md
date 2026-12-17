@@ -104,8 +104,10 @@ can land.
 - The gateway refuses an expired or revoked token with `401 invalid_api_key` and
   a token whose scope is not `gateway` with `403 insufficient_scope`. A refused
   scope does not write `last_used_at` and no refusal echoes the secret.
-- Revoke stays one click in Settings and writes `token.revoked` to the audit log;
-  the list shows the scope, the expiry date and the last-used time.
+- Revoke stays one click in Settings and writes `token.revoked` to the audit log
+  only when the caller's own live token was actually revoked; missing, foreign or
+  already revoked ids answer the same error and write no audit. The list shows the
+  scope, the expiry date and the last-used time.
 
 ### Tamper-evident audit log (#1233)
 

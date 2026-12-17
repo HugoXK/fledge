@@ -248,8 +248,15 @@ export class Users {
     this.port.run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowIso(), id)
   }
 
-  revokeApiToken(id: string, userId: string): void {
-    this.port.run('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ?', nowIso(), id, userId)
+  revokeApiToken(id: string, userId: string): boolean {
+    return (
+      this.port.runChanges(
+        'UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL',
+        nowIso(),
+        id,
+        userId,
+      ) > 0
+    )
   }
 
   listApiTokens(userId: string): ApiTokenRow[] {

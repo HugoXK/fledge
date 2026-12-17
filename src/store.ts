@@ -213,7 +213,7 @@ export interface ApiTokensStore {
   createApiToken(input: { id: string; userId: string; kind: string; name: string; tokenHash: string; prefix: string; repoId?: string | null; scope?: string; expiresAt: string | null; }): ApiTokenRow
   findApiToken(tokenHash: string): ApiTokenRow | undefined
   listApiTokens(userId: string): ApiTokenRow[]
-  revokeApiToken(id: string, userId: string): void
+  revokeApiToken(id: string, userId: string): boolean
 }
 /** Browser sessions and the OAuth state a login round trip consumes. */
 export interface SessionsStore {
