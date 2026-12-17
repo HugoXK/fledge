@@ -810,6 +810,8 @@ same-tip deduplication for the next pass.
 `job.merge_skipped` and `merge.reconciled` keep their per-pass cadence: they are
 the evidence the reconciler is still running.
 
+Queue-dispatched jobs record the refusal code on `jobs.error_code` for rule loading (`RULES_INVALID`, `RULES_UNAVAILABLE`), skill bundle attestation (`SKILL_BUNDLE_HELD`, `SKILL_BUNDLE_REFUSED`) and workspace start (`BOT_MODEL_ASSIGNMENT_FAILED`, `INSTANCE_UNAVAILABLE`, `INSTANCE_NOT_READY`), keeping the loader or attestor detail in `jobs.error`; the job page and failure breakdown classify these codes instead of falling back to the unknown label (#1976). A scheduled retry refused because the platform is at its concurrency limit (`JOB_LIMIT`) stays in `retry_pending:` for a later tick (#1977), while a retry dropped by a permanent enqueue refusal writes `job.retry_dropped` to the audit log and the original job's timeline and notifies an approved user with the refusal code (#1978). A failed review-routing read reports the enqueue outcome: a refusal keeps the `routing-unavailable` row and audits `review.queue_failed`, and a queued review audits `review.auto_queued` with its actual job id (#1947). A refused discover enqueue leaves the `discover:<repo>` throttle marker untouched (#1948).
+
 A parked retry loses its job the same way (#1714). A queued `retry_pending:` row is
 a promise to a user, so the startup sweep writes the live path's own action,
 `job.retry_dropped`, with a `null` actor and a detail of `<job id>: job_unavailable

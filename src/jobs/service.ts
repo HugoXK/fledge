@@ -28,7 +28,7 @@ import { parseEvidenceJson, withPolicyHash, type Evidence } from '../lib/evidenc
 import { applyReport, findingId, type FindingState } from '../lib/securityFindings.js'
 import { budgetScopeWordZh, budgetStop, type BudgetScopeCandidate } from '../lib/budgetScope.js'
 import { actorRoleForRepo, identityPrincipalId } from '../identity/authorization.js'
-import { providerRefusalCode, REFUSAL_SENTENCES, type EnqueueRefusalCode, type FailureCode } from '../lib/failure.js'
+import { providerRefusalCode, REFUSAL_SENTENCES, type EnqueueRefusalCode, type FailureCode, type JobFailureCode } from '../lib/failure.js'
 import type { MergeSkip, MergeSkipGate } from '../lib/mergeBanner.js'
 import { parseModelRun } from '../lib/modelRun.js'
 import { jobEmailDecision, quietHoursDueAt } from '../lib/emailPolicy.js'
@@ -1305,7 +1305,6 @@ export class Jobs {
     if (active !== undefined) return { ok: false, error: '这个仓库已有任务在运行', code: 'JOB_ACTIVE' }
     const user = this.store.userById(repo.user_id)
     if (user === undefined || user.status !== 'approved') return { ok: false, error: '用户不可用', code: 'USER_UNAVAILABLE' }
-    if (kind === 'discover') this.store.setSetting(`discover:${repo.id}`, nowIso())
     if (this.config.runner.queueDispatch) {
       if (this.store.countQueuedJobs() >= this.config.runner.maxQueueDepth) {
         incCounter('fledge_admission_rejected_total', { reason: 'queue_full' }, 1, 'Queue admission rejections')
@@ -1598,6 +1597,7 @@ export class Jobs {
     else if (kind === 'iterate') this.store.updateRepo(repo.id, { last_run_at: nowIso(), last_status: 'queued' })
     else this.store.updateRepo(repo.id, { last_status: 'queued' })
     this.store.audit(user.id, 'job.enqueued', `${job.id} ${repo.owner}/${repo.name} (${kind}, ${trigger})`)
+    if (kind === 'discover') this.store.setSetting(`discover:${repo.id}`, nowIso())
 
     if (this.config.runner.queueDispatch) {
       this.store.updateJob(job.id, {
@@ -1815,7 +1815,7 @@ export class Jobs {
     })
   }
 
-  private finish(jobId: string, result: { status: 'succeeded' | 'failed' | 'quota_exhausted'; branch?: string; prUrl?: string | null; issueUrl?: string | null; reviewScore?: number; summary?: string; error?: string; errorCode?: FailureCode }, revoke: () => void, attribution: Attribution | null = null, evidence: Evidence | null = null, fingerprint: string | null = null, owner: { worker: string; epoch: number } | null = null, reap = false): boolean {
+  private finish(jobId: string, result: { status: 'succeeded' | 'failed' | 'quota_exhausted'; branch?: string; prUrl?: string | null; issueUrl?: string | null; reviewScore?: number; summary?: string; error?: string; errorCode?: JobFailureCode }, revoke: () => void, attribution: Attribution | null = null, evidence: Evidence | null = null, fingerprint: string | null = null, owner: { worker: string; epoch: number } | null = null, reap = false): boolean {
     const job = this.store.getJob(jobId)
     if (job === undefined) return false
     if (job.status !== 'queued' && job.status !== 'running') {
@@ -2168,9 +2168,9 @@ export class Jobs {
         // and the next tick releases it once the queue has room.
         && result.code !== 'QUEUE_FULL'
         && result.code !== 'QUEUE_LIMIT'
+        && result.code !== 'JOB_LIMIT'
       ) {
-        this.store.deleteSetting(row.key)
-        this.store.audit(repo.user_id, 'job.retry_dropped', `${original.id}: ${result.code ?? (result.error === undefined ? 'unknown' : redact(result.error))}`)
+        this.dropRetry(row.key, original.id, result.code ?? (result.error === undefined ? 'unknown' : redact(result.error)), result.error)
       }
     }
   }
@@ -2180,7 +2180,7 @@ export class Jobs {
   // the original, and a notice for the user the retry was promised to. The
   // notice is skipped for a user who is no longer approved: the promise the
   // message would answer is gone with the approval.
-  private dropRetry(key: string, jobId: string, code: 'unreadable' | 'repo_unavailable'): void {
+  private dropRetry(key: string, jobId: string, code: string, error?: string): void {
     this.store.deleteSetting(key)
     const original = this.store.getJob(jobId)
     if (original === undefined) {
@@ -2192,7 +2192,11 @@ export class Jobs {
     if (!this.userReadyForScheduling(original.user_id)) return
     const reason = code === 'unreadable'
       ? '重试记录已损坏，任务保持失败。/ its saved state was unreadable, so the job stays failed'
-      : '仓库已移除或已停用，任务保持失败。/ the repository was removed or disabled, so the job stays failed'
+      : code === 'repo_unavailable'
+        ? '仓库已移除或已停用，任务保持失败。/ the repository was removed or disabled, so the job stays failed'
+        : error === undefined
+          ? `${code}，任务保持失败。/ ${code}, so the job stays failed`
+          : `${code}：${redact(error).replace(/[。.]\s*$/, '')}，任务保持失败。/ ${code}: ${redact(error).replace(/[。.]\s*$/, '')}, so the job stays failed`
     this.store.notify(original.user_id, 'job', `任务 ${original.id} 的定时重试未能启动：${reason}。`)
   }
 
@@ -4710,7 +4714,7 @@ export class Jobs {
       const row = job.platform_token_hash === null ? undefined : this.store.findApiToken(job.platform_token_hash)
       if (row !== undefined) this.store.revokeApiToken(row.id, row.user_id)
     }
-    const fail = (error: string, errorCode?: FailureCode): void => {
+    const fail = (error: string, errorCode?: JobFailureCode): void => {
       this.finish(job.id, { status: 'failed', error, errorCode }, revoke)
     }
     if (repo === undefined) return fail('仓库不存在')
@@ -4740,7 +4744,7 @@ export class Jobs {
 
     let flybot: { url: string; token: string; sessionId: string; role: 'chief' | 'lead' | 'reviewer' | 'product' | 'test'; leadName: string } | undefined
     if (this.config.flybot.instanceImage !== '') {
-      if (this.instances === undefined) return fail('FlyBot 实例管理器未配置')
+      if (this.instances === undefined) return fail('FlyBot 实例管理器未配置', 'INSTANCE_UNAVAILABLE')
       try {
         // #380: the queued path refuses the same way the inline path does.
         const playbook = await this.instances.ensurePlaybook(repo.id).catch((error) => {
@@ -4749,7 +4753,7 @@ export class Jobs {
         })
         if (playbook === 'refused') {
           this.store.audit(job.user_id, 'job.skill_bundle_refused', `${repo.id}: team playbook source revoked`.slice(0, 300))
-          return fail('团队手册来源已被撤销，任务没有开始。')
+          return fail('团队手册来源已被撤销，任务没有开始。', 'SKILL_BUNDLE_REFUSED')
         }
         await this.instances.refreshTeam(repo.id).catch((error) => log.warn('team session refresh before dispatch failed', { repo: repo.id, error: String(error) }))
         const bridge = this.instances.bridgeFor(repo.id)
@@ -4758,7 +4762,7 @@ export class Jobs {
           return { updated: 0, skipped: ['model-check'] }
         })
         if (assignment.skipped.length > 0) {
-          return fail(`机器人模型未就绪：${assignment.skipped.join(', ')}；请在仓库设置里重新应用模型。`)
+          return fail(`机器人模型未就绪：${assignment.skipped.join(', ')}；请在仓库设置里重新应用模型。`, 'BOT_MODEL_ASSIGNMENT_FAILED')
         }
         const reviewer = kind === 'review' ? bridge.team.reviewer : null
         const role: 'chief' | 'lead' | 'reviewer' | 'product' | 'test' = kind === 'review'
@@ -4777,7 +4781,7 @@ export class Jobs {
               : bridge.team.chief !== '' ? bridge.team.chief : bridge.team.lead
         flybot = { url: bridge.url, token: bridge.token, sessionId, role, leadName: `${bridge.team.team} Lead` }
       } catch (error) {
-        return fail(error instanceof Error ? error.message : String(error))
+        return fail(error instanceof Error ? error.message : String(error), 'INSTANCE_NOT_READY')
       }
     }
 
@@ -4785,7 +4789,7 @@ export class Jobs {
     let rules: RepoRules | undefined
     if (this.runner.name === 'flybot') {
       const loaded = await this.loadRules(repo, baseBranch, job.base_sha)
-      if (!loaded.ok) return fail(loaded.error)
+      if (!loaded.ok) return fail(loaded.error, loaded.code)
       rules = loaded.rules
     }
     // #380: the queued path loads the rules here, so the attestation is written
@@ -4796,7 +4800,7 @@ export class Jobs {
       const attested = this.attestSkillBundles(repo, rules, flybot?.role ?? 'lead')
       if (!attested.ok) {
         this.store.audit(job.user_id, 'job.skill_bundle_refused', `${job.id}: ${attested.code} hash=${attested.hash} ${attested.detail}`.slice(0, 300))
-        return fail(attested.error)
+        return fail(attested.error, attested.code)
       }
       this.store.updateJob(job.id, { skill_bundle_hash: attested.hash, skill_bundle_json: attested.json, skill_state: 'accepted' })
       this.store.audit(job.user_id, 'job.skill_bundle_attested', `${job.id}: ${attested.hash}`.slice(0, 300))

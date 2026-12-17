@@ -11,6 +11,8 @@ import type { CarryOverLinkState, CarryOverReader, SchedulerState } from '../src
 import type { Runner, RunnerContext } from '../src/jobs/runner.js'
 import { encryptSecret, sha256Hex } from '../src/lib/secrets.js'
 import { compileContextBundle } from '../src/lib/contextBundle.js'
+import { classifyFailure, failureBreakdown } from '../src/lib/failure.js'
+import type { RepoRules } from '../src/rules.js'
 import { metricsSnapshot } from '../src/lib/metrics.js'
 import { REVIEW_INSTRUCTION_MAX, REVIEW_INSTRUCTION_LABEL } from '../src/lib/followUpInstruction.js'
 import { nextTime } from '../src/schedules/next.js'
@@ -2578,6 +2580,20 @@ test('scheduled jobs carry the previous run and open work, and classify meta out
   }
 })
 
+type RunnerConfig = ReturnType<typeof testConfig>['runner']
+function queueDispatchFixture(runner: Runner, options: { instances?: InstanceManager; instanceImage?: string; runnerConfig?: Partial<RunnerConfig> } = {}) {
+  const base = testConfig()
+  const config = testConfig({
+    runner: { ...base.runner, queueDispatch: true, maxActiveJobs: 5, ...options.runnerConfig },
+    ...(options.instanceImage === undefined ? {} : { flybot: { ...base.flybot, instanceImage: options.instanceImage } }),
+  })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, runner, new MemoryMailer(), options.instances)
+  const user = makeUser(store, { login: 'queue-dispatch-user', status: 'approved' })
+  const repo = queueRepoFor(store, user.id, 'repo_queue_dispatch')
+  return { store, jobs, user, repo }
+}
+
 function queueRepoFor(store: Store, userId: string, id: string): ReturnType<Store['createRepo']> {
   return store.createRepo({
     id,
@@ -3617,6 +3633,108 @@ test('queue admission control rejects a user backlog', async () => {
   }
 })
 
+test('a refused discover enqueue leaves the discovery throttle marker untouched', async () => {
+  for (const [code, cfg] of [
+    ['QUEUE_FULL', { maxQueueDepth: 1, maxUserQueue: 10 }],
+    ['QUEUE_LIMIT', { maxQueueDepth: 10, maxUserQueue: 1 }],
+  ] as const) {
+    const { store, jobs, user, repo } = queueDispatchFixture({ name: 'noop', async run() { return { status: 'running' } } }, { runnerConfig: cfg })
+    try {
+      const blocker = queueRepoFor(store, user.id, `repo_discover_blocker_${code}`)
+      const stale = '2026-01-01T00:00:00.000Z'
+      store.setSetting(`discover:${repo.id}`, stale)
+      assert.equal((await jobs.enqueue(blocker, 'manual')).ok, true)
+      const refused = await jobs.enqueue(repo, 'manual', undefined, 'discover')
+      assert.equal(refused.ok, false)
+      assert.equal(refused.code, code)
+      assert.equal(store.getSetting(`discover:${repo.id}`), stale)
+      assert.equal(store.listJobsForRepo(repo.id).length, 0)
+    } finally { store.close() }
+  }
+})
+
+test('an accepted discover enqueue records the discovery marker at enqueue time', async () => {
+  const { store, jobs, repo } = queueDispatchFixture({ name: 'noop', async run() { return { status: 'running' } } })
+  try {
+    verifiedCredential(jobs, repo.id)
+    const before = Date.now()
+    const accepted = await jobs.enqueue(repo, 'manual', undefined, 'discover')
+    const after = Date.now()
+    assert.equal(accepted.ok, true)
+    const at = Date.parse(store.getSetting(`discover:${repo.id}`) ?? '')
+    assert.ok(at >= before && at <= after)
+  } finally { store.close() }
+})
+
+test('queue dispatch persists rule and skill bundle refusal codes', async () => {
+  const cases = [
+    { code: 'RULES_INVALID', error: '这个仓库的规则或技能不合法：.fledge/rules.md is larger than 32768 bytes', source: 'rules' },
+    { code: 'RULES_UNAVAILABLE', error: '无法确定仓库的基准提交，暂时不能读取仓库规则。', source: 'rules' },
+    { code: 'SKILL_BUNDLE_HELD', error: '技能包来源不在允许列表中，任务已暂缓：unknown source', source: 'bundle' },
+    { code: 'SKILL_BUNDLE_REFUSED', error: '技能包未通过校验，任务未派发：hash mismatch', source: 'bundle' },
+  ] as const
+  for (const c of cases) {
+    const runner: Runner = { name: 'flybot', health: async () => ({ ok: true, live: false, detail: 'test' }), async run() { return { status: 'running' } } }
+    const { store, jobs, repo } = queueDispatchFixture(runner)
+    try {
+      const rules: RepoRules = { owner: repo.owner, name: repo.name, commit: 'a'.repeat(40), files: [], skills: [], layers: [], effective: '', hash: 'rules-hash', totalBytes: 0 }
+      const internals = jobs as unknown as {
+        loadRules: () => Promise<{ ok: boolean; rules?: RepoRules; error?: string; code?: string }>
+        attestSkillBundles: () => { ok: boolean; hash?: string; json?: string; error?: string; code?: string; detail?: string }
+      }
+      let loadCalls = 0
+      let attestCalls = 0
+      internals.loadRules = async () => {
+        loadCalls += 1
+        return c.source === 'rules' && loadCalls === 2 ? { ok: false, error: c.error, code: c.code } : { ok: true, rules }
+      }
+      internals.attestSkillBundles = () => {
+        attestCalls += 1
+        return c.source === 'bundle' && attestCalls === 2 ? { ok: false, error: c.error, code: c.code, detail: 'test-detail', hash: 'h' } : { ok: true, hash: 'bundle-hash', json: '{}' }
+      }
+      const queued = await jobs.enqueue(repo, 'manual')
+      assert.equal(queued.ok, true)
+      const claimed = store.claimQueuedJob('worker-test', 60_000)
+      assert.ok(claimed)
+      await jobs.dispatchClaimed(claimed, 'worker-test')
+      const job = store.getJob(queued.job!.id)!
+      assert.equal(job.status, 'failed')
+      assert.equal(job.error_code, c.code)
+      assert.equal(job.error, c.error)
+      assert.notEqual(classifyFailure(job)?.kind, 'unknown')
+      assert.equal(failureBreakdown([job]).some((row) => row.kind === 'unknown'), false)
+    } finally { store.close() }
+  }
+})
+
+test('queue dispatch persists playbook, model and instance refusal codes', async () => {
+  type DispatchCase = { code: string; instances?: InstanceManager }
+  const manager = (methods: object): InstanceManager => ({ clearJobToken: async () => undefined, ...methods } as unknown as InstanceManager)
+  const cases: DispatchCase[] = [
+    { code: 'SKILL_BUNDLE_REFUSED', instances: manager({ ensurePlaybook: async () => 'refused' }) },
+    { code: 'BOT_MODEL_ASSIGNMENT_FAILED', instances: manager({ ensurePlaybook: async () => 'applied', refreshTeam: async () => undefined, bridgeFor: () => ({}), applyBotModels: async () => ({ updated: 0, skipped: ['model-check'] }) }) },
+    { code: 'INSTANCE_NOT_READY', instances: manager({ ensurePlaybook: async () => 'applied', refreshTeam: async () => undefined, bridgeFor: () => { throw new Error('bridge not ready') } }) },
+    { code: 'INSTANCE_UNAVAILABLE' },
+  ]
+  for (const c of cases) {
+    const runner: Runner = { name: 'capture', async run() { return { status: 'running' } } }
+    const { store, jobs, repo } = queueDispatchFixture(runner, { instances: c.instances, instanceImage: 'image' })
+    try {
+      const queued = await jobs.enqueue(repo, 'manual')
+      assert.equal(queued.ok, true)
+      const claimed = store.claimQueuedJob('worker-test', 60_000)
+      assert.ok(claimed)
+      await jobs.dispatchClaimed(claimed, 'worker-test')
+      const job = store.getJob(queued.job!.id)!
+      assert.equal(job.status, 'failed')
+      assert.equal(job.error_code, c.code)
+      assert.notEqual(classifyFailure(job)?.kind, 'unknown')
+      if (c.code === 'BOT_MODEL_ASSIGNMENT_FAILED') assert.match(job.error ?? '', /model-check/)
+      if (c.code === 'INSTANCE_NOT_READY') assert.match(job.error ?? '', /bridge not ready/)
+    } finally { store.close() }
+  }
+})
+
 test('the dispatcher respects maxActiveJobs and releases the next repo after the first finishes', async () => {
   const config = testConfig({ runner: { ...testConfig().runner, queueDispatch: true, maxActiveJobs: 1 } })
   const store = new Store(':memory:')
@@ -3748,6 +3866,36 @@ test('a due review retry becomes one review job with retry_of and retry_attempt'
   }
 })
 
+test('a JOB_LIMIT refusal keeps the promised retry due until capacity frees', async () => {
+  const base = testConfig()
+  const config = testConfig({ runner: { ...base.runner, maxActiveJobs: 1, queueDispatch: false } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'retry-limit-user', status: 'approved' })
+    const repo = queueRepoFor(store, user.id, 'repo_retry_limit')
+    const busy = queueRepoFor(store, user.id, 'repo_retry_limit_busy')
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_limit', repoId: repo.id, userId: user.id, secret: 'retry-limit-secret' })
+    const pending = JSON.parse(store.getSetting(key) ?? '{}') as Record<string, unknown>
+    store.setSetting(key, JSON.stringify({ ...pending, dueAt: new Date(Date.now() - 1_000).toISOString() }))
+    store.createJob({ id: 'job_busy_limit', repoId: busy.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: sha256Hex('busy'), platformTokenHash: '' })
+    store.updateJob('job_busy_limit', { status: 'running' })
+    const preserved = store.getSetting(key)
+    await jobs.tick()
+    assert.equal(store.getSetting(key), preserved)
+    assert.equal(store.listAudit().filter((row) => row.action === 'job.retry_dropped').length, 0)
+    assert.equal(store.listJobEvents('job_retry_limit').some((event) => event.kind === 'job.retry_dropped'), false)
+    assert.equal(store.listJobsForRepo(repo.id).filter((job) => job.retry_of === 'job_retry_limit').length, 0)
+    assert.equal(store.listNotifications(user.id).filter((row) => retryDropNotice.test(row.message)).length, 0)
+    store.updateJob('job_busy_limit', { status: 'succeeded', finished_at: new Date().toISOString() })
+    await jobs.tick()
+    assert.equal(store.getSetting(key), undefined)
+    assert.ok(store.listJobsForRepo(repo.id).some((job) => job.retry_of === 'job_retry_limit'))
+    assert.ok(store.listAudit().some((row) => row.action === 'job.retry_started' && (row.detail ?? '').includes('job_retry_limit')))
+    assert.equal(store.listAudit().filter((row) => row.action === 'job.retry_dropped').length, 0)
+  } finally { store.close() }
+})
+
 // #1655: three of the five ways a scheduled retry is consumed deleted the row
 // and left the promise standing — the user had already been told a retry was
 // coming, and the job stayed `failed` with no successor and no record.
@@ -3838,6 +3986,48 @@ test('a drop notice is not sent to a user who is no longer approved', async () =
   } finally {
     store.close()
   }
+})
+
+test('a retry dropped by an enqueue refusal records a job event and a notice', async () => {
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, testConfig(), { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'retry-refusal-user', status: 'approved' })
+    const repo = queueRepoFor(store, user.id, 'repo_retry_refusal')
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_refusal', repoId: repo.id, userId: user.id, secret: 'retry-refusal-secret' })
+    const pending = JSON.parse(store.getSetting(key) ?? '{}') as Record<string, unknown>
+    store.setSetting(key, JSON.stringify({ ...pending, dueAt: new Date(Date.now() - 1_000).toISOString() }))
+    store.updateRepo(repo.id, { repo_role: null })
+    await jobs.tick()
+    assert.equal(store.getSetting(key), undefined)
+    const drops = store.listAudit().filter((row) => row.action === 'job.retry_dropped')
+    assert.equal(drops.length, 1)
+    assert.match(drops[0]?.detail ?? '', /job_retry_refusal.*ROLE_REQUIRED/)
+    assert.ok(store.listJobEvents('job_retry_refusal').some((event) => event.kind === 'job.retry_dropped' && event.meta === 'ROLE_REQUIRED'))
+    const notices = store.listNotifications(user.id).filter((row) => retryDropNotice.test(row.message))
+    assert.equal(notices.length, 1)
+    assert.match(notices[0]?.message ?? '', /job_retry_refusal.*ROLE_REQUIRED/)
+  } finally { store.close() }
+})
+
+test('a retry drop notice is skipped when the job owner is no longer approved', async () => {
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, testConfig(), { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const owner = makeUser(store, { login: 'retry-refusal-owner', status: 'approved' })
+    const worker = makeUser(store, { login: 'retry-refusal-worker', status: 'approved' })
+    const repo = queueRepoFor(store, owner.id, 'repo_retry_refusal_unapproved')
+    const key = await scheduleDueRetry(store, jobs, { jobId: 'job_retry_refusal_pending', repoId: repo.id, userId: worker.id, secret: 'retry-refusal-pending-secret' })
+    const pending = JSON.parse(store.getSetting(key) ?? '{}') as Record<string, unknown>
+    store.setSetting(key, JSON.stringify({ ...pending, dueAt: new Date(Date.now() - 1_000).toISOString() }))
+    store.updateRepo(repo.id, { repo_role: null })
+    store.setUserStatus(worker.id, 'pending', 'test')
+    await jobs.tick()
+    assert.equal(store.getSetting(key), undefined)
+    assert.equal(store.listAudit().filter((row) => row.action === 'job.retry_dropped' && (row.detail ?? '').includes('job_retry_refusal_pending')).length, 1)
+    assert.ok(store.listJobEvents('job_retry_refusal_pending').some((event) => event.kind === 'job.retry_dropped'))
+    assert.equal(store.listNotifications(worker.id).filter((row) => retryDropNotice.test(row.message)).length, 0)
+  } finally { store.close() }
 })
 
 test('a failed review schedules one retry and keeps its pull request and work item', async () => {

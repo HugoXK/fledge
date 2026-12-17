@@ -95,3 +95,34 @@ test('the rendered job page carries the workspace wording in both locales', () =
     store.close()
   }
 })
+
+test('#1976 dispatch refusal codes render in both locales without unknown and keep detail', () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'dispatch-page-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_dispatch_page', userId: user.id, owner: 'o', name: 'dp', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const job = store.createJob({ id: 'job_dispatch_page', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '' })
+    const cases = [
+      ['RULES_UNAVAILABLE', '无法确定仓库的基准提交', /无法读取这个仓库的规则或技能/, /rules or skills could not be read/],
+      ['INSTANCE_UNAVAILABLE', 'FlyBot 实例管理器未配置', /这个部署没有启用仓库工作区/, /does not enable workspaces/],
+      ['INSTANCE_NOT_READY', '工作区未就绪，任务无法启动。', /工作区未就绪，任务无法启动/, /workspace is not ready/],
+      ['RULES_INVALID', 'detail-marker rules.md 32768', /detail-marker rules.md 32768/, /detail-marker rules.md 32768/],
+      ['SKILL_BUNDLE_HELD', 'detail-marker held source', /detail-marker held source/, /detail-marker held source/],
+      ['SKILL_BUNDLE_REFUSED', 'detail-marker revoked', /detail-marker revoked/, /detail-marker revoked/],
+      ['BOT_MODEL_ASSIGNMENT_FAILED', 'detail-marker model-check', /detail-marker model-check/, /detail-marker model-check/],
+    ] as const
+    for (const [code, detail, zh, en] of cases) {
+      store.updateJob(job.id, { status: 'failed', error: detail, error_code: code })
+      const stored = store.getJob(job.id)!
+      for (const locale of ['zh', 'en'] as const) {
+        const text = visibleText(jobPage({ config, locale, viewer: { user: store.userById(user.id)!, csrfToken: 'csrf' }, repo, job: stored }))
+        assert.doesNotMatch(text, /unknown/i, `${code} (${locale}) rendered unknown`)
+        assert.doesNotMatch(text, locale === 'zh' ? /任务失败/ : /Job failed/, `${code} (${locale}) fell back to the unknown label`)
+        assert.match(text, locale === 'zh' ? zh : en, `${code} (${locale}) missing sentence or detail`)
+      }
+    }
+  } finally {
+    store.close()
+  }
+})
