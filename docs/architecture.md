@@ -915,7 +915,8 @@ and a skipped check never read the same. The writer of that field is the drill's
   disclaimer and information-security agreement moves them to `pending` and
   emails the administrator. The status page shows the live queue position and
   rejects a second submission. Approvals create two single-use random tokens
-  (approve/reject), stored as hashes, valid for 7 days. The approval link names
+  (approve/reject), stored as hashes, valid for 7 days; each new pair invalidates
+  the user's previous unused links. The approval link names
   the submission instant (`application_submitted_at`, falling back to the account
   creation time) — the same value the queue position and the admin's pending
   table order by, because an account can exist days before its application.
@@ -3892,7 +3893,9 @@ and the gate is computed style and geometry plus a text scan.
 - **Approval mail cannot be sent.** The approval request writes an
   `approval.mail_failed` audit entry, the applicant's status page and the pending
   list on `/admin` show the failure, and an admin can resend from that list. The
-  marker is derived (`store.approvalMailFailures()` compared with
+  status-page retry is throttled per user, suppresses the failure audit, and a new
+  send invalidates the previous unused links; the marker is derived
+  (`store.approvalMailFailures()` compared with
   `users.approval_sent_at`), so a later successful send clears it. See
   `docs/security.md` for the operator probe (`npm run mail:probe`).
 

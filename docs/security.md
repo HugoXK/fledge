@@ -1379,6 +1379,11 @@ records it instead of swallowing it.
 - The automatic retry on `/apply/status` does **not** write an audit row: that
   page refreshes every 10 seconds and a failing SMTP host would otherwise flood
   the audit log.
+- The automatic retry is throttled per user by a persisted `approval_retry:<userId>`
+  timestamp (10-minute cooldown, claimed before the first `await`; a failed
+  attempt keeps it), and each new approve/reject pair invalidates the previous
+  unused links. An explicit admin resend and the initial `POST /apply` pass
+  `force` and still honor the 24-hour success dedupe.
 - The probe is `npm run mail:probe -- --to <address>`. It sends exactly one mail
   over the configured transport and prints `transport=… host=… elapsed=…ms` plus
   ok/failed; it prints neither the address nor a credential, and exits non-zero

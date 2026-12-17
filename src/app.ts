@@ -1464,7 +1464,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     store.event('application_submitted', { userId: viewer.user.id })
     const position = store.queuePosition(updated.id)
     try {
-      await approvals.request(updated)
+      await approvals.request(updated, { force: true })
     } catch (error) {
       log.error('approval request mail failed', { user: updated.login, error: String(error) })
     }
@@ -6442,7 +6442,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const user = store.userById(id)
     if (user === undefined || user.status !== 'pending') throw httpError(404, '用户不存在。', 'USER_NOT_FOUND')
     try {
-      const result = await approvals.request(user)
+      const result = await approvals.request(user, { force: true })
       if (!result.sent) return reply.redirect(`/admin?error=${encodeURIComponent('这封邮件刚刚发送过，24 小时内不重复发送。')}`)
       return reply.redirect(`/admin?notice=${encodeURIComponent('审批邮件已重新发送。')}`)
     } catch {

@@ -5944,6 +5944,8 @@ export class Store {
 
   useApprovalToken(tokenHash: string): void { return this.users.useApprovalToken(tokenHash) }
 
+  invalidateUnusedApprovalTokens(userId: string): number { return this.users.invalidateUnusedApprovalTokens(userId) }
+
   createRepo(input: {
     id: string
     userId: string
