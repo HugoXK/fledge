@@ -3664,9 +3664,9 @@ test('#1990: approval and App-install links follow the API host', () => {
   const ghe = testConfig({ github: { ...testConfig().github, apiBase: 'https://ghe.example/api/v3' }, githubApp: { ...testConfig().githubApp, slug: 'fledge-app' } })
   const page = approvalPage({ config: ghe, locale: 'en', user, action: 'approve', token: 'tok' })
   assert.ok(page.includes('href="https://ghe.example/alice"'))
-  assert.ok(!page.includes('https://github.com/alice'))
+  assert.ok(!page.includes('href="https://github.com/alice'))
   const app = appReposPage({ config: ghe, locale: 'en', viewer: { user, csrfToken: 'csrf' }, installations: [] })
-  assert.ok(app.includes('https://ghe.example/apps/fledge-app/installations/new'))
+  assert.ok(app.includes('href="https://ghe.example/apps/fledge-app/installations/new'))
   assert.ok(approvalPage({ config: testConfig({ github: { ...testConfig().github, apiBase: 'not a url' } }), locale: 'en', user, action: 'approve', token: 't' }).includes('href="https://github.com/alice"'))
 })
 

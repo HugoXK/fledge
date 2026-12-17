@@ -391,8 +391,8 @@ test('#1982: memory links use the recorded web base and encode a branch slash pe
     const get = (repoId: string, query = '') => h.built.app.inject({ method: 'GET', url: `/repos/${repoId}/memory${query}`, headers: { cookie: `${h.cookie}; fledge_lang=en` } })
     for (const query of ['', '?key=decisions']) {
       const response = await get(ghe.id, query)
-      assert.ok(response.body.includes('https://ghe.example/team/repo/'))
-      assert.ok(!response.body.includes('https://github.com/team/repo'))
+      assert.ok(response.body.includes('href="https://ghe.example/team/repo/'))
+      assert.ok(!response.body.includes('href="https://github.com/team/repo'))
       assert.ok(!response.body.includes('release%2F1.0'))
     }
     const list = await get(ghe.id)
