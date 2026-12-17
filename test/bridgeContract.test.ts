@@ -178,6 +178,49 @@ test('an accepted dispatch answers 202 and the prompt carries the callback contr
   })
 })
 
+// #1930: triage is read-only in Fledge's own credential and callback contract,
+// but the bridge normaliser sent kind 'triage' to 'iterate', so one prompt
+// carried Mode: iterate, push/open-PR/create-issue/test-first rules and Fledge's
+// triage instructions at the same time. The mode line and rules must agree.
+test('#1930 a triage dispatch renders Mode: triage with read-only rules, not iterate rules', async () => {
+  await withBridge(async ({ port, calls }) => {
+    const response = await postJson(
+      port,
+      '/run',
+      runJob({ kind: 'triage', instructions: 'Mode: triage. TRIAGE_MARKER. Do not write code.' }),
+    )
+    assert.equal(response.status, 202)
+    const send = calls.find((call) => call.endpoint === 'send')
+    assert.notEqual(send, undefined, 'the triage job reached DSH as a send')
+    const payload = send!.payload as { sessionId: string; text: string }
+    assert.match(payload.text, /^Mode: triage$/m, 'the mode line is triage')
+    assert.doesNotMatch(payload.text, /^Mode: iterate$/m, 'triage is not rendered as iterate')
+    for (const forbidden of [
+      'Push the branch to',
+      'open one pull request',
+      'Create or reuse one issue',
+      'Write a failing test first',
+    ]) {
+      assert.equal(payload.text.includes(forbidden), false, `triage prompt must not carry the iterate rule "${forbidden}"`)
+    }
+    assert.ok(payload.text.includes('TRIAGE_MARKER'), 'the job instructions are preserved verbatim')
+    assert.ok(payload.text.includes('http://127.0.0.1:9999/callback'), 'the callback URL is preserved')
+  })
+})
+
+test('#1930 a discover dispatch keeps its own read-only rules', async () => {
+  await withBridge(async ({ port, calls }) => {
+    const response = await postJson(port, '/run', runJob({ kind: 'discover' }))
+    assert.equal(response.status, 202)
+    const send = calls.find((call) => call.endpoint === 'send')
+    assert.notEqual(send, undefined)
+    const payload = send!.payload as { sessionId: string; text: string }
+    assert.match(payload.text, /^Mode: discover$/m)
+    assert.ok(payload.text.includes('Do not write code, create a branch, push, open a PR or change settings.'))
+    assert.equal(payload.text.includes('Push the branch to'), false, 'discover never pushes a branch')
+  })
+})
+
 test('a DSH refusal answers 502 and a token in its answer comes back redacted', async () => {
   // Assembled from parts on purpose: a literal `github_pat_…` in the tree makes
   // the secret scanner red for a fixture that is not a secret.
