@@ -1548,7 +1548,9 @@ pill links. An empty release chain says it is expected and keeps the operator
 command under a disclosure with a `<DATA_DIR>` placeholder, never the real host
 path. The page owns the Users section at `/admin#users`; `/admin/users` is an
 admin-only redirect to that section for older links and bookmarks, while
-`/admin/users/:id` remains the read-only support view.
+`/admin/users/:id` remains the read-only support view. The admin Jobs table and
+its user-scoped variant page by `created_at DESC, rowid DESC`, the same
+newest-first tie-break as the user dashboards, never by the random `jobs.id`.
 
 For a superadmin, the Release card also carries the one-click preview
 (`src/lib/releaseDispatch.ts`): the current `main`, latest tag, the daily release
