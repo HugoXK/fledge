@@ -41,7 +41,9 @@ puts the operator policy in one closed
 forbidden paths, merge method, team stage gate, branch protection, the monthly
 and per-job budgets with spend, the available models and providers, and the
 per-bot model assignment. `<details>` still submits its inputs, so
-`POST /repos/:id/settings` and every authorization check behind it are unchanged;
+`POST /repos/:id/settings` and every authorization check behind it are unchanged,
+except that a present, non-empty enum field outside its closed set is refused by
+field before anything is written instead of being coerced to a default (#2007);
 the per-bot model restart stays its own form and therefore outside the settings
 form.
 
@@ -4098,7 +4100,10 @@ another block of mapping in a file under the arch ratchet.
 
 `src/releases/release.ts` turns a maintainer's release request into either a
 refusal or one annotated tag. The version is supplied, never derived: a strict
-SemVer parser accepts `v1.2.3` or `v1.2.3-beta.1` and nothing else. The previous
+SemVer parser accepts `v1.2.3` or `v1.2.3-beta.1` and nothing else, and accepts
+only core and numeric prerelease components within JavaScript's safe-integer
+range: a larger number is an invalid version rather than a rounded comparison
+(#2015). The previous
 version tag is the highest SemVer tag whose commit is an ancestor of the target
 (the `compare/{base}...{head}` status decides ancestry, not tag date or string
 order), so "nothing to release" and "not higher than what shipped" are decidable
@@ -4199,10 +4204,13 @@ so the page and `POST /repos/:id/release` cannot state different reasons for the
 same facts; `tag_exists` and `not_higher` stay on the write path because they need
 a requested version. A feature is a merged pull request carrying an `enhancement`
 or `feature` label, or, with neither, a title with a `feat` conventional prefix,
-and the page names which rule counted each one. A repository whose head reaches no
-SemVer tag is a first release: the merged-pull-request read starts at the beginning
+and the page names which rule counted each one. A repository with no SemVer tag
+at all is a first release: the merged-pull-request read starts at the beginning
 of history instead of being skipped, and the same closed-pull-request page cap
-applies, so a zero there is a count that was read. The merged count is bounded by
+applies, so a zero there is a count that was read. When SemVer tags exist but none
+of the eight probes reaches the head, the previous tag is unknown and the page
+gives no readiness answer — never a first-release view, matching
+`target_before_releases` (#2010). The merged count is bounded by
 the closed-pull-request page cap; when the cap is reached while rows are still
 inside the window the page says the count may be higher instead of printing a
 smaller number. A fragment counts when it is present at the head with a blob the
@@ -4301,7 +4309,10 @@ call and revoked in the same request, so the spend is counted by the quota code 
 counts job work rather than by a second, unmetered provider call. The model may
 reorder, group and reword the sources; it may not introduce one. Every URL,
 `#number` and commit sha in the answer must already exist in the collected set, and
-an answer that names anything else is refused whole.
+an answer that names anything else is refused whole. A commit token is accepted
+only as the source's 7-character short sha or as a 7–40 character prefix of the
+full 40-character sha carried by a commit source URL; a same-prefix longer or
+forged token is refused (#2028).
 
 An absent skill, a refused skill, a refused gateway call, and a rejected answer all
 keep the built-in body byte-for-byte — one renderer, not two that agree today — and

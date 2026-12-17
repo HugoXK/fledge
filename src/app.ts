@@ -35,7 +35,7 @@ import { triageProblems } from './feedback/lifecycle.js'
 import { notifyFeedbackReporter, notifyReleasedFeedback } from './feedback/notify.js'
 import { notifyEmail } from './email/recipient.js'
 import { authenticateApiToken } from './lib/apiToken.js'
-import { EMPTY_POLICY_DOCUMENT } from './lib/policy.js'
+import { EMPTY_POLICY_DOCUMENT, parseSettingsEnums } from './lib/policy.js'
 import { policyRouteHandlers } from './lib/policyRoutes.js'
 import { registerSettingsRoutes } from './routes/settings.js'
 import { registerGateway } from './gateway/gateway.js'
@@ -83,7 +83,6 @@ import { JOB_FILTER_STATUSES, parseJobFilters } from './lib/jobFilters.js'
 import { isValidBranchName } from './lib/branches.js'
 import { allowedRepoRoles, parseRepoRole, roleAllowed } from './lib/repoRole.js'
 import { isWorkItemState, MAINTAINER_ONLY_STATES, WORK_ITEM_TRANSITIONS, type WorkItemState } from './lib/workItems.js'
-import { parseStageMode } from './lib/stages.js'
 import { issuePriority, issueState, shouldTriage } from './lib/issueIntake.js'
 import { parseIssueCommand, parseMentionTrigger, type IssueCommandInput, type MentionTriggerInput } from './lib/issueCommands.js'
 import { classifyReviewAuthor, type ReviewAuthor } from './lib/revisionBudget.js'
@@ -5096,12 +5095,14 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('设置没有保存。', 'The settings were not saved.'))}&field=${encodeURIComponent(field)}&code=INVALID_FIELD#repo-settings`)
     if (!intervalSubmissionAccepted(body.interval, DISCOVERY_INTERVALS, Math.max(60, repo.interval_minutes))) return refuseField('interval')
     if (!intervalSubmissionAccepted(body.reviewInterval, REVIEW_INTERVALS, normalizeInterval(repo.review_interval_minutes))) return refuseField('reviewInterval')
+    // #2007: an unknown enum value is a crafted POST, not a choice to coerce
+    // into a default; refuse the named field before any write or auth prompt.
+    const enums = parseSettingsEnums(body)
+    if (!enums.ok) return refuseField(enums.field)
     const currentRole = parseRepoRole(repo.repo_role)
-    const requestedRole = parseRepoRole(body.repoRole)
-    const repoRole = requestedRole ?? currentRole
-    if (repoRole === null) {
-      return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('请先选择你的角色。', 'Choose your role first.'))}#repo-settings`)
-    }
+    const repoRole = enums.value.repoRole ?? currentRole
+    if (repoRole === null) return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('请先选择你的角色。', 'Choose your role first.'))}#repo-settings`)
+    const { mergeMethod, stageMode, jobBudgetAction, repoBudgetAction, principalBudgetAction } = enums.value
     if (!roleAllowed(repo.permission, repoRole)) {
       return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('你的 GitHub 权限不允许选择这个角色。', 'Your GitHub permission does not allow this role.'))}#repo-settings`)
     }
@@ -5150,7 +5151,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       ['deny_paths', repo.deny_paths, (body.denyPaths ?? '').trim().slice(0, 2000)],
       ['target_branch', repo.target_branch, targetBranch],
       ['repo_role', currentRole ?? 'none', repoRole],
-      ['stage_mode', repo.stage_mode, parseStageMode(body.stageMode) ?? 'off'],
+      ['stage_mode', repo.stage_mode, stageMode],
     ]
     const policyChanged = policyNext.filter(([, was, next]) => was !== next).map(([field]) => field)
     if (policyChanged.length > 0 && requireRecentAuth(request, reply, viewer, 'repo.policy')) return reply
@@ -5179,7 +5180,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         allowPaths: body.allowPaths ?? '',
         denyPaths: body.denyPaths ?? '',
         requireProtection: body.requireProtection === '1',
-        stageMode: parseStageMode(body.stageMode) ?? 'off',
+        stageMode,
         repoRole,
       },
       expectedRevision: parts.expectedRevision,
@@ -5193,10 +5194,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       ...(roleChanged ? { role_checked_at: nowIso() } : {}),
       auto_merge: canMaintain && body.autoMerge === '1' ? 1 : 0,
       plan_required: body.planRequired === '1' ? 1 : 0,
-      merge_method: body.mergeMethod === 'merge' || body.mergeMethod === 'rebase' ? body.mergeMethod : 'squash',
+      merge_method: mergeMethod,
       monthly_budget_cny: budgets.get('monthlyBudget')!,
       job_budget_cny: budgets.get('jobBudget')!,
-      job_budget_action: body.jobBudgetAction === 'pause' || body.jobBudgetAction === 'cancel' ? body.jobBudgetAction : 'alert',
+      job_budget_action: jobBudgetAction,
       auto_iterate: body.auto === '1' ? 1 : 0,
       enabled: body.enabled === '1' ? 1 : 0,
       interval_minutes: interval,
@@ -5206,18 +5207,17 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // #697: the two scopes this form owns. A zero cap removes the row, so
     // "cleared" and "a cap of zero" cannot be confused, and both writes are the
     // same additive table the job checkpoint reads.
-    const scopeAction = (value: string | undefined): string => (value === 'pause' || value === 'cancel' ? value : 'alert')
     store.setBudgetScope({
       kind: 'repository',
       id: repo.id,
       capCny: budgets.get('repoBudget')!,
-      action: scopeAction(body.repoBudgetAction),
+      action: repoBudgetAction,
     })
     store.setBudgetScope({
       kind: 'principal',
       id: identityPrincipalId(repo.user_id),
       capCny: budgets.get('principalBudget')!,
-      action: scopeAction(body.principalBudgetAction),
+      action: principalBudgetAction,
     })
     const policyWritten = Array.isArray(outcome.result.changed)
       ? outcome.result.changed.filter((field): field is string => typeof field === 'string')
@@ -5256,7 +5256,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         log.warn('team playbook not updated after goal change', { repo: repo.id, error: String(error) })
       })
     }
-    store.audit(viewer.user.id, 'repo.settings', `${repo.owner}/${repo.name} role=${repoRole}${roleChanged ? ' role=changed' : ''} autoMerge=${canMaintain && body.autoMerge === '1' ? 'on' : 'off'} planRequired=${body.planRequired === '1' ? 'on' : 'off'} merge=${body.mergeMethod ?? 'squash'} protection=${body.requireProtection === '1' ? 'required' : 'optional'} budget=${body.jobBudgetAction === 'pause' || body.jobBudgetAction === 'cancel' ? body.jobBudgetAction : 'alert'} stage=${parseStageMode(body.stageMode) ?? 'off'} reviewer=${canMaintain && repo.can_review === 1 && body.review === '1' ? 'on' : 'off'}${goalChanged ? ' goal=changed' : ''} base=${targetBranch}`)
+    store.audit(viewer.user.id, 'repo.settings', `${repo.owner}/${repo.name} role=${repoRole}${roleChanged ? ' role=changed' : ''} autoMerge=${canMaintain && body.autoMerge === '1' ? 'on' : 'off'} planRequired=${body.planRequired === '1' ? 'on' : 'off'} merge=${mergeMethod} protection=${body.requireProtection === '1' ? 'required' : 'optional'} budget=${jobBudgetAction} stage=${stageMode} reviewer=${canMaintain && repo.can_review === 1 && body.review === '1' ? 'on' : 'off'}${goalChanged ? ' goal=changed' : ''} base=${targetBranch}`)
     return reply.redirect(`/repos/${repo.id}?notice=${encodeURIComponent(goalChanged ? '设置已保存；团队规则已按新目标更新。' : '设置已保存。')}#repo-settings`)
   })
 

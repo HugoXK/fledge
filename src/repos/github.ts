@@ -5,7 +5,7 @@ import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
 import { GithubError } from './githubError.js'
-import { incompleteTagList, pullUrlOf, requireOpenPullRequestEntry, requireRecentCommitEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
+import { incompleteTagList, pullUrlOf, requireOpenPullRequestEntry, requireRecentCommitEntry, requireTagEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
 import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
@@ -951,7 +951,7 @@ export class GithubClient implements SourceProvider {
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/tags?per_page=100&page=${page}`,
       )
       if (!Array.isArray(list)) throw new GithubError(500, `tag list page ${page} could not be mapped; refusing to read a short list as the whole one`, 'unmappable')
-      for (const entry of list) tags.push({ name: entry.name, sha: entry.commit?.sha ?? '' })
+      for (const entry of list) tags.push(requireTagEntry(entry, page))
       if (list.length < 100) return tags
     }
     throw incompleteTagList(tags.length)

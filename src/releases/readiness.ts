@@ -142,7 +142,10 @@ async function latestReachableTag(
     if (compare.status === 'identical') return { status: 'found', tag, commitsSince: 0 }
     if (compare.status === 'ahead') return { status: 'found', tag, commitsSince: compare.aheadBy }
   }
-  return tags.length > REACHABILITY_PROBES ? { status: 'unknown' } : { status: 'none' }
+  // A SemVer tag exists but none in the probe window reaches the head: that is
+  // not a first release (the preflight refuses `target_before_releases`), only
+  // an unanswerable previous-tag lookup.
+  return { status: 'unknown' }
 }
 
 // A fragment counts when it is present at the head and was not present with the

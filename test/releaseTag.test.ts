@@ -763,3 +763,41 @@ test('a re-tag records the new tagger and the new preflight, not the first ones'
     store.close()
   }
 })
+
+// #2015: version fields are JS numbers here, so a numeric identifier above
+// Number.MAX_SAFE_INTEGER would be rounded and two different versions compare
+// equal. Such a version is refused, not silently rounded.
+test('#2015 a version with a numeric identifier above MAX_SAFE_INTEGER is refused', () => {
+  for (const bad of [
+    'v9007199254740993.0.0',
+    'v1.9007199254740993.0',
+    'v1.2.9007199254740993',
+    'v1.2.3-9007199254740993',
+    'v1.2.3-alpha.9007199254740993',
+  ]) {
+    assert.equal(parseVersion(bad), null, `${bad} exceeds the safe integer range`)
+  }
+  assert.throws(() => compareVersions('v9007199254740993.0.0', 'v1.0.0'), /not a SemVer version/)
+  assert.deepEqual(parseVersion('v9007199254740991.0.0'), { major: 9007199254740991, minor: 0, patch: 0, prerelease: [], build: '' })
+  assert.ok(compareVersions('v9007199254740991.0.0', 'v9007199254740990.999.999') > 0)
+  assert.notEqual(parseVersion('v1.2.3-9007199254740991'), null, 'the largest safe identifier is still accepted')
+})
+
+test('#2015 suggestHigher never returns a version that parseVersion would refuse', () => {
+  assert.equal(suggestHigher('v1.2.9007199254740991'), '')
+  assert.equal(suggestHigher('v1.2.3'), 'v1.2.4')
+  assert.equal(suggestHigher('v1.2.3-beta.1'), 'v1.2.3')
+})
+
+test('#2015 planRelease refuses an unsafe version as invalid_version before comparing tags', () => {
+  const result = planRelease({
+    requestedVersion: 'v9007199254740993.0.0',
+    targetSha: target,
+    tags: [{ name: 'v1.0.0', sha: 'b'.repeat(40), targetCommitsAhead: 2 }],
+    tagExists: false,
+    releaseWorkflow: true,
+    gateOnboarded: true,
+  })
+  assert.equal(result.ok, false)
+  assert.equal((result as { code: string }).code, 'invalid_version')
+})

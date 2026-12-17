@@ -99,7 +99,8 @@ export interface NotesAnswerCheck {
 
 const URL_PATTERN = /https?:\/\/[^\s<>()"'`]+/g
 const PULL_REF_PATTERN = /(^|[^\w#])#(\d+)/g
-const SHA_PATTERN = /\b[0-9a-f]{7,40}\b/g
+const SHA_PATTERN = /\b[0-9a-f]{7,}\b/g
+const COMMIT_URL_PATTERN = /\/commit\/([0-9a-f]{40})(?:$|[/?#])/
 
 // The model may reorder and reword; it may not introduce a source. Every URL,
 // `#number` and hex ref in the answer must already exist in the collected set,
@@ -111,11 +112,13 @@ export function checkNotesAnswer(notes: ReleaseNotes, answer: string): NotesAnsw
   if (Buffer.byteLength(body, 'utf8') > MAX_NOTES_BODY_BYTES) return { ok: false, detail: `the answer is larger than ${MAX_NOTES_BODY_BYTES} bytes` }
   const urls = new Set(notes.sources.map((source) => source.url))
   const refs = new Set(notes.sources.map((source) => source.ref))
-  const shas = new Set(
-    notes.sources
-      .filter((source) => source.kind === 'commit')
-      .map((source) => source.ref.replace(/`/g, '')),
-  )
+  const commitSources = notes.sources.filter((source) => source.kind === 'commit')
+  const shortShas = new Set(commitSources.map((source) => source.ref.replace(/`/g, '')))
+  const fullShas = new Set<string>()
+  for (const source of commitSources) {
+    const match = COMMIT_URL_PATTERN.exec(source.url)
+    if (match?.[1] !== undefined) fullShas.add(match[1])
+  }
   for (const match of body.match(URL_PATTERN) ?? []) {
     const url = match.replace(/[.,;:]+$/, '')
     if (!urls.has(url)) return { ok: false, detail: `the answer names a URL outside the range: ${url}` }
@@ -126,7 +129,8 @@ export function checkNotesAnswer(notes: ReleaseNotes, answer: string): NotesAnsw
   }
   for (const match of body.matchAll(SHA_PATTERN)) {
     const sha = match[0]
-    if (![...shas].some((candidate) => candidate.startsWith(sha) || sha.startsWith(candidate.slice(0, 7)))) {
+    const known = sha.length <= 40 && (shortShas.has(sha) || [...fullShas].some((full) => full.startsWith(sha)))
+    if (!known) {
       return { ok: false, detail: `the answer names a commit outside the range: ${sha}` }
     }
   }

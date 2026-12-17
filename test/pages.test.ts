@@ -2412,7 +2412,7 @@ test('the repository settings can turn the per-job budget into a stop, in both l
     assert.match(english.body, /Alert only \(default\)/)
     assert.match(english.body, /Cancel the job/)
 
-    const save = (action: string): Promise<{ statusCode: number }> => built.app.inject({
+    const save = (action: string) => built.app.inject({
       method: 'POST',
       url: `/repos/${repo.id}/settings`,
       headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
@@ -2423,10 +2423,14 @@ test('the repository settings can turn the per-job budget into a stop, in both l
     assert.equal(store.getRepo(repo.id)?.job_budget_action, 'cancel')
     assert.equal(store.getRepo(repo.id)?.job_budget_cny, 1)
 
-    // Anything that is not one of the three known actions falls back to alert:
-    // a typo must never silently stop a job.
-    assert.equal((await save('explode')).statusCode, 302)
-    assert.equal(store.getRepo(repo.id)?.job_budget_action, 'alert')
+    // Anything that is not one of the three known actions is refused by field
+    // before anything is written (#2007); a typo must never stop a job or
+    // silently reset the saved action.
+    const refused = await save('explode')
+    assert.equal(refused.statusCode, 302)
+    assert.match(decodeURIComponent(String(refused.headers.location)), /field=jobBudgetAction/)
+    assert.match(flashOf(refused)?.error?.key ?? '', /^INVALID_FIELD:/)
+    assert.equal(store.getRepo(repo.id)?.job_budget_action, 'cancel')
   } finally {
     await built.close()
   }

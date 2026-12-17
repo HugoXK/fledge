@@ -8,8 +8,9 @@
 // call-site change and without an observable difference.
 
 import { checkPathGuard, matchingPattern } from './pathGuard.js'
+import { parseRepoRole, type RepoRole } from './repoRole.js'
 import { sha256Hex } from './secrets.js'
-import { STAGE_MODES } from './stages.js'
+import { STAGE_MODES, type StageMode } from './stages.js'
 
 export type PolicyDocumentsMode = 'off' | 'on'
 
@@ -471,5 +472,67 @@ export function explainPath(input: ExplainPathInput): PathExplanation {
     allow: guard.allow,
     deny: guard.deny,
     hash,
+  }
+}
+
+export type SettingsEnumField = 'repoRole' | 'mergeMethod' | 'stageMode' | 'jobBudgetAction' | 'repoBudgetAction' | 'principalBudgetAction'
+
+export interface SettingsEnumInput {
+  repoRole?: string
+  mergeMethod?: string
+  stageMode?: string
+  jobBudgetAction?: string
+  repoBudgetAction?: string
+  principalBudgetAction?: string
+}
+
+export interface ParsedSettingsEnums {
+  /** `null` when the form left the role empty: keep the current role. */
+  repoRole: RepoRole | null
+  mergeMethod: (typeof MERGE_METHODS)[number]
+  stageMode: StageMode
+  jobBudgetAction: BudgetAction
+  repoBudgetAction: BudgetAction
+  principalBudgetAction: BudgetAction
+}
+
+export type SettingsEnumsParse =
+  | { ok: true; value: ParsedSettingsEnums }
+  | { ok: false; field: SettingsEnumField }
+
+function pickSettingsEnum<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined | null {
+  if (value === undefined || value === '') return undefined
+  return (allowed as readonly string[]).includes(value) ? (value as T) : null
+}
+
+// #2007: the settings save refuses a non-empty enum value outside its closed
+// set instead of coercing it into a default; missing or empty keeps the old
+// default (or the current role), so a legacy form still saves.
+export function parseSettingsEnums(raw: SettingsEnumInput): SettingsEnumsParse {
+  let repoRole: RepoRole | null = null
+  if (raw.repoRole !== undefined && raw.repoRole !== '') {
+    repoRole = parseRepoRole(raw.repoRole)
+    if (repoRole === null) return { ok: false, field: 'repoRole' }
+  }
+  const mergeMethod = pickSettingsEnum(raw.mergeMethod, MERGE_METHODS)
+  if (mergeMethod === null) return { ok: false, field: 'mergeMethod' }
+  const stageMode = pickSettingsEnum(raw.stageMode, STAGE_MODES)
+  if (stageMode === null) return { ok: false, field: 'stageMode' }
+  const jobBudgetAction = pickSettingsEnum(raw.jobBudgetAction, BUDGET_ACTIONS)
+  if (jobBudgetAction === null) return { ok: false, field: 'jobBudgetAction' }
+  const repoBudgetAction = pickSettingsEnum(raw.repoBudgetAction, BUDGET_ACTIONS)
+  if (repoBudgetAction === null) return { ok: false, field: 'repoBudgetAction' }
+  const principalBudgetAction = pickSettingsEnum(raw.principalBudgetAction, BUDGET_ACTIONS)
+  if (principalBudgetAction === null) return { ok: false, field: 'principalBudgetAction' }
+  return {
+    ok: true,
+    value: {
+      repoRole,
+      mergeMethod: mergeMethod ?? 'squash',
+      stageMode: stageMode ?? 'off',
+      jobBudgetAction: jobBudgetAction ?? 'alert',
+      repoBudgetAction: repoBudgetAction ?? 'alert',
+      principalBudgetAction: principalBudgetAction ?? 'alert',
+    },
   }
 }

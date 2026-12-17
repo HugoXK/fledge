@@ -85,7 +85,7 @@ All browser routes are HTML. Machine routes are JSON. Errors use:
 | GET | `/api/repos/:id/chief/events` | owner | Server-Sent Events for new Chief messages |
 | POST | `/api/repos/:id/team/answer` | superadmin + CSRF | Answer a team question |
 | POST | `/api/repos/:id/team/stop` | superadmin + CSRF | Stop the active roles (hard when possible, otherwise a stop request) |
-| POST | `/repos/:id/settings` | owner + CSRF | Goal, target branch, role, plan-first, path constraints, merge method/protection, stage mode, budgets, model selection, bot models, cadence, enabled, reviewer interval. A budget field that is present but not a plain number, or outside `0..10000`, is refused and nothing is written; an empty field still means "no cap" |
+| POST | `/repos/:id/settings` | owner + CSRF | Goal, target branch, role, plan-first, path constraints, merge method/protection, stage mode, budgets, model selection, bot models, cadence, enabled, reviewer interval. A budget field that is present but not a plain number, or outside `0..10000`, is refused and nothing is written; an empty field still means "no cap". A present, non-empty enum field (`mergeMethod`, `stageMode`, `jobBudgetAction`, `repoBudgetAction`, `principalBudgetAction`, `repoRole`) outside its closed set is refused the same way with `field=<name>` and `code=INVALID_FIELD`; a missing or empty field keeps its default or current role, and the successful save's audit records the stored merge method (#2007) |
 | POST | `/repos/:id/policy` | maintainer + CSRF | Repository policy documents (`allow_paths`, `deny_paths`, `monthly_budget_cny`, `job_budget_cny`, `job_budget_action`); an empty field inherits the owner's user default, a negative or non-integer amount and an unknown action are refused with the field named, and the write is refused while `POLICY_DOCUMENTS` is off |
 | POST | `/settings/policy` | approved + CSRF | The signed-in user's default policy documents and budget defaults; the user comes from the session, never the form, and the write is refused while `POLICY_DOCUMENTS` is off |
 | POST | `/repos/:id/policy-check` | member + CSRF | Dry run for one path: answers `allowed` or `refused`, the pattern that matched, the level it came from (`repository-document`, `repository-column`, `user-default`, `compiled-default`), the resolved pair and the `effectivePolicyHash` it was computed under. Writes nothing; an empty, `..`-bearing, multi-line or over-length path answers `400` with `field: "path"` |
@@ -1354,7 +1354,10 @@ string, or whose `commit.message` is not a string. `listOpenPullRequests` refuse
 pull entry whose `number` is not a positive safe integer; when `html_url` is
 missing or empty its fallback URL is built from the web origin behind
 `GITHUB_API_BASE` (the same `api.`-label and path rule the merge path uses), never
-from a literal `github.com`. `listTags` reads at most ten pages of 100; a tenth full
+from a literal `github.com`. `listTags` refuses an entry whose `name` or
+`commit.sha` is not a non-empty string (`tag list page <page> could not be mapped;
+refusing to drop a tag from the list`, #2029) instead of dropping it, and reads at
+most ten pages of 100; a tenth full
 page is refused as `tag list is incomplete after 10 pages`, because completeness
 cannot be proved without an eleventh request. Empty arrays and entries with legal
 ids but missing optional fields still map, so these refusals do not turn valid
@@ -1372,7 +1375,7 @@ contract: an unmappable body throws instead of mapping to an empty answer
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
 `could not be mapped` throw site in `src/repos/github.ts` and
-`src/repos/listEntries.ts` (20 sites total), `'http'`
+`src/repos/listEntries.ts` (21 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
@@ -1396,7 +1399,7 @@ instead of growing two that can drift apart.
 
 `GithubClient` carries the release writes and reads used by `src/releases/release.ts`:
 `commitExists` (`GET /commits/{sha}`, `false` on 404, so a hand-typed SHA is a
-named refusal instead of a crash), `listTags` (paginated tags with their commit; an unmappable page or a tenth full page is a refusal, #1972),
+named refusal instead of a crash), `listTags` (paginated tags with their commit; an unmappable page, a malformed entry or a tenth full page is a refusal, #1972, #2029),
 `compareCommits` (status and `ahead_by` for `GET /compare/{base}...{head}`),
 `getRepoFile` (one file at a ref, every path segment percent-encoded, `null` on
 404), `createAnnotatedTag`

@@ -7,7 +7,7 @@ import {
   releaseNotesSourceJson,
   type ReleaseNotes,
 } from '../src/releases/notes.js'
-import { organiseReleaseNotes, readReleaseNotesSkill, MAX_NOTES_SKILL_PROMPT_BYTES } from '../src/releases/notesSkill.js'
+import { checkNotesAnswer, organiseReleaseNotes, readReleaseNotesSkill, MAX_NOTES_SKILL_PROMPT_BYTES } from '../src/releases/notesSkill.js'
 
 // #546 slice 5: the repository's own release-notes skill organises the sources
 // #720 collects, read at the exact commit the release row pinned. The pin is
@@ -245,4 +245,51 @@ test('the provenance rides in the existing column and a legacy row reads as the 
   assert.equal(readReleaseNotesProvenance('{"organisedBy":{"kind":"made-up"}}'), null)
   assert.equal(readReleaseNotesProvenance('not json'), null)
   assert.equal(readReleaseNotesProvenance(null), null)
+})
+
+// #2028: a same-prefix longer token is still an invented commit. Only the 7-char
+// short sha or a real prefix of the full 40-char sha collected in the range may
+// pass, so a model cannot extend a real short sha into a made-up commit.
+const RANGE_SHA = `a1b2c3d${'4'.repeat(33)}`
+const SHA_NOTES: ReleaseNotes = buildReleaseNotes({
+  previousTag: 'v1.0.0',
+  targetSha: 'e'.repeat(40),
+  pullRequests: [],
+  commits: [
+    { sha: RANGE_SHA, title: 'fix: keep the range sha exact', url: `https://github.com/o/r/commit/${RANGE_SHA}` },
+  ],
+  commitsComplete: true,
+})
+
+test('#2028 an answer names the real commit sha, not a same-prefix invented token', () => {
+  assert.equal(checkNotesAnswer(SHA_NOTES, '- a1b2c3d').ok, true, 'the real 7-char short sha')
+  assert.equal(checkNotesAnswer(SHA_NOTES, `- ${RANGE_SHA}`).ok, true, 'the real full sha carried by the source URL')
+  const inventedLong = checkNotesAnswer(SHA_NOTES, '- a1b2c3ddeadbeef')
+  assert.equal(inventedLong.ok, false, 'a same-prefix longer token is not the commit')
+  assert.match(inventedLong.detail ?? '', /names a commit outside the range: a1b2c3ddeadbeef/)
+  assert.equal(checkNotesAnswer(SHA_NOTES, `- a1b2c3d${'f'.repeat(33)}`).ok, false, 'a forged 40-char sha must be refused')
+  assert.equal(checkNotesAnswer(SHA_NOTES, '- deadbee').ok, false, 'a different prefix is still refused')
+  assert.equal(checkNotesAnswer(SHA_NOTES, '- a1b2c3d4').ok, true, 'a real 8-char prefix of the full sha')
+  assert.equal(checkNotesAnswer(SHA_NOTES, '- a1b2c3d9').ok, false, 'same length but not the real prefix')
+})
+
+test('#2028 organiseReleaseNotes falls back when the answer names a same-prefix invented sha', async () => {
+  const client = fakeClient({ skills: { [PIN_A]: 'Group by area.' } })
+  const read = await readReleaseNotesSkill(client, 'o', 'r', PIN_A)
+  const forged = await organiseReleaseNotes({
+    notes: SHA_NOTES,
+    read,
+    commit: PIN_A,
+    complete: async () => '- a1b2c3ddeadbeef an invented commit\n',
+  })
+  assert.equal(forged.body, SHA_NOTES.body)
+  assert.equal(forged.organisedBy?.reason, 'answer_rejected')
+  const real = await organiseReleaseNotes({
+    notes: SHA_NOTES,
+    read,
+    commit: PIN_A,
+    complete: async () => '- a1b2c3d the real commit\n',
+  })
+  assert.equal(real.organisedBy?.kind, 'skill')
+  assert.match(real.body, /a1b2c3d/)
 })
