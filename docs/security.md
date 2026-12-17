@@ -903,6 +903,12 @@ describes — `test/secretsDoc.test.ts` fails when it does.
 ### OAuth
 
 - `state` is a 32-byte random value; only its hash is stored, for 10 minutes.
+- Both `/auth/github` and `/auth/github/reauthorize` set an `HttpOnly`,
+  `SameSite=Lax`, `Path=/auth/github` cookie binding the state to the browser that
+  started the flow (`HMAC-SHA256` with `TOKEN_ENCRYPTION_KEY`). The callback
+  checks it before consuming the state and refuses a missing or mismatched
+  cookie with 400, no session and no consumed state. Every callback outcome
+  clears the cookie.
 - The callback consumes the state exactly once.
 - The OAuth token is used only to read the GitHub profile; repository access uses
   the user's fine-grained token.

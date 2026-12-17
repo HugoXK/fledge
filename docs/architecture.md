@@ -907,7 +907,9 @@ and a skipped check never read the same. The writer of that field is the drill's
   stores a fingerprint of the reported result, so a replayed callback is a no-op
   and a contradicting one is a conflict. Side effects run only in the winning
   branch (`docs/decisions/0004`).
-- **OAuth**: GitHub OAuth App with `state` stored server-side for 10 minutes.
+- **OAuth**: GitHub OAuth App with `state` stored server-side for 10 minutes; both
+  authorize routes bind it to the browser with an `HttpOnly`/`SameSite=Lax`
+  cookie checked by the callback before the state is consumed.
 - **Token login**: one exported predicate, `tokenLoginEnabled = !oauthConfigured ||
   allowTokenLoginOnly`, decides both the `POST /auth/token` guard and the landing
   page's token form, so the page cannot hide a route that still answers.

@@ -23,6 +23,7 @@ import { parseStrategySections, strategyRefusal } from './strategy/bundle.js'
 import { strategyPage, type JobStrategyView } from './views/strategy.js'
 import { releaseReadinessPage } from './views/releaseReadiness.js'
 import { GithubOAuth } from './auth/github.js'
+import { clearOAuthStateBinding, issueOAuthStateBinding, oauthStateCookieMatches } from './auth/oauthBinding.js'
 import { oauthConfigured, tokenLoginEnabled } from './auth/login.js'
 import { isAdminRole, requireAdmin, requireApproved, requireSuperAdmin, requireViewer, Sessions, type Viewer } from './auth/session.js'
 import { dedupeRepoNames, instanceLimitRefusal, repoLimitRefusal, type LimitRefusal } from './lib/limits.js'
@@ -1345,6 +1346,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     }
     const state = randomToken(32)
     store.createOAuthState(sha256Hex(state), addMinutes(20), safeLocalPath(queryText(request, 'next'), '/dashboard'))
+    issueOAuthStateBinding(reply, config, state)
     return reply.redirect(oauth.authorizeUrl(state))
   })
 
@@ -1354,11 +1356,15 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!oauthConfigured(config)) return reply.redirect('/settings?error=' + encodeURIComponent('GitHub OAuth 未配置。'))
     const state = randomToken(32)
     store.createOAuthState(sha256Hex(state), addMinutes(20), safeLocalPath(queryText(request, 'next'), '/dashboard'))
+    issueOAuthStateBinding(reply, config, state)
     const scopes = [...new Set(`${config.github.scopes} repo`.split(/\s+/).filter(Boolean))].join(' ')
     return reply.redirect(oauth.authorizeUrl(state, scopes))
   })
 
   app.get('/auth/github/callback', async (request, reply) => {
+    // #1985: every callback outcome spends the binding cookie, including a
+    // refused or failed exchange; the state is checked before it is consumed.
+    clearOAuthStateBinding(reply)
     if (!limits.take('login', `callback:${rateLimitKey(request)}`)) return htmlPage(reply, 429, errorPage(config, request.viewer ?? null, 429, '请求过多', '请稍后再试。', request.locale))
     const query = request.query as Record<string, string | undefined>
     const code = query.code ?? ''
@@ -1375,6 +1381,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       ))
     }
     if (code === '' || state === '') return invalidLink()
+    if (!oauthStateCookieMatches(request, config, state)) return invalidLink()
     const oauthState = store.consumeOAuthState(sha256Hex(state))
     if (oauthState === undefined) return invalidLink()
     let profile
