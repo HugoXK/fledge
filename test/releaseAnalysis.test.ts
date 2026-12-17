@@ -74,8 +74,21 @@ function failedJob(id = 7, name = 'release') {
   return { id, name, status: 'completed', conclusion: 'failure', htmlUrl: `https://github.com/acme/widget/actions/runs/${String(RUN_ID)}/job/${String(id)}` }
 }
 
+async function analyzeLog(log: string) {
+  const { analyzeReleaseRun } = await analysisModule()
+  const minted: Minted = { token: '', revoked: 0 }
+  const fake = jobsClient({ jobs: [failedJob()], log })
+  return analyzeReleaseRun({
+    owner: OWNER,
+    name: NAME,
+    run: failedRun(),
+    mint: tokenSource(minted),
+    client: fake.client,
+  })
+}
+
 test('the analysis token is least-privilege and always revoked after the read', async () => {
-  const { ANALYSIS_TOKEN_PERMISSIONS, analyzeReleaseRun, mintAnalysisToken } = await analysisModule()
+  const { ANALYSIS_TOKEN_PERMISSIONS, analyzeReleaseRun, mintAnalysisToken, MAX_ANALYSIS_CHARS } = await analysisModule()
 
   const minted: Minted = { token: '', revoked: 0 }
   const seen: Array<Record<string, 'read'>> = []
@@ -115,6 +128,7 @@ test('the analysis token is least-privilege and always revoked after the read', 
     client: fake.client,
   })
   assert.equal(result.ok, true)
+  assert.ok(result.jobs.every((job) => job.excerpt.length <= MAX_ANALYSIS_CHARS), 'every excerpt stays within the character budget')
   assert.equal(result.tokenRevoked, true)
   assert.equal(minted.revoked, 2, 'the analysis revokes the token it minted')
 })
@@ -190,7 +204,7 @@ test('a running or green run is refused before any token is minted', async () =>
 })
 
 test('the excerpt is redacted before it is cut, keeps its exact line range, and never carries a fragment', async () => {
-  const { analyzeReleaseRun } = await analysisModule()
+  const { analyzeReleaseRun, MAX_ANALYSIS_CHARS } = await analysisModule()
 
   const before = Array.from({ length: 60 }, (_, index) => `line ${String(index + 1)} ordinary output`)
   const secretLine = `token ${SECRET} leaked by a step`
@@ -206,6 +220,7 @@ test('the excerpt is redacted before it is cut, keeps its exact line range, and 
   })
   assert.equal(result.ok, true)
   const job = result.jobs[0] as ReleaseAnalysisJob
+  assert.ok(job.excerpt.length <= MAX_ANALYSIS_CHARS, 'the character budget holds')
   assert.equal(job.totalLines, lines.length)
   assert.equal(job.lineEnd, lines.length, 'the range ends at the last log line')
   assert.equal(job.lineEnd - job.lineStart + 1, job.excerpt.split('\n').length, 'the range has exactly the lines the excerpt keeps')
@@ -217,7 +232,7 @@ test('the excerpt is redacted before it is cut, keeps its exact line range, and 
 })
 
 test('only failed jobs are analysed, and at most the two newest', async () => {
-  const { analyzeReleaseRun } = await analysisModule()
+  const { analyzeReleaseRun, MAX_ANALYSIS_CHARS } = await analysisModule()
 
   const minted: Minted = { token: '', revoked: 0 }
   const jobs = [
@@ -236,8 +251,95 @@ test('only failed jobs are analysed, and at most the two newest', async () => {
     client: fake.client,
   })
   assert.equal(result.ok, true)
+  assert.ok(result.jobs.every((job) => job.excerpt.length <= MAX_ANALYSIS_CHARS), 'every excerpt stays within the character budget')
   assert.deepEqual(result.jobs.map((job) => job.jobId), [2, 3], 'skipped and green jobs are not analysed, and the list is bounded')
   assert.equal(fake.calls.filter((call) => call.startsWith('log:')).length, 2)
+})
+
+test('#1968 an overlong single-line log is cut to the last 4000 characters without losing its physical range', async () => {
+  const { MAX_ANALYSIS_CHARS } = await analysisModule()
+  const result = await analyzeLog(`${'x'.repeat(4500)}FINAL-FAILURE`)
+  assert.equal(result.ok, true)
+  const job = result.jobs[0] as ReleaseAnalysisJob
+  assert.ok(job.excerpt.length <= MAX_ANALYSIS_CHARS)
+  assert.equal(job.excerpt.length, MAX_ANALYSIS_CHARS)
+  assert.ok(job.excerpt.endsWith('FINAL-FAILURE'), 'the tail, where the failure is, is kept')
+  assert.equal(job.excerpt.includes('\n'), false, 'the excerpt stays one physical line')
+  assert.equal(job.lineStart, 1)
+  assert.equal(job.lineEnd, 1)
+  assert.equal(job.totalLines, 1)
+  assert.equal(job.lineEnd - job.lineStart + 1, job.excerpt.split('\n').length)
+})
+
+test('#1968 a single line of exactly the character budget is kept whole', async () => {
+  const { MAX_ANALYSIS_CHARS } = await analysisModule()
+  const line = 'z'.repeat(MAX_ANALYSIS_CHARS)
+  const result = await analyzeLog(line)
+  assert.equal(result.ok, true)
+  const job = result.jobs[0] as ReleaseAnalysisJob
+  assert.ok(job.excerpt.length <= MAX_ANALYSIS_CHARS)
+  assert.equal(job.excerpt, line)
+  assert.equal(job.excerpt.length, MAX_ANALYSIS_CHARS)
+  assert.equal(job.lineStart, 1)
+  assert.equal(job.lineEnd, 1)
+  assert.equal(job.totalLines, 1)
+})
+
+test('#1968 a single line one character over the budget keeps only its tail', async () => {
+  const { MAX_ANALYSIS_CHARS } = await analysisModule()
+  const line = `DROP-FIRST-${'q'.repeat(3990)}`
+  assert.equal(line.length, MAX_ANALYSIS_CHARS + 1)
+  const result = await analyzeLog(line)
+  assert.equal(result.ok, true)
+  const job = result.jobs[0] as ReleaseAnalysisJob
+  assert.ok(job.excerpt.length <= MAX_ANALYSIS_CHARS)
+  assert.equal(job.excerpt.length, MAX_ANALYSIS_CHARS)
+  assert.equal(job.excerpt, line.slice(-MAX_ANALYSIS_CHARS))
+  assert.equal(job.lineStart, 1)
+  assert.equal(job.lineEnd, 1)
+  assert.equal(job.totalLines, 1)
+  assert.equal(job.lineEnd - job.lineStart + 1, job.excerpt.split('\n').length)
+})
+
+test('#1968 two lines over the budget still keep only the last physical line', async () => {
+  const { MAX_ANALYSIS_CHARS } = await analysisModule()
+  const first = 'a'.repeat(2500)
+  const second = 'b'.repeat(2500)
+  const result = await analyzeLog(`${first}\n${second}`)
+  assert.equal(result.ok, true)
+  const job = result.jobs[0] as ReleaseAnalysisJob
+  assert.ok(job.excerpt.length <= MAX_ANALYSIS_CHARS)
+  assert.equal(job.excerpt, second)
+  assert.equal(job.lineStart, 2)
+  assert.equal(job.lineEnd, 2)
+  assert.equal(job.totalLines, 2)
+  assert.equal(job.lineEnd - job.lineStart + 1, job.excerpt.split('\n').length)
+})
+
+test('#1968 redaction runs before an overlong line is truncated', async () => {
+  const { MAX_ANALYSIS_CHARS } = await analysisModule()
+  // The token straddles the cut boundary: truncating first would leave an
+  // unrecognisable fragment of it in the excerpt that redaction could not see.
+  const line = `${'x'.repeat(110)}${SECRET} ${'y'.repeat(3962)}FINAL-FAILURE`
+  assert.ok(line.length > MAX_ANALYSIS_CHARS)
+  const result = await analyzeLog(line)
+  assert.equal(result.ok, true)
+  const job = result.jobs[0] as ReleaseAnalysisJob
+  assert.ok(job.excerpt.length <= MAX_ANALYSIS_CHARS)
+  assert.equal(job.excerpt.length, MAX_ANALYSIS_CHARS)
+  assert.ok(job.excerpt.endsWith('FINAL-FAILURE'))
+  assert.ok(!job.excerpt.includes(SECRET), 'the token never reaches the excerpt')
+  assert.ok(!job.excerpt.includes(SECRET.slice(0, 20)), 'not even a fragment of it survives the cut')
+  assert.match(job.excerpt, /\[redacted-github-token\]/)
+  assert.equal(job.lineStart, 1)
+  assert.equal(job.lineEnd, 1)
+  assert.equal(job.totalLines, 1)
+})
+
+test('#1968 an empty log still refuses instead of storing an empty excerpt', async () => {
+  const result = await analyzeLog('\n\n')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'log_unreadable')
 })
 
 test('storing an analysis never decides release state', () => {

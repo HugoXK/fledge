@@ -125,11 +125,18 @@ function tailRange(redactedText: string): { lineStart: number; lineEnd: number; 
     chars = next
     start -= 1
   }
+  let excerpt = lines.slice(start).join('\n')
+  if (excerpt.length > MAX_ANALYSIS_CHARS) {
+    // #1968: the loop only admits an earlier line when the budget allows it,
+    // so an over-budget excerpt is a single trailing line that is too long by
+    // itself. Keep its tail, as the tail window does: the failure is at the end.
+    excerpt = excerpt.slice(-MAX_ANALYSIS_CHARS)
+  }
   return {
     lineStart: start + 1,
     lineEnd: totalLines,
     totalLines,
-    excerpt: lines.slice(start).join('\n'),
+    excerpt,
   }
 }
 
