@@ -368,7 +368,7 @@ test('#1993: listOpenPullRequests keeps an empty list, and a two-entry page in o
   }
 })
 
-test('#1889: all 21 could-not-be-mapped constructions carry reason unmappable', async () => {
+test('#1889: all 28 could-not-be-mapped constructions carry reason unmappable', async () => {
   const { readFile } = await import('node:fs/promises')
   const source = await readFile(new URL('../src/repos/github.ts', import.meta.url), 'utf8')
   // The five-card bundle moved the entry-level refusals into a helper to keep
@@ -376,8 +376,9 @@ test('#1889: all 21 could-not-be-mapped constructions carry reason unmappable', 
   // does not exist, so the old 15 sites are all the scan can see.
   const helpers = await readFile(new URL('../src/repos/listEntries.ts', import.meta.url), 'utf8').catch(() => '')
   const lines = `${source}\n${helpers}`.split('\n').filter((line) => line.includes('could not be mapped'))
-  // #2029 adds the tag-list per-entry refusal as the twenty-first site.
-  assert.equal(lines.length, 21, 'the five-card repos bundle adds five sites to the #1889 contract; #2029 adds the tag entry refusal')
+  // #2029 adds the tag-list per-entry refusal as the twenty-first site; the
+  // #2030/#2031/#2032/#2033/#2035 entry-validation bundle adds seven more.
+  assert.equal(lines.length, 28, 'the #2030/#2031/#2032/#2033/#2035 entry-validation bundle adds seven sites to the #1889 contract; #2029 adds the tag entry refusal')
   for (const line of lines) {
     assert.match(line, /['"]unmappable['"]/, `unmappable throw without the reason tag: ${line.trim()}`)
   }

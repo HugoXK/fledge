@@ -22,12 +22,64 @@ export interface OpenPullRequestEntry {
   base?: { ref?: string }
 }
 
+export interface InstallationEntry {
+  id: number
+}
+
+export interface ReviewEntry {
+  state: string
+  user?: { login?: string | null } | null
+  submitted_at?: string | null
+}
+
+export interface CheckRunEntry {
+  name: string
+  status: string
+  conclusion?: string | null
+}
+
+export interface MergedPullRequestEntry {
+  number: number
+  html_url?: string
+  title?: string
+  body?: string | null
+  head?: { ref?: string }
+  base?: { ref?: string }
+  merged_at?: string | null
+  updated_at?: string | null
+  merge_commit_sha?: string | null
+  labels?: Array<{ name?: string }>
+}
+
+export interface PullRequestFileEntry {
+  filename: string
+  status?: string
+  additions?: number
+  deletions?: number
+  patch?: string
+}
+
+export interface DirectoryEntry {
+  name: string
+  type: string
+  path?: string
+  sha?: string
+}
+
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return isPositiveInteger(value) && value <= Number.MAX_SAFE_INTEGER
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 export function requireWorkflowJobEntry(value: unknown, runId: number, page: number): WorkflowJobEntry {
@@ -60,6 +112,75 @@ export function requireRecentCommitEntry(value: unknown): { sha: string; message
     throw new GithubError(500, 'recent commit list page 1 could not be mapped; refusing to read a short history as none', 'unmappable')
   }
   return { sha: entry.sha, message: entry.commit.message }
+}
+
+export function requireInstallationEntry(value: unknown, page: number): InstallationEntry {
+  if (!isPlainObject(value) || !isPositiveSafeInteger(value.id)) {
+    throw new GithubError(500, `user installation list page ${page} could not be mapped; ownership cannot be answered from a short read`, 'unmappable')
+  }
+  return { id: value.id }
+}
+
+function isReviewAccount(value: Record<string, unknown>): boolean {
+  if (value.user !== undefined && value.user !== null) {
+    if (!isPlainObject(value.user)) return false
+    if (value.user.login !== undefined && value.user.login !== null && typeof value.user.login !== 'string') return false
+  }
+  return value.submitted_at === undefined || value.submitted_at === null || typeof value.submitted_at === 'string'
+}
+
+export function requireReviewEntry(value: unknown, page: number): ReviewEntry {
+  if (!isPlainObject(value) || typeof value.state !== 'string' || value.state === '' || !isReviewAccount(value)) {
+    throw new GithubError(500, `review list page ${page} could not be mapped; refusing to read a malformed verdict as a comment`, 'unmappable')
+  }
+  return value as unknown as ReviewEntry
+}
+
+export function requireCheckRunEntry(value: unknown, page: number): CheckRunEntry {
+  if (
+    !isPlainObject(value)
+    || typeof value.name !== 'string' || value.name === ''
+    || typeof value.status !== 'string' || value.status === ''
+    || (value.conclusion !== undefined && value.conclusion !== null && typeof value.conclusion !== 'string')
+  ) {
+    throw new GithubError(500, `check run list page ${page} could not be mapped; the merge gate cannot read a malformed run`, 'unmappable')
+  }
+  return value as unknown as CheckRunEntry
+}
+
+export function requireMergedPullRequestEntry(value: unknown, page: number): MergedPullRequestEntry {
+  if (!isPlainObject(value) || !isPositiveSafeInteger(value.number)) {
+    throw new GithubError(500, `merged pull request history page ${page} could not be mapped; refusing to drop a pull request from the history`, 'unmappable')
+  }
+  return value as unknown as MergedPullRequestEntry
+}
+
+export function requireMergedPullRequestSinceEntry(value: unknown, page: number): MergedPullRequestEntry {
+  if (!isPlainObject(value) || !isPositiveSafeInteger(value.number)) {
+    throw new GithubError(500, `merged pull request list page ${page} could not be mapped; refusing to report a short window as complete`, 'unmappable')
+  }
+  return value as unknown as MergedPullRequestEntry
+}
+
+export function requirePullRequestFileEntry(value: unknown, page: number): PullRequestFileEntry {
+  if (
+    !isPlainObject(value)
+    || typeof value.filename !== 'string' || value.filename === ''
+    || (value.status !== undefined && (typeof value.status !== 'string' || value.status === ''))
+    || (value.additions !== undefined && !isNonNegativeSafeInteger(value.additions))
+    || (value.deletions !== undefined && !isNonNegativeSafeInteger(value.deletions))
+    || (value.patch !== undefined && typeof value.patch !== 'string')
+  ) {
+    throw new GithubError(500, `pull request file list page ${page} could not be mapped; refusing to drop a file from the list`, 'unmappable')
+  }
+  return value as unknown as PullRequestFileEntry
+}
+
+export function requireDirectoryEntry(value: unknown, path: string): DirectoryEntry {
+  if (!isPlainObject(value) || typeof value.name !== 'string' || value.name === '' || typeof value.type !== 'string' || value.type === '') {
+    throw new GithubError(500, `directory ${path} could not be mapped; refusing to drop an entry from the listing`, 'unmappable')
+  }
+  return value as unknown as DirectoryEntry
 }
 
 export function requireTagEntry(value: unknown, page: number): { name: string; sha: string } {
