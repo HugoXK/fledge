@@ -368,7 +368,7 @@ test('#1993: listOpenPullRequests keeps an empty list, and a two-entry page in o
   }
 })
 
-test('#1889: all 37 could-not-be-mapped constructions carry reason unmappable', async () => {
+test('#1889: all 44 could-not-be-mapped constructions carry reason unmappable', async () => {
   const { readFile } = await import('node:fs/promises')
   const source = await readFile(new URL('../src/repos/github.ts', import.meta.url), 'utf8')
   // The entry-validation bundles moved their refusals into helper modules to
@@ -382,8 +382,11 @@ test('#1889: all 37 could-not-be-mapped constructions carry reason unmappable', 
   // #2030/#2031/#2032/#2033/#2035 entry-validation bundle adds seven more; the
   // #2039/#2042/#2045/#2046/#2050 repos bundle adds six payload-guard sites; the
   // #2051/#2052/#2053/#2054/#2060 bundle adds three and moves the #1887 and
-  // #1888 refusals into payloads.ts beside their mappers.
-  assert.equal(lines.length, 37, 'the #2051/#2052/#2053/#2054/#2060 bundle adds three mapped-refusal sites to the #1889 contract')
+  // #1888 refusals into payloads.ts beside their mappers. This repos bundle
+  // (#2036, #2037, #2038, #2043, #2044) adds seven more: viewer identity, the two
+  // installation entry points in listEntries.ts, and the release, merge, branch
+  // and file mappers in payloads.ts.
+  assert.equal(lines.length, 44, 'the #2039/#2042/#2045/#2046/#2050 and #2051/#2052/#2053/#2054/#2060 bundles plus this repos bundle each add mapped-refusal sites to the #1889 contract')
   for (const line of lines) {
     assert.match(line, /['"]unmappable['"]/, `unmappable throw without the reason tag: ${line.trim()}`)
   }
