@@ -1960,7 +1960,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       timezone: String(body.timezone ?? '').trim(),
       start_at: String(body.start_at ?? '').trim(),
       end_at: String(body.end_at ?? '').trim(),
-    }, Date.now(), t)
+    }, Date.now(), t, request.body) // #2005: raw body, before form filtering
     if (!parsed.ok) return reply.redirect(`${back}?refused=${encodeURIComponent(parsed.reason)}`)
     const schedule = parsed.request.schedule
     const existing = store.scheduleForRepo(repo.id)
@@ -1968,17 +1968,6 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // schedule a person saves, not a column only a migration could write. `skip`
     // is the default and an empty grace field means no bound, so a form that
     // predates these fields keeps the behaviour it had.
-    // #2005: only the two policies and the legacy omitted/empty field are
-    // accepted; anything else names the field and writes nothing. Read the
-    // parsed body before `form` drops repeated or non-string values: a
-    // malformed field is not an omitted one.
-    const rawMisfire = request.body !== null && typeof request.body === 'object' && Object.hasOwn(request.body, 'misfire')
-      ? (request.body as Record<string, unknown>).misfire
-      : undefined
-    if (rawMisfire !== undefined && (typeof rawMisfire !== 'string' || (rawMisfire !== '' && rawMisfire !== 'skip' && rawMisfire !== 'once'))) {
-      return reply.redirect(`${back}?refused=${encodeURIComponent(t('错过时的处理方式只能是跳过或补一次。', 'The misfire policy must be either skip or catch up once.'))}`)
-    }
-    const misfire = rawMisfire === 'once' ? 'once' : 'skip'
     const graceRaw = String(body.grace ?? '').trim()
     const graceMinutes = graceRaw === '' ? null : Number(graceRaw)
     // #1053: the sentence below says integer, so a fractional field is refused
@@ -2008,7 +1997,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       timezone: schedule.kind === 'cron' ? schedule.timezone : null,
       startAt: schedule.startAt,
       endAt: schedule.endAt,
-      misfire,
+      misfire: parsed.misfire,
       graceMs: graceMinutes === null ? null : Math.round(graceMinutes) * 60_000,
       dailyRuns: parsedDailyRuns.dailyRuns,
     })

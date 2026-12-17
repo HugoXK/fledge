@@ -41,7 +41,9 @@ export interface PreviewRequest {
   count: number
 }
 
-export type PreviewQuery = { ok: true; request: PreviewRequest } | { ok: false; reason: string }
+export type PreviewQuery =
+  | { ok: true; request: PreviewRequest; misfire: 'skip' | 'once' }
+  | { ok: false; reason: string }
 
 export type PreviewResult =
   | { ok: true; schedule: Schedule; from: string; count: number; times: PreviewTime[]; truncated: boolean }
@@ -254,9 +256,11 @@ function modeSchedule(mode: string, query: Record<string, string | undefined>, t
  * `cron` XOR `every` (legacy) or a friendly `mode` that builds one of them,
  * an IANA `timezone` for cron only, ISO `start_at`/`end_at`/`from` with an
  * offset, and `count` in 1..20. `now` is the default `from`, so the result is a
- * pure function of its arguments.
+ * pure function of its arguments. The fourth argument is the raw request body:
+ * its `misfire` field is read before the form filter drops a repeated or
+ * non-string value.
  */
-export function parsePreviewQuery(query: Record<string, string | undefined>, now: number, t: Translate = ENGLISH): PreviewQuery {
+export function parsePreviewQuery(query: Record<string, string | undefined>, now: number, t: Translate = ENGLISH, rawBody: unknown = undefined): PreviewQuery {
   const requestedMode = (query.mode ?? '').trim()
   let cron = (query.cron ?? '').trim()
   let every = (query.every ?? '').trim()
@@ -312,6 +316,20 @@ export function parsePreviewQuery(query: Record<string, string | undefined>, now
     count = parsed.count
   }
 
+  let misfire: 'skip' | 'once' = 'skip'
+  const misfireValue = rawBody !== null && typeof rawBody === 'object' && Object.hasOwn(rawBody, 'misfire')
+    ? (rawBody as Record<string, unknown>).misfire
+    : undefined
+  if (misfireValue !== undefined && misfireValue !== '') {
+    if (misfireValue !== 'skip' && misfireValue !== 'once') {
+      return refuse(t(
+        '错过时的处理方式只能是跳过或补一次。',
+        'The misfire policy must be either skip or catch up once.',
+      ))
+    }
+    misfire = misfireValue === 'once' ? 'once' : 'skip'
+  }
+
   if (every !== '') {
     // An interval is absolute time; it has no zone. Accepting one silently is how
     // a maintainer comes to believe a 24-hour interval follows Asia/Shanghai.
@@ -325,12 +343,12 @@ export function parsePreviewQuery(query: Record<string, string | undefined>, now
     if (!parsedEvery.ok) return parsedEvery
     const parsed = parseSchedule({ everyMs: parsedEvery.everyMs, startAt, endAt }, t)
     if (!parsed.ok) return refuse(parsed.reason)
-    return { ok: true, request: { schedule: parsed.schedule, from, count } }
+    return { ok: true, request: { schedule: parsed.schedule, from, count }, misfire }
   }
 
   const parsed = parseSchedule({ cron, timezone, startAt, endAt }, t)
   if (!parsed.ok) return refuse(parsed.reason)
-  return { ok: true, request: { schedule: parsed.schedule, from, count } }
+  return { ok: true, request: { schedule: parsed.schedule, from, count }, misfire }
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>()
