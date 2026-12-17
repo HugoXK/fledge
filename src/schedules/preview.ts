@@ -12,7 +12,7 @@
 // and would otherwise be shown a local-looking time that is not bound to a zone.
 
 import type { Translate } from '../i18n.js'
-import { nextOccurrence, parseSchedule, type Schedule, type WallTime } from './next.js'
+import { nextOccurrence, parseSchedule, type NextOccurrence, type Schedule, type WallTime } from './next.js'
 
 const ENGLISH: Translate = (_zh, en) => en
 const MAX_COUNT = 20
@@ -378,7 +378,20 @@ export function previewSchedule(request: PreviewRequest, t: Translate = ENGLISH)
   const times: PreviewTime[] = []
   let cursor = request.from
   for (let index = 0; index < count; index += 1) {
-    const occurrence = nextOccurrence(schedule, cursor)
+    let occurrence: NextOccurrence
+    try {
+      occurrence = nextOccurrence(schedule, cursor)
+    } catch (error) {
+      // #2017: at the Date ceiling a cron occurrence computes a non-finite
+      // probe inside the planner. The planner still owns the wall-clock rules;
+      // this surface turns that unrepresentable instant into the same refusal
+      // as the interval path instead of letting the route answer 500.
+      if (!(error instanceof RangeError)) throw error
+      return refuse(t(
+        '预览时刻超出可表示的时间范围',
+        'The preview instant is outside the representable time range',
+      ))
+    }
     if (occurrence.at === null) break
     const at = occurrence.at
     // #2017: the planner can step one interval past the Date ceiling, but the

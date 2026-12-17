@@ -1181,7 +1181,8 @@ and a skipped check never read the same. The writer of that field is the drill's
   whole minutes only (#1053): a fractional `grace` is refused with the sentence
   beside the field instead of being rounded, so a save never rewrites the bound
   the person typed. A `misfire` value other than `skip`, `once`, or an
-  omitted/empty field is likewise refused, so a save never silently rewrites the
+  omitted/empty string is likewise refused — including a repeated form field or
+  a JSON number, boolean or array — so a save never silently rewrites the
   policy (#2005).
   Reviews keep their own cadence (`review_interval_minutes`): this switches the work loop
   only.

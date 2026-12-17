@@ -423,6 +423,9 @@ test('a version id must be a non-empty string before any host call', async () =>
     [{ id: '' }],
     [{ id: '   ' }],
     [{ id: 42 } as unknown as ShadowVersion],
+    [null as unknown as ShadowVersion],
+    [undefined as unknown as ShadowVersion],
+    ['v1' as unknown as ShadowVersion],
   ]
   for (const versions of malformed) {
     const base = createMockShadowHost()

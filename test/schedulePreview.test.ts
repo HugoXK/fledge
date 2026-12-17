@@ -634,6 +634,50 @@ test('the JSON preview returns a 400 for an occurrence beyond the Date range', a
   }
 })
 
+test('a cron preview occurrence beyond the Date range is refused, not thrown', async () => {
+  const { previewSchedule } = await import('../src/schedules/preview.js')
+  const { parseSchedule } = await import('../src/schedules/next.js')
+  const schedule = parseSchedule({ cron: '0 9 * * *', timezone: 'UTC' })
+  assert.equal(schedule.ok, true)
+  if (!schedule.ok) return
+  const result = previewSchedule({ schedule: schedule.schedule, from: 8_640_000_000_000_000, count: 1 })
+  assert.equal(result.ok, false, 'a cron occurrence beyond the representable range is a refusal, not a RangeError')
+  if (!result.ok) assert.match(result.reason, /time range|时间范围/)
+})
+
+test('the JSON preview returns a 400 for a cron occurrence beyond the Date range', async () => {
+  const { built, cookie } = await fixture()
+  try {
+    const response = await built.app.inject({
+      method: 'GET',
+      url: previewUrl({ cron: '0 9 * * *', timezone: 'UTC', from: '+275760-09-13T00:00:00Z', count: '1' }),
+      headers: { cookie },
+    })
+    assert.equal(response.statusCode, 400)
+    const body = response.json() as { error?: string }
+    assert.ok(typeof body.error === 'string' && body.error.length > 0, 'the refusal carries an error')
+    assert.match(body.error, /time range|时间范围/)
+  } finally {
+    await built.close()
+  }
+})
+
+test('the schedule page returns a 400 for a cron occurrence beyond the Date range', async () => {
+  const { built, cookie } = await fixture()
+  try {
+    const query = new URLSearchParams({ cron: '0 9 * * *', timezone: 'UTC', from: '+275760-09-13T00:00:00Z', count: '1' })
+    const response = await built.app.inject({
+      method: 'GET',
+      url: `/schedule?${query.toString()}`,
+      headers: { cookie },
+    })
+    assert.equal(response.statusCode, 400)
+    assert.match(response.body, /time range|时间范围/)
+  } finally {
+    await built.close()
+  }
+})
+
 test('the last two representable preview instants are still returned', async () => {
   const { built, cookie } = await fixture()
   try {

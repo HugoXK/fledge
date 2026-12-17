@@ -279,6 +279,71 @@ test('an unknown misfire policy is refused by the console and writes nothing', a
   }
 })
 
+test('a repeated misfire form field is refused and writes nothing', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'misfire-repeated', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_misfire_repeated', userId: user.id, owner: 'o', name: 'misfire-repeated',
+      defaultBranch: 'main', tokenEnc: 'x', permission: 'admin',
+      repoRole: 'developer', goal: 'fix bugs', autoIterate: true, intervalMinutes: 1440,
+    })
+    const session = sessionFor(built, user)
+    const payload = new URLSearchParams()
+    payload.set('csrf', session.csrf)
+    payload.set('every', '15m')
+    payload.append('misfire', 'bogus')
+    payload.append('misfire', 'once')
+    const response = await built.app.inject({
+      method: 'POST',
+      url: `/repos/${repo.id}/schedule`,
+      headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: payload.toString(),
+    })
+    assert.equal(response.statusCode, 302)
+    const location = String(response.headers.location)
+    assert.match(location, /refused=/, 'a repeated misfire field is refused')
+    assert.doesNotMatch(location, /saved=1/, 'a repeated misfire field is not saved')
+    assert.equal(store.scheduleForRepo(repo.id), undefined, 'a repeated misfire field writes no schedule')
+    assert.equal(scheduleSavedAudits(store), 0, 'a repeated misfire field writes no audit')
+  } finally {
+    await built.close()
+  }
+})
+
+test('a non-string JSON misfire value is refused and writes nothing', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'misfire-non-string', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_misfire_non_string', userId: user.id, owner: 'o', name: 'misfire-non-string',
+      defaultBranch: 'main', tokenEnc: 'x', permission: 'admin',
+      repoRole: 'developer', goal: 'fix bugs', autoIterate: true, intervalMinutes: 1440,
+    })
+    const session = sessionFor(built, user)
+    for (const misfire of [1, true, ['once', 'skip']] as unknown[]) {
+      const response = await built.app.inject({
+        method: 'POST',
+        url: `/repos/${repo.id}/schedule`,
+        headers: { cookie: session.cookie, 'content-type': 'application/json' },
+        payload: JSON.stringify({ csrf: session.csrf, every: '15m', misfire }),
+      })
+      assert.equal(response.statusCode, 302)
+      const location = String(response.headers.location)
+      assert.match(location, /refused=/, `${JSON.stringify(misfire)} is refused`)
+      assert.doesNotMatch(location, /saved=1/, `${JSON.stringify(misfire)} is not saved`)
+      assert.equal(store.scheduleForRepo(repo.id), undefined, `${JSON.stringify(misfire)} writes no schedule`)
+      assert.equal(scheduleSavedAudits(store), 0, `${JSON.stringify(misfire)} writes no audit`)
+    }
+  } finally {
+    await built.close()
+  }
+})
+
 test('a refused misfire leaves an existing schedule byte-identical', async () => {
   const config = testConfig()
   const store = new Store(':memory:')

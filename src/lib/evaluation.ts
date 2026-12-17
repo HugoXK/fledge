@@ -450,6 +450,10 @@ export async function runShadow(
   // or repeated id cannot be scored honestly; fail closed before any host call.
   const seenVersions = new Set<string>()
   for (const version of versions) {
+    const candidate: unknown = version
+    if (candidate === null || typeof candidate !== 'object') {
+      return { ok: false, code: 'MALFORMED_VERSIONS', detail: 'version entry is not an object' }
+    }
     if (typeof version.id !== 'string' || version.id.trim() === '') {
       return { ok: false, code: 'MALFORMED_VERSIONS', detail: 'empty version id' }
     }
