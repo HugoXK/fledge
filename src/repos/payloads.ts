@@ -29,7 +29,7 @@ export interface WorkflowRunPayload {
 
 export interface WorkflowRunListPayload {
   total_count?: number
-  workflow_runs?: WorkflowRunPayload[]
+  workflow_runs?: Array<WorkflowRunPayload | null>
 }
 
 export interface ReleasePayload {

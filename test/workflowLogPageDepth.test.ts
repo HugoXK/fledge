@@ -125,3 +125,28 @@ test('the GitHub client itself reads the third jobs page for the intake', async 
     await api.close()
   }
 })
+
+// #1971: a failed job that loses its id used to disappear, so the intake could
+// record `no_failed_job` from a list that still contained the failure.
+test('#1971 a malformed job entry records an unreadable list, not no_failed_job', async () => {
+  const api = await startFakeServer((request, response) => {
+    if ((request.url ?? '').includes(`/actions/runs/${RUN}/jobs`)) {
+      return json(response, 200, {
+        total_count: 2,
+        jobs: [
+          { id: 1, name: 'build', conclusion: 'success' },
+          { name: 'deploy', conclusion: 'failure' },
+        ],
+      })
+    }
+    json(response, 404, { message: 'not found' })
+  })
+  try {
+    const result = await fetchFailureLog(new GithubClient('test-token', api.url), 'o', 'w', RUN)
+    assert.equal(result.excerpt, null)
+    assert.match(result.error ?? '', /could not be mapped/)
+    assert.notEqual(result.error, 'no_failed_job')
+  } finally {
+    await api.close()
+  }
+})

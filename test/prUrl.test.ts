@@ -117,3 +117,9 @@ test('#1862: a digit-shaped segment that is not a plain number keeps its own ref
     assert.match(parsed.reason, /is not HugoXK\/fledge\/pull\/<number>/)
   }
 })
+
+test('#1993: the web origin of the default API base is github.com', async () => {
+  const module = await import('../src/jobs/prUrl.js')
+  const webOriginOf = (module as unknown as { webOriginOf?: (apiBase: string) => string | undefined }).webOriginOf
+  assert.equal(webOriginOf?.('https://api.github.com'), 'https://github.com', 'the fallback for a missing html_url must not keep the api. label')
+})

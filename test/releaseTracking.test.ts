@@ -47,8 +47,8 @@ function job(name: string, conclusion: string | null, status = 'completed') {
 }
 
 interface HarnessOptions {
-  runs?: Array<ReturnType<typeof run>>
-  jobs?: Array<ReturnType<typeof job>>
+  runs?: Array<Record<string, unknown>>
+  jobs?: Array<Record<string, unknown>>
   release?: Record<string, unknown> | null
   createStatus?: number
   raceRelease?: Record<string, unknown>
@@ -134,6 +134,159 @@ test('#1755 a job list that fills the third page is refused instead of called gr
       'a full third page means another page may exist; the run cannot be called green',
     )
     assert.equal(outrun.calls.filter((call) => call.method === 'POST').length, 0, 'no draft is prepared from a truncated list')
+  } finally {
+    await outrun.close()
+  }
+})
+
+test('#1971 a job entry without a positive integer id is refused, not dropped', async () => {
+  for (const malformed of [
+    { name: 'deploy', status: 'completed', conclusion: 'failure' },
+    { id: 0, name: 'deploy', status: 'completed', conclusion: 'failure' },
+    { id: -1, name: 'deploy', status: 'completed', conclusion: 'failure' },
+    { id: 1.5, name: 'deploy', status: 'completed', conclusion: 'failure' },
+    { id: '7', name: 'deploy', status: 'completed', conclusion: 'failure' },
+    { id: null, name: 'deploy', status: 'completed', conclusion: 'failure' },
+  ]) {
+    const outrun = await harness({ jobs: [job('build', 'success'), malformed] })
+    try {
+      await assert.rejects(
+        () => outrun.client.listWorkflowJobs('o', 'r', 123),
+        (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable'
+          && /workflow run 123 job list page 1/.test(error.message) && /could not be mapped/.test(error.message),
+        `job ${JSON.stringify(malformed)} must refuse the list`,
+      )
+    } finally {
+      await outrun.close()
+    }
+  }
+})
+
+test('#1971 a job entry with a valid id keeps its defaults and an empty page is complete', async () => {
+  const outrun = await harness({ jobs: [{ id: 1 }, { id: 2, name: 'build', status: 'completed', conclusion: 'success' }] })
+  try {
+    assert.deepEqual(await outrun.client.listWorkflowJobs('o', 'r', 123), {
+      jobs: [
+        { id: 1, name: 'job', status: 'unknown', conclusion: null, htmlUrl: '' },
+        { id: 2, name: 'build', status: 'completed', conclusion: 'success', htmlUrl: '' },
+      ],
+      complete: true,
+    })
+  } finally {
+    await outrun.close()
+  }
+  const empty = await harness({ jobs: [] })
+  try {
+    assert.deepEqual(await empty.client.listWorkflowJobs('o', 'r', 123), { jobs: [], complete: true })
+  } finally {
+    await empty.close()
+  }
+})
+
+// #1971: a failed job that loses its id used to disappear from the list, so a
+// red run could read as all-green and still prepare a draft.
+test('#1971 reconcileRelease refuses a failed job that has no id and prepares no draft', async () => {
+  const outrun = await harness({
+    runs: [run()],
+    jobs: [job('build', 'success'), { name: 'deploy', status: 'completed', conclusion: 'failure' }],
+  })
+  try {
+    await assert.rejects(
+      () => reconcileRelease(outrun.client, input()),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable',
+      'a failed job without an id must not be dropped from the list',
+    )
+    assert.equal(outrun.calls.filter((call) => call.method === 'POST').length, 0, 'no draft is prepared from a list that dropped a failure')
+  } finally {
+    await outrun.close()
+  }
+})
+
+test('#1997 a workflow run entry without a valid id is refused before mapping', async () => {
+  for (const id of [undefined, null, 0, -1, 1.5, '7']) {
+    const outrun = await harness({ runs: [{ id, head_sha: TARGET, head_branch: TAG, path: '.github/workflows/release.yml' }] })
+    try {
+      await assert.rejects(
+        () => outrun.client.listWorkflowRunsForRef('o', 'r', TARGET),
+        (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable'
+          && /workflow run list page 1/.test(error.message) && /could not be mapped/.test(error.message),
+        `id ${JSON.stringify(id)} must refuse the list`,
+      )
+    } finally {
+      await outrun.close()
+    }
+  }
+})
+
+// #1997: a run without head_sha mapped to '' and was then removed by the ref
+// filter, so an unnameable run could read as "no run for this commit".
+test('#1997 a workflow run entry without a non-empty string head_sha is refused, not filtered away', async () => {
+  for (const headSha of [undefined, null, '', 123, {}, []]) {
+    const outrun = await harness({ runs: [{ id: 124, head_sha: headSha, head_branch: TAG, path: '.github/workflows/release.yml' }] })
+    try {
+      await assert.rejects(
+        () => outrun.client.listWorkflowRunsForRef('o', 'r', TARGET),
+        (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable'
+          && /workflow run list page 1/.test(error.message) && /could not be mapped/.test(error.message),
+        `head_sha ${JSON.stringify(headSha)} must refuse the list`,
+      )
+    } finally {
+      await outrun.close()
+    }
+  }
+})
+
+test('#1997 listWorkflowRunsForRef keeps valid runs, uses optional-field defaults, and filters other refs', async () => {
+  const outrun = await harness({
+    runs: [
+      run(),
+      { id: 124, head_sha: TARGET },
+      { id: 125, head_sha: 'b'.repeat(40), head_branch: 'other', path: '.github/workflows/other.yml' },
+    ],
+  })
+  try {
+    const listed = await outrun.client.listWorkflowRunsForRef('o', 'r', TARGET)
+    assert.deepEqual(listed.map((entry) => entry.id), [123, 124])
+    assert.deepEqual(listed[1], {
+      id: 124, name: null, path: null, status: 'unknown', conclusion: null,
+      headSha: TARGET, headBranch: null, runAttempt: 1, htmlUrl: '', event: '',
+    })
+  } finally {
+    await outrun.close()
+  }
+})
+
+test('#1997 reconcileRelease refuses a malformed run entry instead of reading run 0 jobs', async () => {
+  const outrun = await harness({
+    runs: [{ path: '.github/workflows/release.yml', status: 'completed', conclusion: 'success' }],
+    jobs: [job('build', 'success')],
+  })
+  try {
+    await assert.rejects(
+      () => reconcileRelease(outrun.client, input()),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable',
+      'an unnameable run must be a failed read, not a missing run',
+    )
+    assert.equal(outrun.calls.filter((call) => /\/actions\/runs\/0\/jobs/.test(call.url)).length, 0, 'run 0 jobs are never requested')
+    assert.equal(outrun.calls.filter((call) => call.method === 'POST').length, 0, 'no draft is prepared from an unnameable run list')
+  } finally {
+    await outrun.close()
+  }
+})
+
+test('#1997 reconcileRelease refuses an id-less matching run before asking for its jobs', async () => {
+  const outrun = await harness({
+    runs: [{ path: '.github/workflows/release.yml', status: 'completed', conclusion: 'success', head_sha: TARGET, head_branch: TAG }],
+    jobs: [job('build', 'success')],
+  })
+  try {
+    await assert.rejects(
+      () => reconcileRelease(outrun.client, input()),
+      (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable',
+      'a matching run without an id must be refused while mapping the list',
+    )
+    assert.equal(outrun.calls.filter((call) => /\/actions\/runs\/0\/jobs/.test(call.url)).length, 0, 'the refused run id is never used for a job read')
+    assert.equal(outrun.calls.filter((call) => call.method === 'POST').length, 0, 'no draft is prepared from an id-less run')
   } finally {
     await outrun.close()
   }

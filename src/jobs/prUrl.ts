@@ -29,7 +29,7 @@ function originOf(value: string): string | undefined {
 // so `https://api.github.com` and `https://api.ghe.example.com/api/v3` map to
 // the hosts a browser would use. The API base is the fallback only for rows
 // written before the html_url columns existed.
-function webOriginOf(apiBase: string): string | undefined {
+export function webOriginOf(apiBase: string): string | undefined {
   const origin = originOf(apiBase)
   if (origin === undefined) return undefined
   const url = new URL(origin)

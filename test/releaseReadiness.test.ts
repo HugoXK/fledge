@@ -4,6 +4,7 @@ import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { encryptSecret } from '../src/lib/secrets.js'
+import { GithubError } from '../src/repos/github.js'
 import { planRelease } from '../src/releases/release.js'
 import { featureReason, readReleaseReadiness, releaseReadiness } from '../src/releases/readiness.js'
 import { releaseReadinessPage } from '../src/views/releaseReadiness.js'
@@ -118,6 +119,24 @@ test('an undetermined previous tag is no answer, not a first release', async () 
   }
   const view = await readReleaseReadiness(client as never, { owner: 'o', name: 'r', defaultBranch: 'main' })
   assert.equal(view, null)
+})
+
+// #1972: a full tenth tag page no longer resolves. The readiness read has no
+// catch around the tag walk, so the caller sees the refusal instead of the
+// confident "first release" a truncated list used to produce.
+test('#1972 a tag list that spends its page cap is no answer, not a first release', async () => {
+  const client = {
+    async getBranch() { return { name: 'main', sha: HEAD } },
+    async listTags() {
+      throw new GithubError(500, 'tag list is incomplete after 10 pages (1000 tags read); refusing to read a short list as the whole one', 'unmappable')
+    },
+    async compareCommits() { return { status: 'ahead', aheadBy: 3 } },
+  }
+  await assert.rejects(
+    () => readReleaseReadiness(client as never, { owner: 'o', name: 'r', defaultBranch: 'main' }),
+    (error: unknown) => error instanceof GithubError && error.status === 500 && error.reason === 'unmappable',
+    'the readiness read must not turn an incomplete tag list into a first release',
+  )
 })
 
 test('an incomplete merged-pull-request read is reported as incomplete, never as a smaller count', () => {
