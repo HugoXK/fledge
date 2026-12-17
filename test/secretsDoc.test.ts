@@ -127,3 +127,28 @@ test('the runbook names exactly the allowlist the scanner enforces', () => {
     assert.ok(existsSync(`${root}${entry.file}`), `${entry.file} is allowlisted but does not exist`)
   }
 })
+
+// #2026: docs/secrets.md still named three fixtures and "Three lines, not two"
+// after #59 had already corrected docs/security.md. The allowlist is the source
+// of truth: name exactly its entries, and do not cite the crypto comment line
+// as a whitelisted fixture.
+test('docs/secrets.md names exactly the allowlist the scanner enforces', () => {
+  const secrets = readFileSync(`${root}docs/secrets.md`, 'utf8')
+  const allowlist = JSON.parse(readFileSync(`${root}scripts/secret-scan-allowlist.json`, 'utf8')) as Array<{
+    file: string
+    line: number
+  }>
+  assert.ok(allowlist.length > 0, 'the allowlist must not be empty')
+  const paragraph = secrets.split('\n\n').find((block) => block.includes('secret-scan-allowlist.json'))
+  assert.ok(paragraph !== undefined, 'docs/secrets.md must describe the allowlist the scanner reads')
+  const named: string[] = []
+  let lastFile = ''
+  for (const token of paragraph.matchAll(/([A-Za-z0-9_./-]+\.test\.ts)|:(\d+)/g)) {
+    if (token[1] !== undefined) lastFile = token[1]
+    else if (lastFile !== '' && token[2] !== undefined) named.push(`${lastFile}:${token[2]}`)
+  }
+  const entries = allowlist.map((entry) => `${entry.file}:${entry.line}`)
+  assert.deepEqual(named.sort(), entries.sort(), 'docs/secrets.md must name exactly the entries scripts/secret-scan-allowlist.json carries')
+  assert.doesNotMatch(paragraph, /test\/crypto\.test\.ts:32/, 'the crypto comment line is not a whitelisted fixture')
+  assert.match(paragraph, /test\/crypto\.test\.ts[\s\S]*fragments/, 'the crypto fixtures are fragments and need no allowlist entry')
+})

@@ -297,8 +297,11 @@ Answers the caller's own jobs, newest first, as:
 - `limit` is `1`–`100`, default `50`. A value outside the range is clamped, and a
   value that is not a number takes the default; the page size is not an error.
 - `cursor` is the `id` of the last job in the previous page. The page boundary is
-  the sort order itself (`created_at DESC, id DESC`'s stable pair), so a job
+  the sort order itself (`created_at DESC, rowid DESC`'s stable pair): a job
   created between two requests cannot shift a row across pages or repeat one.
+  Ties in `created_at` are broken by SQLite's internal `rowid DESC` (not the
+  `job_…` `id`); the server resolves the opaque `cursor` back to that job's
+  `(created_at, rowid)` and continues the keyset from there.
   `next_cursor` is `null` on the last page.
 - A `cursor` that is not one of the caller's own job ids answers `400` with
   `error.type: invalid_cursor`; it is never resolved against another account.
