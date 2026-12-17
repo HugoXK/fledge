@@ -2990,9 +2990,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // anything, and the owner's maintainer role is the precondition.
   app.post('/repos/:id/releases/:releaseId/check', async (request, reply) => {
     const params = request.params as Record<string, string>
-    const { viewer, repo } = ownedRepo(request, String(params.id), true)
+    const { viewer, repo, role } = ownedRepo(request, String(params.id), true)
     const back = `/repos/${repo.id}?release=1`
-    if (repo.repo_role !== 'maintainer') {
+    // #1929: the acting member's role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') {
       return reply.redirect(`${back}&error=${encodeURIComponent('只有 maintainer 可以检查发布工作流。')}`)
     }
     const release = store.releaseById(String(params.releaseId))
@@ -3046,9 +3047,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // route never publishes, never reruns and never changes a release state.
   app.post('/repos/:id/releases/:releaseId/analyze', async (request, reply) => {
     const params = request.params as Record<string, string>
-    const { viewer, repo } = ownedRepo(request, String(params.id), true)
+    const { viewer, repo, role } = ownedRepo(request, String(params.id), true)
     const back = `/repos/${repo.id}?release=1`
-    if (repo.repo_role !== 'maintainer') {
+    // #1929: the acting member's role decides, never `repo.repo_role`.
+    if (role !== 'maintainer') {
       return reply.redirect(`${back}&error=${encodeURIComponent('只有 maintainer 可以分析发布运行。')}`)
     }
     const release = store.releaseById(String(params.releaseId))
@@ -7065,7 +7067,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       return
     }
     if (command === 'approve') {
-      if (repo.repo_role !== 'maintainer') {
+      // #1929: the commenter's acting role decides, never `repo.repo_role`.
+      // An unknown commenter is refused rather than resolved to the owner.
+      const commenter = store.userByLogin(source.actor)
+      if (commenter === undefined || actorRoleForRepo(store, commenter.id, repo) !== 'maintainer') {
         await reply('Only a maintainer can approve a plan.')
         return
       }
@@ -7077,7 +7082,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       // #634: the same function as the web form, so the columns and the audit name
       // are one record whichever door decided. The actor is the person who wrote
       // the command when Fledge knows them, not the repository owner.
-      const decider = store.userByLogin(source.actor)?.id ?? repo.user_id
+      const decider = commenter.id
       const outcome = decidePlan(store, {
         job: planDecisionJob(plan),
         decision: 'approve',

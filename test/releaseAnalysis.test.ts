@@ -473,3 +473,118 @@ test('a database written at schema 46 gains the analysis column and keeps its re
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// #1929: the analyze route authorizes by the acting member's role, never the
+// connection's `repo_role`. A developer member of a declared-maintainer
+// connection is refused before the run is read or a token is minted; the owner
+// of a NULL-role connection and a maintainer member of a developer-role
+// connection are not refused (they reach the existing installation refusal here
+// because this fixture has no App credentials).
+async function analyzeRoute(options: {
+  repoRole?: 'maintainer' | 'developer' | null
+  actor?: 'owner' | 'developer-member' | 'maintainer-member'
+}) {
+  const { buildApp } = await import('../src/app.js')
+  const { MockRunner } = await import('../src/jobs/mock.js')
+  const { encryptSecret } = await import('../src/lib/secrets.js')
+  const { MemoryMailer, flashOf, formBody, sessionFor, testConfig } = await import('./helpers.js')
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  const user = makeUser(store, { login: 'analysis-role-user', status: 'approved' })
+  const member = makeUser(store, { login: 'analysis-role-member', status: 'approved' })
+  const repoRole = options.repoRole === undefined ? 'maintainer' : options.repoRole
+  const repo = store.createRepo({
+    id: 'repo_analysis_role',
+    userId: user.id,
+    owner: 'o',
+    name: 'r',
+    defaultBranch: 'main',
+    tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey),
+    installationId: 11,
+    permission: 'admin',
+    ...(repoRole === null ? {} : { repoRole }),
+    autoMerge: false,
+    roleCheckedAt: new Date().toISOString(),
+    goal: '',
+    autoIterate: false,
+    intervalMinutes: 1440,
+  })
+  if (options.actor === 'developer-member' || options.actor === 'maintainer-member') {
+    store.addRepoMember({ repoId: repo.id, userId: member.id, role: options.actor === 'developer-member' ? 'developer' : 'maintainer', grantedBy: user.id })
+  }
+  const session = sessionFor(built, options.actor === 'developer-member' || options.actor === 'maintainer-member' ? member : user)
+  const recorded = store.recordRelease({
+    repoId: repo.id,
+    userId: user.id,
+    version: 'v1.0.2',
+    tagName: 'v1.0.2',
+    targetSha: 'a'.repeat(40),
+    tagObjectSha: 'e'.repeat(40),
+    previousTag: null,
+    actor: user.login,
+  })
+  if (recorded === undefined) throw new Error('the release row must exist for this test')
+  store.updateReleaseTracking(recorded.id, {
+    status: 'run_failed',
+    runId: '4242',
+    runAttempt: 1,
+    conclusion: 'failure',
+    workflowName: 'release',
+    draftReleaseId: null,
+    draftUrl: null,
+    externalReleaseId: null,
+    lastCheckedAt: new Date().toISOString(),
+  })
+  const response = await built.app.inject({
+    method: 'POST',
+    url: `/repos/${repo.id}/releases/${recorded.id}/analyze`,
+    headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    payload: formBody({ csrf: session.csrf }),
+  })
+  return {
+    store,
+    repo,
+    release: recorded,
+    response,
+    refusal: flashOf(response)?.error?.text ?? '',
+    close: async () => { await built.close() },
+  }
+}
+
+test('a developer member cannot analyze a release run on a declared-maintainer connection', async () => {
+  const r = await analyzeRoute({ repoRole: 'maintainer', actor: 'developer-member' })
+  try {
+    assert.equal(r.response.statusCode, 302)
+    assert.match(r.refusal, /只有 maintainer 可以分析发布运行/, 'the refusal is not the maintainer check')
+    const row = r.store.releaseById(r.release.id)
+    assert.equal(row?.analysis_json, null, 'a developer member stored an analysis')
+    assert.equal(row?.status, 'run_failed', 'a refused analysis changed release state')
+  } finally {
+    await r.close()
+  }
+})
+
+test('the owner is not refused by role when the connection has no chosen upstream role', async () => {
+  const r = await analyzeRoute({ repoRole: null, actor: 'owner' })
+  try {
+    assert.equal(r.response.statusCode, 302)
+    assert.doesNotMatch(r.refusal, /只有 maintainer 可以分析发布运行/, `the owner was refused by role: ${r.refusal}`)
+    assert.match(r.refusal, /ANALYSIS_READ_ONLY_TOKEN|read-only/, 'the owner did not reach the existing installation refusal')
+    assert.equal(r.store.releaseById(r.release.id)?.analysis_json, null)
+  } finally {
+    await r.close()
+  }
+})
+
+test('a maintainer member is not refused by role on a declared-developer connection', async () => {
+  const r = await analyzeRoute({ repoRole: 'developer', actor: 'maintainer-member' })
+  try {
+    assert.equal(r.response.statusCode, 302)
+    assert.doesNotMatch(r.refusal, /只有 maintainer 可以分析发布运行/, `a maintainer member was refused by role: ${r.refusal}`)
+    assert.match(r.refusal, /ANALYSIS_READ_ONLY_TOKEN|read-only/, 'a maintainer member did not reach the existing installation refusal')
+    assert.equal(r.store.releaseById(r.release.id)?.analysis_json, null)
+  } finally {
+    await r.close()
+  }
+})

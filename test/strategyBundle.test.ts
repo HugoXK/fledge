@@ -55,12 +55,14 @@ test('two candidates on different keys fuse, and two on the same key conflict cl
   assert.deepEqual(Object.keys(disjoint.ok === true ? disjoint.sections : {}).sort(), [...Object.keys(SECTIONS), 'template:bug'].sort())
 })
 
-async function harness() {
+async function harness(options: { repoRole?: 'maintainer' | 'developer' | null } = {}) {
   const config = testConfig()
   const store = new Store(':memory:')
   const built = await buildApp({ config, store, mailer: undefined, runner: new MockRunner(), startScheduler: false })
   const user = makeUser(store, { login: 'strategy-user', status: 'approved' })
   const other = makeUser(store, { login: 'strategy-other', status: 'approved' })
+  const member = makeUser(store, { login: 'strategy-member', status: 'approved' })
+  const repoRole = options.repoRole === undefined ? 'maintainer' : options.repoRole
   const repo = store.createRepo({
     id: 'repo_strategy',
     userId: user.id,
@@ -69,7 +71,7 @@ async function harness() {
     defaultBranch: 'main',
     tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey),
     permission: 'admin',
-    repoRole: 'maintainer',
+    ...(repoRole === null ? {} : { repoRole }),
     autoMerge: false,
     roleCheckedAt: new Date().toISOString(),
     goal: '',
@@ -99,7 +101,7 @@ async function harness() {
     headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
     payload: formBody({ csrf: session.csrf, base: '0', confirm: '1', ...values }),
   })
-  return { built, store, user, other, repo, foreign, session, page, freeze, close: async () => { await built.close() } }
+  return { built, store, user, other, member, repo, foreign, session, page, freeze, close: async () => { await built.close() } }
 }
 
 test('the strategy page shows the bundle version and hash a maintainer is on', async () => {
@@ -238,6 +240,44 @@ test('the page form freezes the current strategy and reports the new version', a
     assert.equal(pointers.stable, null)
     const page = await h.page(`/repos/${h.repo.id}/strategy`)
     assert.match(page.body, new RegExp(String(pointers.candidate?.hash ?? 'never').slice(0, 12)), 'the page does not show the bundle hash it is on')
+  } finally {
+    await h.close()
+  }
+})
+
+// #1929: the strategy freeze reads the acting member's role, never the
+// connection's `repo_role`. A developer member of a declared-maintainer
+// connection is refused (the #1914 fix already landed this route); the owner of
+// a connection whose upstream role was never chosen may freeze.
+test('a developer member cannot freeze the strategy on a declared-maintainer connection', async () => {
+  const h = await harness()
+  try {
+    h.store.addRepoMember({ repoId: h.repo.id, userId: h.member.id, role: 'developer', grantedBy: h.user.id })
+    const member = sessionFor(h.built, h.member)
+    const response = await h.built.app.inject({
+      method: 'POST',
+      url: `/repos/${h.repo.id}/strategy`,
+      headers: { cookie: member.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: formBody({ csrf: member.csrf, base: '0', confirm: '1' }),
+    })
+    assert.equal(response.statusCode, 302)
+    assert.match(flashOf(response)?.error?.text ?? '', /Only a maintainer of the upstream repository can freeze a strategy/)
+    assert.equal(h.store.strategyPointers(h.repo.id).candidate, null, 'a developer member froze a strategy candidate')
+    assert.equal(h.store.strategyBundle(h.repo.id, 1), undefined)
+  } finally {
+    await h.close()
+  }
+})
+
+test('the owner freezes the strategy when the connection has no chosen upstream role', async () => {
+  const h = await harness({ repoRole: null })
+  try {
+    const response = await h.freeze({ base: '0' })
+    assert.equal(response.statusCode, 302)
+    const flash = flashOf(response)
+    assert.match(`${flash?.outcome?.text ?? ''}${flash?.notice?.text ?? ''}`, /1/, `the owner was refused: ${flash?.error?.text ?? ''}`)
+    assert.equal(h.store.strategyPointers(h.repo.id).candidate?.version, 1)
+    assert.equal(h.store.strategyPointers(h.repo.id).stable, null)
   } finally {
     await h.close()
   }

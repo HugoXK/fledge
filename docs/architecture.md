@@ -1433,11 +1433,15 @@ and a skipped check never read the same. The writer of that field is the drill's
   the resolved actor role (#1928): the pages use `canMaintain` and `viewerRole`
   rather than `repo.repo_role`, so a developer member sees no such controls on a
   maintainer connection and an owner with no chosen upstream role keeps them;
-  support mode leaves the viewer role unset and draws none. The same wrong source
-  is still read at the review job kind, the
-  decision/relations/work-item surfaces, and the chat `approve` command; those
-  are named follow-ups, not converted here — see
-  [0026](decisions/0026-merge-press-actor-role.md).
+  support mode leaves the viewer role unset and draws none. The release check
+  and analyze POST routes and the chat `/fledge approve` command now also follow
+  the acting member's role (#1929): a developer member of a declared-maintainer
+  connection is refused before a workflow run is read, a token is minted or a
+  plan is approved, and an owner with no chosen upstream role is allowed; an
+  unknown commenter on `/fledge approve` is refused rather than resolved to the
+  owner. The same wrong source is still read at the review job kind and the
+  decision/relations/work-item surfaces; those are named follow-ups, not
+  converted here — see [0026](decisions/0026-merge-press-actor-role.md).
 
 ### Public API v1
 
