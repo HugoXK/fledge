@@ -6,6 +6,7 @@ import { MockRunner } from '../src/jobs/mock.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import { planRelease } from '../src/releases/release.js'
 import { featureReason, readReleaseReadiness, releaseReadiness } from '../src/releases/readiness.js'
+import { releaseReadinessPage } from '../src/views/releaseReadiness.js'
 import { json, makeUser, readBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
 
 // #546 slice 1: the read-only release-readiness answer. A maintainer should be
@@ -122,6 +123,87 @@ test('an undetermined previous tag is no answer, not a first release', async () 
 test('an incomplete merged-pull-request read is reported as incomplete, never as a smaller count', () => {
   const view = releaseReadiness({ ...facts, mergedSinceComplete: false })
   assert.equal(view.mergedPrsComplete, false)
+})
+
+// #1916: a repository with no SemVer tag still has a whole history of merged
+// pull requests. The page promised them; reading nothing and printing zero is
+// a confident answer it never checked.
+test('a first release reads the merged pull requests instead of reporting zero', async () => {
+  const since: string[] = []
+  const client = {
+    async getBranch() { return { name: 'main', sha: HEAD } },
+    async listTags() { return [] },
+    async listMergedPullRequestsSince(_owner: string, _name: string, from: string) {
+      since.push(from)
+      return {
+        pulls: [
+          pull(21, 'feat: the first feature', [], '2026-01-02T00:00:00Z'),
+          pull(20, 'fix: the first fix', ['bug'], '2026-01-01T00:00:00Z'),
+        ],
+        complete: true,
+      }
+    },
+    async listDirectory() { return [] },
+    async getRepoFile() { return "on:\n  push:\n    tags: ['v*']\n" },
+    async getBranchProtection() { return { protected: true, requiredChecks: ['ci-ok'], requiredApprovals: 1 } },
+  }
+  const view = await readReleaseReadiness(client as never, { owner: 'o', name: 'r', defaultBranch: 'main' })
+  assert.ok(view !== null, 'the first-release view was null')
+  assert.deepEqual(since, ['1970-01-01T00:00:00Z'], 'the merged list was not read from the beginning of history')
+  assert.equal(view.latestTag, null)
+  assert.equal(view.mergedPrs, 2)
+  assert.equal(view.featurePrs, 1)
+  assert.equal(view.mergedPrsComplete, true, 'a complete read was reported as capped')
+  assert.equal(view.ready, true)
+})
+
+test('a first release whose merged read hits the page cap stays incomplete and keeps the count it read', async () => {
+  const client = {
+    async getBranch() { return { name: 'main', sha: HEAD } },
+    async listTags() { return [] },
+    async listMergedPullRequestsSince() {
+      return { pulls: [pull(21, 'feat: the first feature', [], '2026-01-02T00:00:00Z')], complete: false }
+    },
+    async listDirectory() { return [] },
+    async getRepoFile() { return "on:\n  push:\n    tags: ['v*']\n" },
+    async getBranchProtection() { return { protected: true, requiredChecks: ['ci-ok'], requiredApprovals: 1 } },
+  }
+  const view = await readReleaseReadiness(client as never, { owner: 'o', name: 'r', defaultBranch: 'main' })
+  assert.ok(view !== null, 'the first-release view was null')
+  assert.equal(view.mergedPrs, 1)
+  assert.equal(view.featurePrs, 1)
+  assert.equal(view.mergedPrsComplete, false, 'a capped first-release read was reported as complete')
+})
+
+test('the first-release page prints the merged count it read and the cap warning, never a confident zero', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'readiness-page' })
+    const view = releaseReadiness({
+      ...facts,
+      latestTag: null,
+      commitsSince: null,
+      mergedSince: [
+        pull(21, 'feat: the first feature', [], '2026-01-02T00:00:00Z'),
+        pull(20, 'fix: the first fix', ['bug'], '2026-01-01T00:00:00Z'),
+      ],
+      mergedSinceComplete: false,
+      fragments: [],
+    })
+    const html = releaseReadinessPage({
+      config: testConfig(),
+      locale: 'en',
+      viewer: { user, csrfToken: 'csrf' },
+      repoId: 'repo_readiness',
+      repoLabel: 'o/r',
+      readiness: view,
+    })
+    assert.match(html, /2 pull requests merged since the beginning, 1 of them features/, 'the first-release count is not on the page')
+    assert.match(html, /The count may be higher/, 'the page cap warning is missing')
+    assert.doesNotMatch(html, /0 pull requests merged since the beginning/, 'the page printed a confident zero')
+  } finally {
+    store.close()
+  }
 })
 
 // The route is what a maintainer sees. It is rendered against a fake GitHub API
@@ -271,6 +353,28 @@ test('nothing to release is a refusal, not a ready page', async () => {
     assert.equal(expected.ok, false)
     assert.ok(response.body.includes((expected as { message: string }).message))
     assert.doesNotMatch(response.body, /data-readiness-ready/)
+  } finally {
+    await h.close()
+  }
+})
+
+test('the readiness page of a repository with no tag lists the merged pull requests it read', async () => {
+  const h = await readinessHarness({
+    tags: [],
+    pulls: [
+      { number: 21, title: 'feat: the first feature', html_url: 'https://github.com/o/r/pull/21', labels: [], merged_at: '2026-01-02T00:00:00Z' },
+      { number: 20, title: 'fix: the first fix', html_url: 'https://github.com/o/r/pull/20', labels: [], merged_at: '2026-01-01T00:00:00Z' },
+    ],
+  })
+  try {
+    const response = await h.page(`/repos/${h.repo.id}/release-readiness`)
+    assert.equal(response.statusCode, 200)
+    const body = response.body
+    assert.ok(h.calls.some((call) => call.url.startsWith('/repos/o/r/pulls?')), 'the merged list was not read for a first release')
+    assert.match(body, /2 pull requests merged since the beginning, 1 of them features/, 'the first-release merged count is not on the page')
+    assert.doesNotMatch(body, /0 pull requests merged since the beginning/, 'the page printed a confident zero')
+    assert.doesNotMatch(body, /The count may be higher/, 'a complete first-release read was reported as capped')
+    assert.match(body, /<strong>No SemVer tag yet<\/strong>/, 'the page stopped saying there is no tag')
   } finally {
     await h.close()
   }
