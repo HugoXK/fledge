@@ -246,7 +246,7 @@ test('a snapshot that claims released with no links is refused, not rendered as 
 })
 
 // The admin surface renders the recorded chain; it never calls GitHub itself.
-async function adminPage(body: unknown | null, buildCommit = ''): Promise<string> {
+async function adminPage(body: unknown | null, buildCommit = '', locale: 'zh' | 'en' = 'zh'): Promise<string> {
   const { buildApp } = await import('../src/app.js')
   const { Store } = await import('../src/db.js')
   const { MockRunner } = await import('../src/jobs/mock.js')
@@ -260,7 +260,7 @@ async function adminPage(body: unknown | null, buildCommit = ''): Promise<string
   try {
     const admin = helpers.makeUser(store, { login: 'boss', admin: true })
     const { cookie } = helpers.sessionFor(built, admin)
-    const page = await built.app.inject({ method: 'GET', url: '/admin', headers: { cookie } })
+    const page = await built.app.inject({ method: 'GET', url: '/admin', headers: { cookie, 'accept-language': locale } })
     assert.equal(page.statusCode, 200)
     return page.body
   } finally {
@@ -544,11 +544,52 @@ test('a published release with a different running commit says so once', async (
   // The artifacts are published; only the running instance differs. Calling
   // that "not released" is the bug this card fixes.
   assert.match(page, /已发布，运行实例不一致/)
+  assert.match(page, /class="badge bad">已发布，运行实例不一致</, 'a real mismatch keeps the red chain badge')
   assert.doesNotMatch(page, /· 未完成/)
   // The stored healthz probe and the live comparison are the same question;
   // only the live row is rendered.
   assert.equal((page.match(/<strong>运行实例<\/strong>/g) ?? []).length, 1)
   assert.equal((page.match(/the tag targets/g) ?? []).length, 1)
+})
+
+test('#1934 an unstamped running build is unverified, not skipped or differing', async () => {
+  const { evaluateReleaseStatus } = await import('../scripts/lib/release-status.mjs')
+  const version = String(JSON.parse(readFileSync('package.json', 'utf8')).version)
+  const status = evaluateReleaseStatus(chain({
+    version,
+    packageVersion: version,
+    plan: { version, mainSha: SHA('a'), plannedAt: '2026-11-11T11:00:00Z' },
+    branch: { name: `release/v${version}`, tip: SHA('b'), deleted: false },
+    pull: { number: 301, state: 'merged', headSha: SHA('b'), mergeCommitSha: SHA('c'), mergedAt: '2026-11-11T11:20:00Z', base: 'main' },
+    tag: { name: `v${version}`, objectSha: SHA('d'), objectType: 'tag', targetSha: SHA('c') },
+    image: { tag: `ghcr.io/hugoxk/fledge:v${version}`, digest: DIGEST },
+    release: { url: `https://github.com/HugoXK/fledge/releases/tag/v${version}`, tagName: `v${version}`, publishedAt: '2026-11-11T11:30:00Z', draft: false },
+    healthz: null,
+    baseUrl: '',
+  }))
+  assert.equal(status.ok, true, JSON.stringify(status.problems))
+  const page = await adminPage(status)
+  const runningRow = page.match(/<strong>运行实例<\/strong>.*?<\/div><\/div>/s)?.[0] ?? ''
+  assert.notEqual(runningRow, '', 'the admin page renders the running row')
+  assert.doesNotMatch(runningRow, />跳过</, 'an unstamped running build is not skipped')
+  assert.match(runningRow, />未核对</, 'the running row says the build is unverified')
+  const card = page.match(/<section class="sub" id="release">.*?<\/section>/s)?.[0] ?? ''
+  assert.match(card, /class="badge busy">已发布，运行实例未核对</, 'the chain badge says the running build is unverified')
+  assert.doesNotMatch(card, /已发布，运行实例不一致|running differs/, 'the chain badge never calls an unstamped build differing')
+  assert.doesNotMatch(card, /badge bad/, 'an unverified running build keeps the card off bad')
+  const summary = page.match(/<div class="admin-summary">.*?<\/div>/s)?.[0] ?? ''
+  assert.match(summary, /<strong>未核对<\/strong><span>发布<\/span>/, 'the admin summary says unverified')
+  assert.doesNotMatch(summary, /<strong>不一致<\/strong><span>发布<\/span>/, 'the admin summary never says differing')
+
+  const english = await adminPage(status, '', 'en')
+  assert.match(english, /published; running unverified/)
+  assert.doesNotMatch(english, /published; running differs/)
+  const englishRunning = english.match(/<strong>Running instance<\/strong>.*?<\/div><\/div>/s)?.[0] ?? ''
+  assert.match(englishRunning, />unknown</)
+  assert.doesNotMatch(englishRunning, />skipped</)
+  const englishSummary = english.match(/<div class="admin-summary">.*?<\/div>/s)?.[0] ?? ''
+  assert.match(englishSummary, /<strong>unverified<\/strong><span>Release<\/span>/)
+  assert.doesNotMatch(englishSummary, /<strong>differs<\/strong><span>Release<\/span>/)
 })
 
 test('skipped provenance links do not render rows', async () => {
