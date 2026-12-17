@@ -62,6 +62,21 @@ export function requireRecentCommitEntry(value: unknown): { sha: string; message
   return { sha: entry.sha, message: entry.commit.message }
 }
 
+export function requireTagEntry(value: unknown, page: number): { name: string; sha: string } {
+  const entry = value as { name?: unknown; commit?: { sha?: unknown } | null } | null
+  if (
+    entry === null ||
+    typeof entry !== 'object' ||
+    typeof entry.name !== 'string' ||
+    entry.name === '' ||
+    typeof entry.commit?.sha !== 'string' ||
+    entry.commit.sha === ''
+  ) {
+    throw new GithubError(500, `tag list page ${page} could not be mapped; refusing to drop a tag from the list`, 'unmappable')
+  }
+  return { name: entry.name, sha: entry.commit.sha }
+}
+
 export function incompleteTagList(tagCount: number): GithubError {
   return new GithubError(500, `tag list is incomplete after 10 pages (${tagCount} tags read); the truncated list could not be mapped as complete`, 'unmappable')
 }

@@ -5,7 +5,7 @@ import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import { GithubError } from '../src/repos/github.js'
-import { planRelease } from '../src/releases/release.js'
+import { planRelease, releasePreflight } from '../src/releases/release.js'
 import { featureReason, readReleaseReadiness, releaseReadiness } from '../src/releases/readiness.js'
 import { releaseReadinessPage } from '../src/views/releaseReadiness.js'
 import { json, makeUser, readBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
@@ -397,4 +397,46 @@ test('the readiness page of a repository with no tag lists the merged pull reque
   } finally {
     await h.close()
   }
+})
+
+// #2010: "no previous tag" is only the truth when there is no SemVer tag at
+// all. A repository whose SemVer tags all diverge from head is unanswerable for
+// the same reason the preflight refuses the target, not a first release.
+test('#2010 a repository whose SemVer tags all diverge from head is no answer, whatever the tag count', async () => {
+  for (const count of [1, 2, 8, 9]) {
+    const tags = Array.from({ length: count }, (_, index) => ({ name: `v1.${String(index)}.0`, sha: 'd'.repeat(40) }))
+    const client = {
+      async getBranch() { return { name: 'main', sha: HEAD } },
+      async listTags() { return tags },
+      async compareCommits() { return { status: 'diverged', aheadBy: 0 } },
+      async listMergedPullRequestsSince() { return { pulls: [], complete: true } },
+      async listDirectory() { return [] },
+      async getRepoFile() { return "on:\n  push:\n    tags: ['v*']\n" },
+      async getBranchProtection() { return { protected: true, requiredChecks: ['ci-ok'], requiredApprovals: 1 } },
+    }
+    const view = await readReleaseReadiness(client as never, { owner: 'o', name: 'r', defaultBranch: 'main' })
+    assert.equal(view, null, `${count} diverged tags must not become a first-release answer`)
+  }
+})
+
+test('#2010 the preflight refuses the same diverged-tag repository with target_before_releases', async () => {
+  const tag = { name: 'v1.0.0', sha: 'd'.repeat(40) }
+  const client = {
+    async commitExists() { return true },
+    async compareCommits(_owner: string, _name: string, base: string) {
+      return base === 'main' ? { status: 'identical', aheadBy: 0 } : { status: 'diverged', aheadBy: 0 }
+    },
+    async listTags() { return [tag] },
+    async getRepoFile() { return "on:\n  push:\n    tags: ['v*']\n" },
+    async getBranchProtection() { return { protected: true, requiredChecks: ['ci-ok'], requiredApprovals: 1 } },
+  }
+  const plan = await releasePreflight(client as never, {
+    owner: 'o',
+    name: 'r',
+    defaultBranch: 'main',
+    requestedVersion: 'v1.1.0',
+    targetSha: 'a'.repeat(40),
+  })
+  assert.equal(plan.ok, false)
+  assert.equal((plan as { code?: string }).code, 'target_before_releases')
 })

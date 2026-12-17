@@ -20,11 +20,19 @@ const SEMVER = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d
 export function parseVersion(text: string): ParsedVersion | null {
   const match = SEMVER.exec(text.trim())
   if (match === null) return null
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null
+  const prerelease = (match[4] ?? '').split('.').filter((part) => part !== '')
+  for (const part of prerelease) {
+    if (/^\d+$/.test(part) && !Number.isSafeInteger(Number(part))) return null
+  }
   return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: (match[4] ?? '').split('.').filter((part) => part !== ''),
+    major,
+    minor,
+    patch,
+    prerelease,
     build: match[5] ?? '',
   }
 }
@@ -68,7 +76,10 @@ export function suggestHigher(version: string): string {
   const parsed = parseVersion(version)
   if (parsed === null) return ''
   const core = `v${parsed.major}.${parsed.minor}.${parsed.patch}`
-  return parsed.prerelease.length > 0 ? core : `v${parsed.major}.${parsed.minor}.${parsed.patch + 1}`
+  if (parsed.prerelease.length > 0) return core
+  const nextPatch = parsed.patch + 1
+  if (!Number.isSafeInteger(nextPatch)) return ''
+  return `v${parsed.major}.${parsed.minor}.${nextPatch}`
 }
 
 export interface ReleaseTag {
