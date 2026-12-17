@@ -145,6 +145,34 @@ export const FAILURE_CODE_KIND: Record<FailureCode, FailureKind> = {
   TRIAGE_UNVERIFIED: 'stage_evidence',
 }
 
+// #1976: queue dispatch refuses before a job starts with the same codes the
+// inline path returns as enqueue refusals. They persist in `jobs.error_code`
+// but stay out of `FAILURE_CODES`: plain codes already have a bilingual
+// `REFUSAL_SENTENCES` entry, while parameterised ones fall back to the stored
+// detail instead of printing a placeholder.
+export const DISPATCH_FAILURE_CODES = [
+  'RULES_INVALID',
+  'RULES_UNAVAILABLE',
+  'SKILL_BUNDLE_HELD',
+  'SKILL_BUNDLE_REFUSED',
+  'BOT_MODEL_ASSIGNMENT_FAILED',
+  'INSTANCE_UNAVAILABLE',
+  'INSTANCE_NOT_READY',
+] as const
+
+export type DispatchFailureCode = (typeof DISPATCH_FAILURE_CODES)[number]
+export type JobFailureCode = FailureCode | DispatchFailureCode
+
+export const DISPATCH_FAILURE_KIND: Record<DispatchFailureCode, FailureKind> = {
+  RULES_INVALID: 'workflow',
+  RULES_UNAVAILABLE: 'github',
+  SKILL_BUNDLE_HELD: 'workflow',
+  SKILL_BUNDLE_REFUSED: 'workflow',
+  BOT_MODEL_ASSIGNMENT_FAILED: 'model',
+  INSTANCE_UNAVAILABLE: 'bridge',
+  INSTANCE_NOT_READY: 'bridge',
+}
+
 const FAILURE_SENTENCES: Record<FailureCode, [string, string]> = {
   REPO_CREDENTIAL_INVALID: ['GitHub token 权限不足，请重新授权这个仓库。', 'The GitHub token for this repository lacks permission; re-authorize the repository and retry.'],
   JOB_STALLED: ['任务停滞：长时间没有心跳，已被判定为停滞。', 'The job stalled: it stopped sending heartbeats.'],
@@ -437,6 +465,8 @@ export function classifyFailure(job: Pick<JobRow, 'status' | 'error' | 'kind'> &
   if (job.status !== 'failed' && job.status !== 'quota_exhausted') return null
   const code = errorCodeOf(job.error_code)
   if (code !== null) return FAILURES[FAILURE_CODE_KIND[code]]
+  const dispatchCode = String(job.error_code ?? '').trim()
+  if ((DISPATCH_FAILURE_CODES as readonly string[]).includes(dispatchCode)) return FAILURES[DISPATCH_FAILURE_KIND[dispatchCode as DispatchFailureCode]]
   const text = String(job.error ?? '').toLowerCase()
   // #231 review/Node 24: `src/jobs/flybot.ts` writes "FlyBot bridge unreachable
   // (<endpoint>): <cause>". The cause is the runtime's text and Node 22 and 24

@@ -289,6 +289,43 @@ test('a failed read queues the review without inventing an owner', async () => {
   }
 })
 
+test('a failed routing read reports the enqueue outcome instead of claiming the review queued', async () => {
+  for (const mode of ['refused', 'queued', 'threw'] as const) {
+    const fixture = routingFixture()
+    try {
+      let capturedId: string | undefined
+      const result = await queueRoutedReview({
+        store: fixture.store,
+        jobId: fixture.jobId,
+        reader: { codeowners: async () => { throw new Error('github down') }, changedPaths: async () => ({ paths: [], complete: true }), headSha: async () => TIP },
+        enqueue: async (_repo, options) => {
+          capturedId = options.jobId
+          if (mode === 'refused') return { ok: false, error: 'queue full', code: 'QUEUE_FULL' }
+          if (mode === 'threw') throw new Error('queue unavailable')
+          return { ok: true, job: { id: 'job_review_queued' } as never }
+        },
+      })
+      assert.ok(capturedId !== undefined)
+      const row = getReviewRoutingByJob(fixture.store, capturedId)
+      assert.equal(row?.job_id, capturedId)
+      assert.equal(row?.fallback_reason, 'routing-unavailable')
+      assert.equal(result.status, mode === 'queued' ? 'queued' : 'retryable')
+      const actions = fixture.store.all<{ action: string; detail?: string }>("SELECT action, detail FROM audit_log WHERE action LIKE 'review.%'")
+      const queued = actions.find((entry) => entry.action === 'review.auto_queued')
+      const failed = actions.find((entry) => entry.action === 'review.queue_failed')
+      if (mode === 'queued') {
+        assert.match(queued?.detail ?? '', new RegExp(`${fixture.jobId} -> job_review_queued`))
+        assert.equal(failed, undefined)
+      } else {
+        assert.equal(queued, undefined)
+        assert.match(failed?.detail ?? '', new RegExp(`${fixture.jobId}.*${mode === 'refused' ? 'queue full' : 'queue unavailable'}`))
+      }
+    } finally {
+      fixture.store.close()
+    }
+  }
+})
+
 // #1473 follow-up (R1): `listPullRequestFiles` caps its page walk, so a list
 // that did not reach the pull request's reported file count is a prefix. The
 // decision must not be recorded from a prefix — the owner of every file past

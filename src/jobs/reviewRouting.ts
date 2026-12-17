@@ -282,7 +282,7 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     })
   } catch (error) {
     const message = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
-    log.warn('review routing read failed; review queued with an unavailable decision', { repo: repo.id, error: message })
+    log.warn('review routing read failed; queueing review with an unavailable decision', { repo: repo.id, error: message })
     input.store.audit(job.user_id, 'review.routing_unavailable', `${job.id}: ${message}`)
     // #1396: an absent row used to read as "nothing was required", so a read
     // failure was a silent pass. The row is written with `routing-unavailable`:
@@ -299,8 +299,23 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
       log.error('unavailable routing decision was not stored', { repo: repo.id, error: shown })
       input.store.audit(job.user_id, 'review.routing_failed', `${job.id}: ${shown}`)
     }
-    await input.enqueue(repo, workItem)
-    return { status: 'queued' }
+    try {
+      const result = await input.enqueue(repo, { ...workItem, jobId: reviewJobId })
+      if (result.ok) {
+        input.store.audit(job.user_id, 'review.auto_queued', `${job.id} -> ${result.job?.id ?? ''}`)
+        return { status: 'queued', reviewJobId }
+      }
+      markReviewRoutingUnavailable(input.store, reviewJobId)
+      input.store.audit(job.user_id, 'review.queue_failed', `${job.id}: ${result.error ?? result.code ?? ''}`)
+      log.warn('review routing unavailable row kept after a refused enqueue', { repo: repo.id, code: result.code ?? 'unknown' })
+      return { status: 'retryable', reviewJobId, code: result.code }
+    } catch (error) {
+      const message = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
+      markReviewRoutingUnavailable(input.store, reviewJobId)
+      input.store.audit(job.user_id, 'review.queue_failed', `${job.id}: ${message}`)
+      log.warn('review routing unavailable row kept after the enqueue threw', { repo: repo.id, error: message })
+      return { status: 'retryable', reviewJobId }
+    }
   }
   if (packet.fallbackReason === 'routing-budget') {
     // #1395 Security ②: an over-budget decision is refused with its own token,
