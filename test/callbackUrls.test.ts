@@ -22,7 +22,7 @@ interface Harness {
   setPullHead: (head: string | undefined) => void
 }
 
-async function harness(options: { apiBase?: string; upstreamHtmlUrl?: string | null; forkHtmlUrl?: string | null } = {}): Promise<Harness> {
+async function harness(options: { apiBase?: string; upstreamHtmlUrl?: string | null; forkHtmlUrl?: string | null; defaultBranch?: string; upstreamDefaultBranch?: string; targetBranch?: string } = {}): Promise<Harness> {
   const requests: string[] = []
   let pullHead: string | undefined
   const server = await startFakeServer((request, response) => {
@@ -43,7 +43,7 @@ async function harness(options: { apiBase?: string; upstreamHtmlUrl?: string | n
     userId: user.id,
     owner: 'o',
     name: 'r',
-    defaultBranch: 'main',
+    defaultBranch: options.defaultBranch ?? 'main',
     tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey),
     permission: 'admin',
     repoRole: 'maintainer',
@@ -54,13 +54,15 @@ async function harness(options: { apiBase?: string; upstreamHtmlUrl?: string | n
     intervalMinutes: 1440,
     upstreamHtmlUrl: options.upstreamHtmlUrl === undefined ? `${ORIGIN}/o/r` : options.upstreamHtmlUrl,
     forkHtmlUrl: options.forkHtmlUrl ?? null,
+    ...(options.upstreamDefaultBranch === undefined ? {} : { upstreamDefaultBranch: options.upstreamDefaultBranch }),
+    ...(options.targetBranch === undefined ? {} : { targetBranch: options.targetBranch }),
   })
   return { store, jobs, repo, requests, close: async () => { store.close(); await server.close() }, setPullHead: (head) => { pullHead = head } }
 }
 
 let jobCounter = 0
 
-function runningJob(h: Harness, kind = 'iterate'): { id: string; secret: string } {
+function runningJob(h: Harness, kind = 'iterate', options: { baseBranch?: string; branch?: string | null } = {}): { id: string; secret: string } {
   jobCounter += 1
   const id = `job_callback_url_${jobCounter}`
   const secret = `callback-url-secret-${jobCounter}`
@@ -104,9 +106,13 @@ function runningJob(h: Harness, kind = 'iterate'): { id: string; secret: string 
     callbackHash: sha256Hex(secret),
     platformTokenHash: '',
     kind,
-    baseBranch: 'main',
+    baseBranch: options.baseBranch ?? 'main',
   })
-  h.store.updateJob(id, { status: 'running', branch: 'fledge/job', started_at: new Date().toISOString() })
+  h.store.updateJob(id, {
+    status: 'running',
+    ...(options.branch === null ? {} : { branch: options.branch ?? 'fledge/job' }),
+    started_at: new Date().toISOString(),
+  })
   return { id, secret }
 }
 
@@ -566,6 +572,83 @@ test('AC 4: a top-level invalid branch and a follow-up branch answer 400 with di
     assert.equal(followResult.status, 400)
     assert.notEqual(followResult.error, topResult.error, 'an operator can tell which field to fix')
     assert.match(followResult.error ?? '', /follow-up/)
+  } finally {
+    await h.close()
+  }
+})
+
+// #1949: the top-level callback branch guard rejected only `job.base_branch`,
+// so a callback on a job whose base is `develop` accepted `branch: 'main'`, the
+// repository's default branch, and wrote it onto the finished job. `followUp`
+// already refuses the repository's default, upstream default and target branch.
+test('#1949: a callback branch naming the repository default or target branch is refused', async () => {
+  const h = await harness({ defaultBranch: 'main', upstreamDefaultBranch: 'main', targetBranch: 'develop' })
+  try {
+    for (const branch of ['main', 'develop']) {
+      const { id, secret } = runningJob(h, 'iterate', { baseBranch: 'develop', branch: null })
+      const before = h.store.getJob(id)!
+      const eventsBefore = h.store.listJobEvents(id).length
+      const result = await h.jobs.handleCallback(id, secret, { status: 'succeeded', branch, summary: 'done' })
+      assert.deepEqual(result, { ok: false, status: 400, error: 'invalid branch' }, `${branch} must be refused`)
+      const after = h.store.getJob(id)!
+      assert.equal(after.status, 'running', `${branch}: the job stays running`)
+      assert.equal(after.branch, null, `${branch}: no branch is written`)
+      assert.equal(after.callback_fingerprint, before.callback_fingerprint, `${branch}: no fingerprint is written`)
+      assert.equal(h.store.listJobEvents(id).length, eventsBefore, `${branch}: a refused callback writes no job event`)
+    }
+  } finally {
+    await h.close()
+  }
+})
+
+test('#1949: other repository default and upstream default names are refused while a feature branch passes', async () => {
+  const h = await harness({ defaultBranch: 'trunk', upstreamDefaultBranch: 'upstream-main', targetBranch: 'develop' })
+  try {
+    for (const branch of ['trunk', 'upstream-main', 'develop']) {
+      const { id, secret } = runningJob(h, 'iterate', { baseBranch: 'develop', branch: null })
+      const result = await h.jobs.handleCallback(id, secret, { status: 'succeeded', branch, summary: 'done' })
+      assert.deepEqual(result, { ok: false, status: 400, error: 'invalid branch' }, `${branch} must be refused`)
+      const after = h.store.getJob(id)!
+      assert.equal(after.status, 'running', `${branch}: the job stays running`)
+      assert.equal(after.branch, null, `${branch}: no branch is written`)
+    }
+    const accepted = runningJob(h, 'iterate', { baseBranch: 'develop', branch: null })
+    const result = await h.jobs.handleCallback(accepted.id, accepted.secret, { status: 'succeeded', branch: 'fledge/fix', summary: 'done' })
+    assert.equal(result.ok, true, result.error ?? 'a feature branch must still pass')
+    const after = h.store.getJob(accepted.id)!
+    assert.equal(after.status, 'succeeded')
+    assert.equal(after.branch, 'fledge/fix')
+  } finally {
+    await h.close()
+  }
+})
+
+test('#1949: a job with no repository row keeps the base-branch check and accepts another name', async () => {
+  const h = await harness()
+  try {
+    const secret = 'callback-url-secret-missing-repo'
+    const id = 'job_callback_url_missing_repo'
+    // The repository row is absent, as after a repository deletion that left a
+    // job row behind; the FK is disabled just for the fixture insert.
+    h.store.run('PRAGMA foreign_keys = OFF')
+    h.store.createJob({
+      id,
+      repoId: 'repo_missing_for_callback_branch',
+      userId: h.repo.user_id,
+      trigger: 'manual',
+      goal: 'g',
+      callbackHash: sha256Hex(secret),
+      platformTokenHash: '',
+      kind: 'iterate',
+      baseBranch: 'develop',
+    })
+    h.store.run('PRAGMA foreign_keys = ON')
+    h.store.updateJob(id, { status: 'running', started_at: new Date().toISOString() })
+    const refused = await h.jobs.handleCallback(id, secret, { status: 'succeeded', branch: 'develop' })
+    assert.deepEqual(refused, { ok: false, status: 400, error: 'invalid branch' })
+    const accepted = await h.jobs.handleCallback(id, secret, { status: 'succeeded', branch: 'main', summary: 'done' })
+    assert.equal(accepted.ok, true, accepted.error ?? '')
+    assert.equal(h.store.getJob(id)!.status, 'succeeded')
   } finally {
     await h.close()
   }
