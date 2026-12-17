@@ -5944,6 +5944,8 @@ export class Store {
 
   useApprovalToken(tokenHash: string): void { return this.users.useApprovalToken(tokenHash) }
 
+  invalidateUnusedApprovalTokens(userId: string): number { return this.users.invalidateUnusedApprovalTokens(userId) }
+
   createRepo(input: {
     id: string
     userId: string
@@ -7781,7 +7783,7 @@ export class Store {
 
   touchApiToken(id: string): void { return this.users.touchApiToken(id) }
 
-  revokeApiToken(id: string, userId: string): void { return this.users.revokeApiToken(id, userId) }
+  revokeApiToken(id: string, userId: string): boolean { return this.users.revokeApiToken(id, userId) }
 
   listApiTokens(userId: string): ApiTokenRow[] { return this.users.listApiTokens(userId) }
 

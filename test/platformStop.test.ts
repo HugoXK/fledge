@@ -248,6 +248,15 @@ test('a super admin can still stop while the admin panel is degraded to read-onl
     })
     assert.equal(stopped.statusCode, 302)
     assert.notEqual(f.built.jobs.platformStop(), null, 'the read-only panel also blocked the emergency stop')
+
+    const resumed = await f.built.app.inject({
+      method: 'POST',
+      url: '/admin/platform/resume',
+      headers: preview,
+      payload: formBody({ csrf: session.csrf }),
+    })
+    assert.equal(resumed.statusCode, 302)
+    assert.equal(f.built.jobs.platformStop(), null, 'the read-only panel also blocked the resume')
   } finally {
     await f.built.close()
   }

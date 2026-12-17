@@ -23,6 +23,7 @@ import { parseStrategySections, strategyRefusal } from './strategy/bundle.js'
 import { strategyPage, type JobStrategyView } from './views/strategy.js'
 import { releaseReadinessPage } from './views/releaseReadiness.js'
 import { GithubOAuth } from './auth/github.js'
+import { clearOAuthStateBinding, issueOAuthStateBinding, oauthStateCookieMatches } from './auth/oauthBinding.js'
 import { oauthConfigured, tokenLoginEnabled } from './auth/login.js'
 import { isAdminRole, requireAdmin, requireApproved, requireSuperAdmin, requireViewer, Sessions, type Viewer } from './auth/session.js'
 import { dedupeRepoNames, instanceLimitRefusal, repoLimitRefusal, type LimitRefusal } from './lib/limits.js'
@@ -1345,6 +1346,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     }
     const state = randomToken(32)
     store.createOAuthState(sha256Hex(state), addMinutes(20), safeLocalPath(queryText(request, 'next'), '/dashboard'))
+    issueOAuthStateBinding(reply, config, state)
     return reply.redirect(oauth.authorizeUrl(state))
   })
 
@@ -1354,11 +1356,14 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!oauthConfigured(config)) return reply.redirect('/settings?error=' + encodeURIComponent('GitHub OAuth 未配置。'))
     const state = randomToken(32)
     store.createOAuthState(sha256Hex(state), addMinutes(20), safeLocalPath(queryText(request, 'next'), '/dashboard'))
+    issueOAuthStateBinding(reply, config, state)
     const scopes = [...new Set(`${config.github.scopes} repo`.split(/\s+/).filter(Boolean))].join(' ')
     return reply.redirect(oauth.authorizeUrl(state, scopes))
   })
 
   app.get('/auth/github/callback', async (request, reply) => {
+    // #1985: spend the binding cookie on every outcome; the state is checked before it is consumed.
+    clearOAuthStateBinding(reply)
     if (!limits.take('login', `callback:${rateLimitKey(request)}`)) return htmlPage(reply, 429, errorPage(config, request.viewer ?? null, 429, '请求过多', '请稍后再试。', request.locale))
     const query = request.query as Record<string, string | undefined>
     const code = query.code ?? ''
@@ -1375,6 +1380,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
       ))
     }
     if (code === '' || state === '') return invalidLink()
+    if (!oauthStateCookieMatches(request, config, state)) return invalidLink()
     const oauthState = store.consumeOAuthState(sha256Hex(state))
     if (oauthState === undefined) return invalidLink()
     let profile
@@ -1464,7 +1470,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     store.event('application_submitted', { userId: viewer.user.id })
     const position = store.queuePosition(updated.id)
     try {
-      await approvals.request(updated)
+      await approvals.request(updated, { force: true })
     } catch (error) {
       log.error('approval request mail failed', { user: updated.login, error: String(error) })
     }
@@ -6015,6 +6021,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!apiLimiter.take(`admin-webhook-retry:${rateLimitKey(request)}`)) return reply.code(429).send({ error: 'too many requests' })
     const viewer = approvedCsrfGuard(request)
     if (viewer.user.role !== 'superadmin') throw httpError(403, '仅超级管理员可重试。', 'SUPERADMIN_ONLY')
+    refusePreview(viewer)
     const id = String((request.params as Record<string, string>).id)
     const delivery = store.getWebhookDelivery(id)
     if (delivery === undefined) throw httpError(404, 'Webhook delivery 不存在。', 'WEBHOOK_NOT_FOUND')
@@ -6081,6 +6088,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!apiLimiter.take(`admin-notification-resend:${rateLimitKey(request)}`)) return reply.code(429).send({ error: 'too many requests' })
     const viewer = approvedCsrfGuard(request)
     if (viewer.user.role !== 'superadmin') throw httpError(403, '仅超级管理员可重发。', 'SUPERADMIN_ONLY')
+    refusePreview(viewer)
     const id = String((request.params as Record<string, string>).id)
     const row = store.getNotificationOutbox(id)
     if (row === undefined) throw httpError(404, '通知不存在。', 'NOTIFICATION_NOT_FOUND')
@@ -6309,6 +6317,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // `/api/admin/deployments` read, so writing one needs the same fresh
     // confirmation a release dispatch already needs.
     if (requireRecentAuth(request, reply, viewer, 'deployment.promote')) return reply
+    refusePreview(viewer)
     const parsed = parsePromotionForm(form(request), viewer.user.login)
     if (!parsed.ok) return reply.redirect(`/admin/deployments?error=${encodeURIComponent(parsed.error)}`)
     const input = parsed.value
@@ -6339,6 +6348,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // #1673: same gate, same reason: a rollback row rewrites what production is
     // recorded to run.
     if (requireRecentAuth(request, reply, viewer, 'deployment.rollback')) return reply
+    refusePreview(viewer)
     const parsed = parseRollbackForm(form(request), store.listDeployments(null, 500), viewer.user.login)
     if (!parsed.ok) return reply.redirect(`/admin/deployments?error=${encodeURIComponent(parsed.error)}`)
     const input = parsed.value
@@ -6408,6 +6418,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     return reply.redirect(`/admin?notice=${encodeURIComponent(`${head}${due}`)}`)
   })
 
+  const refusePreview = (viewer: Viewer): void => { if (viewer.preview === true) throw httpError(403, '预览模式下管理面板为只读，不能执行这个操作。', 'PREVIEW_READ_ONLY') }
   const adminStatus = async (request: FastifyRequest, reply: FastifyReply, status: 'approved' | 'rejected'): Promise<'blocked' | UserRow> => {
     const viewer = approvedCsrfGuard(request)
     if (!isAdminRole(viewer.user.role)) throw httpError(403, '仅管理员可访问。', 'ADMIN_ONLY')
@@ -6417,6 +6428,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (user.id === viewer.user.id || user.role === 'superadmin') throw httpError(403, '不能修改这个账号。', 'ROLE_PROTECTED')
     if (viewer.user.role !== 'superadmin' && user.role !== 'user') throw httpError(404, '用户不存在。', 'USER_NOT_FOUND')
     if (requireRecentAuth(request, reply, viewer, `admin.user.${status}`)) return 'blocked'
+    refusePreview(viewer)
     store.setUserStatus(user.id, status, `admin:${viewer.user.login}`)
     if (status === 'approved') instances.ensureUserDir(user.id)
     if (status === 'rejected') {
@@ -6438,11 +6450,12 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   app.post('/admin/users/:id/resend-approval', async (request, reply) => {
     const viewer = approvedCsrfGuard(request)
     if (!isAdminRole(viewer.user.role)) throw httpError(403, '仅管理员可访问。', 'ADMIN_ONLY')
+    refusePreview(viewer)
     const id = String((request.params as Record<string, string>).id)
     const user = store.userById(id)
     if (user === undefined || user.status !== 'pending') throw httpError(404, '用户不存在。', 'USER_NOT_FOUND')
     try {
-      const result = await approvals.request(user)
+      const result = await approvals.request(user, { force: true })
       if (!result.sent) return reply.redirect(`/admin?error=${encodeURIComponent('这封邮件刚刚发送过，24 小时内不重复发送。')}`)
       return reply.redirect(`/admin?notice=${encodeURIComponent('审批邮件已重新发送。')}`)
     } catch {
@@ -6464,6 +6477,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const viewer = approvedCsrfGuard(request)
     if (!isAdminRole(viewer.user.role)) throw httpError(403, '仅管理员可访问。', 'ADMIN_ONLY')
     if (requireRecentAuth(request, reply, viewer, 'admin.quota')) return reply
+    refusePreview(viewer)
     const id = String((request.params as Record<string, string>).id)
     const user = store.userById(id)
     if (user === undefined) throw httpError(404, '用户不存在。', 'USER_NOT_FOUND')
@@ -6494,6 +6508,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // #525's rule, applied to the switch that widens the egress surface: the
     // superadmin cookie on its own must not open it.
     if (requireRecentAuth(request, reply, viewer, 'admin.user.private_models')) return reply
+    refusePreview(viewer)
     const allow = form(request).allow === '1'
     store.setUserAllowPrivateModels(id, allow)
     store.audit(id, 'admin.private_models', `allow=${allow} by @${viewer.user.login}`)
@@ -6513,6 +6528,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // #525: a promotion is privilege escalation, so a superadmin cookie on its
     // own must not be enough. The 403 and 400 above still answer first.
     if (requireRecentAuth(request, reply, viewer, 'admin.user.role')) return reply
+    refusePreview(viewer)
     store.setUserRole(id, role)
     store.audit(id, 'admin.role', `role=${user.role}->${role} by @${viewer.user.login}`)
     return reply.redirect(`/admin?notice=${encodeURIComponent(role === 'admin' ? '已设为管理员。' : '已设为用户。')}`)

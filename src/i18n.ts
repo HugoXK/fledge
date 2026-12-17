@@ -142,6 +142,7 @@ const MESSAGES: Record<string, string> = {
   '已换成新的会话 cookie，旧 cookie 已作废。': 'This session now uses a new cookie; the old one is no longer valid.',
   '没有其他会话需要退出。': 'No other session needed to be signed out.',
   '这个会话不存在，或不属于你。': 'That session does not exist, or it is not yours.',
+  '这个 token 不存在，或不属于你。': 'That token does not exist, or it is not yours.',
   '这是当前会话。请用“轮换当前会话”换一个新 cookie，或用退出登录结束它。': 'That is the current session. Use "Rotate this session" for a new cookie, or sign out to end it.',
   '已批准。': 'Approved.',
   '已拒绝。': 'Rejected.',
@@ -301,6 +302,7 @@ const MESSAGES: Record<string, string> = {
   '仅管理员可以停止平台。': 'Only an admin can stop the platform.',
   '仅管理员可以恢复平台。': 'Only an admin can restore the platform.',
   '预览模式不可删除账号。': 'Preview mode cannot delete an account.',
+  '预览模式下管理面板为只读，不能执行这个操作。': 'The admin panel is read-only in preview mode; this action cannot be performed.',
   '不能删除自己的账号。': 'You cannot delete your own account.',
   '不能删除最后一个超级管理员。': 'You cannot delete the last super admin.',
 }

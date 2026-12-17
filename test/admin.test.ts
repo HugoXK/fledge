@@ -264,6 +264,86 @@ test('the owner can preview the normal user UI and exit it', async () => {
   }
 })
 
+test('#2020 preview mode refuses every admin write route without side effects', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const mailer = new MemoryMailer()
+  const built = await buildApp({ config, store, mailer, runner: new MockRunner(), startScheduler: false })
+  try {
+    const owner = makeUser(store, { login: 'preview-writes-owner', superadmin: true, status: 'approved' })
+    const session = sessionFor(built, owner)
+    const preview = { cookie: `${session.cookie}; fledge_preview=user`, 'content-type': 'application/x-www-form-urlencoded' }
+    const post = (url: string, payload: Record<string, string> = {}) => built.app.inject({
+      method: 'POST',
+      url,
+      headers: preview,
+      payload: formBody({ csrf: session.csrf, ...payload }),
+    })
+    const pendingApprove = makeUser(store, { login: 'preview-pending-approve', status: 'pending' })
+    const pendingReject = makeUser(store, { login: 'preview-pending-reject', status: 'pending' })
+    const pendingResend = makeUser(store, { login: 'preview-pending-resend', status: 'pending' })
+    const quotaTarget = makeUser(store, { login: 'preview-quota', status: 'approved', quota: 5 })
+    const roleTarget = makeUser(store, { login: 'preview-role', status: 'approved' })
+    const modelsTarget = makeUser(store, { login: 'preview-models', status: 'approved' })
+    store.claimWebhookDelivery('delivery-preview', 'ping', null, { payloadJson: '{"zen":"hi"}', repositoryFullName: 'o/r', installationId: null })
+    store.finishWebhookDelivery('delivery-preview', 'failed', 'temporary failure')
+    const queued = store.enqueueNotification({
+      transport: 'email',
+      destination: 'owner@example.com',
+      userId: null,
+      payload: { subject: 'Digest', text: 'Body' },
+      idempotencyKey: 'preview:resend:email',
+    })
+    store.run("UPDATE notification_outbox SET state = 'unknown' WHERE id = ?", queued.row.id)
+    const auditsBefore = store.listAudit(100).length
+
+    const panel = await built.app.inject({ method: 'GET', url: '/admin', headers: { cookie: preview.cookie } })
+    assert.equal(panel.statusCode, 302)
+    assert.equal(panel.headers.location, '/console', 'the admin panel stays degraded to the normal UI in preview')
+
+    const refused: Array<[string, string, Record<string, string>?]> = [
+      ['approve', `/admin/users/${pendingApprove.id}/approve`],
+      ['reject', `/admin/users/${pendingReject.id}/reject`],
+      ['quota', `/admin/users/${quotaTarget.id}/quota`, { quota: '99', unlimited: '0' }],
+      ['role', `/admin/users/${roleTarget.id}/role`, { role: 'admin' }],
+      ['private-models', `/admin/users/${modelsTarget.id}/private-models`, { allow: '1' }],
+      ['resend-approval', `/admin/users/${pendingResend.id}/resend-approval`],
+      ['webhooks retry', '/admin/webhooks/delivery-preview/retry'],
+      ['notifications resend', `/admin/notifications/${queued.row.id}/resend`],
+      ['deployments promote', '/admin/deployments/promote'],
+      ['deployments rollback', '/admin/deployments/rollback'],
+    ]
+    for (const [name, url, payload] of refused) {
+      const res = await post(url, payload)
+      assert.equal(res.statusCode, 403, `${name} in preview must be 403, got ${res.statusCode}`)
+    }
+    assert.equal(store.userById(pendingApprove.id)?.status, 'pending', 'approve changed the pending account')
+    assert.equal(store.userById(pendingReject.id)?.status, 'pending', 'reject changed the pending account')
+    assert.equal(store.userById(quotaTarget.id)?.quota_cny, 5, 'quota changed in preview')
+    assert.equal(store.userById(roleTarget.id)?.role, 'user', 'role changed in preview')
+    assert.equal(store.userById(modelsTarget.id)?.allow_private_models, 0, 'private-models changed in preview')
+    assert.equal(store.getWebhookDelivery('delivery-preview')?.status, 'failed', 'webhook retried in preview')
+    assert.equal(store.getNotificationOutbox(queued.row.id)?.state, 'unknown', 'notification requeued in preview')
+    assert.equal(store.listDeployments(null, 10).length, 0, 'deployment recorded in preview')
+    assert.equal(store.listDeploymentRollbacks(null, 10).length, 0, 'rollback recorded in preview')
+    assert.equal(store.userById(pendingResend.id)?.approval_sent_at, null, 'approval mail sent in preview')
+    assert.equal(mailer.messages.length, 0, 'preview must not send mail')
+    assert.equal(store.listAudit(100).length, auditsBefore, 'preview must not write audit rows')
+
+    const approved = await built.app.inject({
+      method: 'POST',
+      url: `/admin/users/${pendingApprove.id}/approve`,
+      headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: formBody({ csrf: session.csrf }),
+    })
+    assert.equal(approved.statusCode, 302)
+    assert.equal(store.userById(pendingApprove.id)?.status, 'approved', 'a normal superadmin can still approve')
+    assert.equal(mailer.messages.length, 1, 'the normal approval still mails the applicant')
+  } finally {
+    await built.close()
+  }
+})
+
 test('the configured primary login is promoted to owner on startup', async () => {
   const base = testConfig()
   const config = testConfig({ github: { ...base.github, adminLogin: 'primary' } })

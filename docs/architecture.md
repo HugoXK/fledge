@@ -907,7 +907,9 @@ and a skipped check never read the same. The writer of that field is the drill's
   stores a fingerprint of the reported result, so a replayed callback is a no-op
   and a contradicting one is a conflict. Side effects run only in the winning
   branch (`docs/decisions/0004`).
-- **OAuth**: GitHub OAuth App with `state` stored server-side for 10 minutes.
+- **OAuth**: GitHub OAuth App with `state` stored server-side for 10 minutes; both
+  authorize routes bind it to the browser with an `HttpOnly`/`SameSite=Lax`
+  cookie checked by the callback before the state is consumed.
 - **Token login**: one exported predicate, `tokenLoginEnabled = !oauthConfigured ||
   allowTokenLoginOnly`, decides both the `POST /auth/token` guard and the landing
   page's token form, so the page cannot hide a route that still answers.
@@ -915,7 +917,8 @@ and a skipped check never read the same. The writer of that field is the drill's
   disclaimer and information-security agreement moves them to `pending` and
   emails the administrator. The status page shows the live queue position and
   rejects a second submission. Approvals create two single-use random tokens
-  (approve/reject), stored as hashes, valid for 7 days. The approval link names
+  (approve/reject), stored as hashes, valid for 7 days; each new pair invalidates
+  the user's previous unused links. The approval link names
   the submission instant (`application_submitted_at`, falling back to the account
   creation time) — the same value the queue position and the admin's pending
   table order by, because an account can exist days before its application.
@@ -3042,7 +3045,7 @@ the single delete path that #691's superadmin deletion also calls (it decides no
 eligibility — the caller asserts the account is dead). That function is one
 transaction: it computes the spend aggregate and the row counts, deletes the rows
 no cascade reaches (`artifact_versions.repo_id`, `audit_log.user_id`, `events`,
-the six `settings` shapes keyed or valued by the account id or login, and the two
+the seven `settings` shapes keyed or valued by the account id or login, and the two
 `ON DELETE SET NULL` rows `error_reports` and `feedback_triage`), deletes
 the `users` row so the repo-scoped cascade fires, and writes one `trial.purged`
 retention row with `user_id` NULL so it survives. The page's purge section reads
@@ -3892,7 +3895,9 @@ and the gate is computed style and geometry plus a text scan.
 - **Approval mail cannot be sent.** The approval request writes an
   `approval.mail_failed` audit entry, the applicant's status page and the pending
   list on `/admin` show the failure, and an admin can resend from that list. The
-  marker is derived (`store.approvalMailFailures()` compared with
+  status-page retry is throttled per user, suppresses the failure audit, and a new
+  send invalidates the previous unused links; the marker is derived
+  (`store.approvalMailFailures()` compared with
   `users.approval_sent_at`), so a later successful send clears it. See
   `docs/security.md` for the operator probe (`npm run mail:probe`).
 

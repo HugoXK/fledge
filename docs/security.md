@@ -104,8 +104,10 @@ can land.
 - The gateway refuses an expired or revoked token with `401 invalid_api_key` and
   a token whose scope is not `gateway` with `403 insufficient_scope`. A refused
   scope does not write `last_used_at` and no refusal echoes the secret.
-- Revoke stays one click in Settings and writes `token.revoked` to the audit log;
-  the list shows the scope, the expiry date and the last-used time.
+- Revoke stays one click in Settings and writes `token.revoked` to the audit log
+  only when the caller's own live token was actually revoked; missing, foreign or
+  already revoked ids answer the same error and write no audit. The list shows the
+  scope, the expiry date and the last-used time.
 
 ### Tamper-evident audit log (#1233)
 
@@ -624,7 +626,10 @@ whose duplicate risk a person still has to judge; a human resend is audited as
   scope, and the read is paged so one query never materialises the 5000-row cap.
 - The super-admin-only preview cookie renders the normal-user UI while leaving the
   actual session owner-scoped behind the scenes. The owner workspace is available
-  in preview like a normal-user page; advanced team routes remain blocked.
+  in preview like a normal-user page; advanced team routes remain blocked. In
+  preview every `/admin/*` write route refuses with `403 PREVIEW_READ_ONLY` and no
+  store, mail or audit side effect, except `/admin/simulation` and the platform
+  stop/resume routes.
 - Identity resolution (#541) reads active `repo_members` rows, active
   `scoped_grants` rows and the legacy `repos.user_id` owner. `superadmin` holds
   every capability; `admin` holds `grants.manage` plus only the repository
@@ -672,9 +677,9 @@ whose duplicate risk a person still has to judge; a human resend is audited as
   name the account without a `user_id` column), the two rows whose foreign key
   clears the account instead of deleting the row (`error_reports` and
   `feedback_triage`, whose `feedback_events` follow it), and
-  the six `settings` shapes that carry the account in the key or the value
-  (`quota_notified:`, `digest_sent:`, `email_test:`, `email_reply:`,
-  `github_app_state:`, `installation_sender:`). An account that gained a
+  the seven `settings` shapes that carry the account in the key or the value
+  (`quota_notified:`, `approval_retry:`, `digest_sent:`, `email_test:`,
+  `email_reply:`, `github_app_state:`, `installation_sender:`). An account that gained a
   repository, job, instance or GitHub installation is not erased: the run records
   `trial.purge_skipped` with the blocking resource and its count. The spend
   aggregate is computed **before** the rows go and kept as one bucket per
@@ -901,6 +906,12 @@ describes — `test/secretsDoc.test.ts` fails when it does.
 ### OAuth
 
 - `state` is a 32-byte random value; only its hash is stored, for 10 minutes.
+- Both `/auth/github` and `/auth/github/reauthorize` set an `HttpOnly`,
+  `SameSite=Lax`, `Path=/auth/github` cookie binding the state to the browser that
+  started the flow (`HMAC-SHA256` with `TOKEN_ENCRYPTION_KEY`). The callback
+  checks it before consuming the state and refuses a missing or mismatched
+  cookie with 400, no session and no consumed state. Every callback outcome
+  clears the cookie.
 - The callback consumes the state exactly once.
 - The OAuth token is used only to read the GitHub profile; repository access uses
   the user's fine-grained token.
@@ -966,8 +977,9 @@ managed by those products.
   trial-expiry notices go only to the account's usable notification address
   (`notify_email`, falling back to the GitHub email). A rejected or trial-expired
   account with no usable address is still updated and audited, and those user
-  notices never fall back to `ADMIN_EMAIL` or an empty recipient. The rejection
-  and trial-expiry copy points to administrator re-approval, not to a
+  notices never fall back to `ADMIN_EMAIL` or an empty recipient. Approval and
+  rejection decision notices resolve the address through the same rule. The
+  rejection and trial-expiry copy points to administrator re-approval, not to a
   reapplication or reply path the platform does not offer.
 
 ### Notification webhook egress
@@ -1379,6 +1391,11 @@ records it instead of swallowing it.
 - The automatic retry on `/apply/status` does **not** write an audit row: that
   page refreshes every 10 seconds and a failing SMTP host would otherwise flood
   the audit log.
+- The automatic retry is throttled per user by a persisted `approval_retry:<userId>`
+  timestamp (10-minute cooldown, claimed before the first `await`; a failed
+  attempt keeps it), and each new approve/reject pair invalidates the previous
+  unused links. An explicit admin resend and the initial `POST /apply` pass
+  `force` and still honor the 24-hour success dedupe.
 - The probe is `npm run mail:probe -- --to <address>`. It sends exactly one mail
   over the configured transport and prints `transport=… host=… elapsed=…ms` plus
   ok/failed; it prints neither the address nor a credential, and exits non-zero

@@ -443,7 +443,9 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
   app.post('/settings/tokens/:id/revoke', { auth: 'approved', csrf: 'required', config: { rateLimit: destructiveLimit } }, async (request, reply) => {
     const viewer = approvedCsrfGuard(request)
     if (requireRecentAuth(request, reply, viewer, 'token.revoke')) return reply
-    store.revokeApiToken(String((request.params as Record<string, string>).id), viewer.user.id)
+    if (!store.revokeApiToken(String((request.params as Record<string, string>).id), viewer.user.id)) {
+      return reply.redirect(banner('/settings', 'error', '这个 token 不存在，或不属于你。'))
+    }
     store.audit(viewer.user.id, 'token.revoked')
     return reply.redirect(banner('/settings', 'notice', 'Token 已撤销。'))
   })

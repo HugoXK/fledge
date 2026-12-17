@@ -218,6 +218,11 @@ export class Users {
     this.port.run('UPDATE approval_tokens SET used_at = ? WHERE token_hash = ?', nowIso(), tokenHash)
   }
 
+  /** Removes a user's unused approval links so only the newest pair can be redeemed. */
+  invalidateUnusedApprovalTokens(userId: string): number {
+    return this.port.runChanges('DELETE FROM approval_tokens WHERE user_id = ? AND used_at IS NULL', userId)
+  }
+
   createApiToken(input: { id: string; userId: string; kind: string; name: string; tokenHash: string; prefix: string; repoId?: string | null; scope?: string; expiresAt: string | null }): ApiTokenRow {
     this.port.run(
       'INSERT INTO api_tokens (id, user_id, kind, name, token_hash, prefix, repo_id, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -243,8 +248,15 @@ export class Users {
     this.port.run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowIso(), id)
   }
 
-  revokeApiToken(id: string, userId: string): void {
-    this.port.run('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ?', nowIso(), id, userId)
+  revokeApiToken(id: string, userId: string): boolean {
+    return (
+      this.port.runChanges(
+        'UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL',
+        nowIso(),
+        id,
+        userId,
+      ) > 0
+    )
   }
 
   listApiTokens(userId: string): ApiTokenRow[] {

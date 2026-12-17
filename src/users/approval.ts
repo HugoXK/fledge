@@ -8,7 +8,12 @@ import { randomToken, redact, sha256Hex } from '../lib/secrets.js'
 import { addDays } from '../lib/time.js'
 
 const RESEND_AFTER_MS = 24 * 60 * 60 * 1000
+export const APPROVAL_RETRY_COOLDOWN_MS = 10 * 60 * 1000
 const TOKEN_TTL_DAYS = 7
+
+export function approvalRetryKey(userId: string): string {
+  return `approval_retry:${userId}`
+}
 
 export interface ResolvedApproval {
   row: ApprovalRow
@@ -23,12 +28,26 @@ export class Approvals {
     private readonly mailer: Mailer,
   ) {}
 
-  async request(user: UserRow, options: { auditFailure?: boolean } = {}): Promise<{ sent: boolean; approveUrl?: string; rejectUrl?: string }> {
+  async request(user: UserRow, options: { auditFailure?: boolean; force?: boolean } = {}): Promise<{ sent: boolean; approveUrl?: string; rejectUrl?: string }> {
     if (user.status !== 'pending') return { sent: false }
     if (user.approval_sent_at !== null) {
       const sentAt = Date.parse(user.approval_sent_at)
       if (Number.isFinite(sentAt) && Date.now() - sentAt < RESEND_AFTER_MS) return { sent: false }
     }
+    const now = Date.now()
+    const retryKey = approvalRetryKey(user.id)
+    if (options.force !== true) {
+      const lastAttempt = this.store.getSetting(retryKey)
+      if (lastAttempt !== undefined) {
+        const at = Number(lastAttempt)
+        if (Number.isFinite(at) && now - at < APPROVAL_RETRY_COOLDOWN_MS) return { sent: false }
+      }
+    }
+    // Claim the window before the first await so a concurrent request sees it.
+    // A failed send keeps the claim: rolling it back would reintroduce the
+    // ten-second retry flood while SMTP is down.
+    this.store.setSetting(retryKey, String(now))
+    this.store.invalidateUnusedApprovalTokens(user.id)
     const approve = randomToken(32)
     const reject = randomToken(32)
     const expiresAt = addDays(TOKEN_TTL_DAYS)
@@ -81,8 +100,9 @@ export class Approvals {
       this.store.setUserStatus(resolved.user.id, 'approved', actor)
       this.store.audit(resolved.user.id, 'approval.approved', `by ${actor}`)
       const updated = this.store.userById(resolved.user.id)!
+      const to = notifyEmail(updated)
       try {
-        if (updated.email !== null && updated.email !== '') await this.mailer.send({ to: updated.email, ...approvedEmail(updated, this.config.baseUrl) })
+        if (to !== '') await this.mailer.send({ to, ...approvedEmail(updated, this.config.baseUrl) })
       } catch (error) {
         log.warn('approval notice failed', { error: String(error) })
       }
