@@ -926,7 +926,9 @@ and a skipped check never read the same. The writer of that field is the drill's
   primary `GITHUB_ADMIN_LOGIN` is promoted to owner on startup. Admins get the
   normal product UI plus a scoped management page for themselves and normal
   users; the super admin sees everyone, can set admins and is the only role that can
-  set unlimited quota. The owner can toggle a normal-user preview cookie that
+  set unlimited quota. A quota edit requires a valid number: an empty, missing or
+  whitespace-only field is a `400 BAD_QUOTA` and changes nothing, while an explicit
+  `0` sets the quota to zero. The owner can toggle a normal-user preview cookie that
   renders the simple UI while advanced routes stay blocked. An admin can open a
   read-only support view for a visible user and that user's jobs; it never
   mutates data or triggers work.

@@ -252,6 +252,7 @@ const MESSAGES: Record<string, string> = {
   '模型提供方已删除。': 'Model provider deleted.',
   '模型提供方已更新。': 'Model provider updated.',
   '模型提供方已添加。添加模型时会由 Fledge 测试连接。': 'Model provider added. Fledge tests the connection when you add a model.',
+  '这个模型已经添加过了。': 'This model has already been added.',
   '范围任务启动失败。': 'Could not start the scoping job.',
   '计划任务已排队。': 'Plan job queued.',
   '计划任务已排队；批准后才会写代码。': 'Plan job queued; no code is written until it is approved.',

@@ -92,6 +92,12 @@ its audit entry and its job event, one ERROR `chat` span, and the client gets a
 `502` with `provider_response_too_large`; no success row is written. The
 streaming path is forwarded chunk by chunk and has no such ceiling (#1876).
 
+Provider-controlled response headers are not forwarded: the gateway copies only
+`content-type` to the client and adds its own `x-fledge-*` quota headers, so a
+provider's `set-cookie`, `www-authenticate`, `proxy-authenticate` and other
+headers never reach the caller on successful, streamed or failed responses
+(#2025).
+
 An attempt that never reached a model is not billed: a `404` whose body says the
 model does not exist writes no ledger row, so a model its provider has retired
 costs nothing, and the fallback to the next selected model is priced on its own

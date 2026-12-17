@@ -65,6 +65,27 @@ function normalizeModelId(raw: string): string {
   return raw.trim().slice(0, 120)
 }
 
+// #2023/#2024: discovery output is untrusted; keep only string IDs carried by
+// objects, normalize them, drop blanks and dedupe before the 100-model cap.
+function discoveredModelIds(payload: unknown): string[] {
+  if (!Array.isArray(payload)) return []
+  const ids = new Set<string>()
+  for (const entry of payload as unknown[]) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = (entry as { id?: unknown }).id
+    if (typeof raw !== 'string') continue
+    const id = normalizeModelId(raw)
+    if (id !== '') ids.add(id)
+  }
+  return [...ids].slice(0, 100)
+}
+
+// #2024: the provider card compares stored IDs against the discovered query, so
+// that query is normalized the same way before the page filters pending models.
+function normalizeDiscoveredQuery(raw: string): string[] {
+  return [...new Set(raw.split(',').map(normalizeModelId).filter((id) => id !== ''))]
+}
+
 // #1225: the settings surface lives here so its registrations declare how they
 // are authorised. Paths, statuses, flash keys and messages are byte-identical to
 // the block this replaced in `src/app.ts`; only the redirect builder moved to
@@ -98,7 +119,7 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
         feedback: store.listFeedbackTriageForUser(viewer.user.id, 10),
         policy: { userDefault: store.getPolicy(viewer.user.id, null) ?? EMPTY_POLICY_DOCUMENT },
         discoveredProvider: queryText(request, 'discoveredProvider'),
-        discovered: (queryText(request, 'discovered') ?? '').split(',').filter((value) => value !== ''),
+        discovered: normalizeDiscoveredQuery(queryText(request, 'discovered') ?? ''),
         notice: request.flash?.notice?.text,
         error: request.flash?.error?.text,
       }),
@@ -211,8 +232,8 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
         timeoutMs: 20_000,
       })
       if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`)
-      const payload = JSON.parse(response.body) as { data?: Array<{ id?: unknown }> }
-      const models = Array.isArray(payload.data) ? payload.data.map((entry) => entry.id).filter((value): value is string => typeof value === 'string').slice(0, 100) : []
+      const payload = JSON.parse(response.body) as { data?: unknown } | null
+      const models = discoveredModelIds(payload !== null && typeof payload === 'object' ? payload.data : undefined)
       if (models.length === 0) throw new Error('提供方没有返回模型')
       return reply.redirect(banner(`/settings?discoveredProvider=${encodeURIComponent(provider.id)}&discovered=${encodeURIComponent(models.join(','))}#model-providers`, 'notice', `发现 ${models.length} 个模型。`))
     } catch (error) {
@@ -294,8 +315,11 @@ export function registerSettingsRoutes(fastify: FastifyInstance, deps: SettingsR
     const provider = store.modelProviderById(id, viewer.user.id)
     if (provider === undefined) return reply.code(404).send({ error: '模型提供方不存在。' })
     const body = form(request)
+    const model = normalizeModelId(body.model ?? '')
+    if (model !== '' && store.listProviderModels(provider.id).some((existing) => existing.model === model)) {
+      return reply.redirect(banner('/settings#model-providers', 'error', '这个模型已经添加过了。'))
+    }
     try {
-      const model = normalizeModelId(body.model ?? '')
       const label = (body.label ?? '').trim().slice(0, 120) || model
       if (model === '') throw new Error('请填写模型 ID')
       const key = decryptSecret(provider.key_enc, config.tokenEncryptionKey)
