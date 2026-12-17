@@ -118,14 +118,35 @@ export function patchesByFile(diffText) {
   return patches
 }
 
-/** The removed and added lines of one file's patch, ignoring the header lines. */
+// A `---`/`+++` line is a file header only before the first hunk of that file.
+// Inside a hunk it is a removed/added line whose content starts with `-`/`+`,
+// and dropping it let `++ <script>` or a forged release-shape line pass as a
+// header (#1941). `diff --git` returns to header position for the next file.
+export function changedLinesOfPatch(patch) {
+  const changed = []
+  let inHunk = false
+  for (const line of String(patch).split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      inHunk = false
+      continue
+    }
+    if (line.startsWith('@@')) {
+      inHunk = true
+      continue
+    }
+    if (!inHunk && (line.startsWith('---') || line.startsWith('+++'))) continue
+    if (line.startsWith('+') || line.startsWith('-')) changed.push(line)
+  }
+  return changed
+}
+
+/** The removed and added lines of one file's patch, ignoring its file headers. */
 export function linesOfPatch(patch) {
   const removed = []
   const added = []
-  for (const line of String(patch).split('\n')) {
-    if (line.startsWith('---') || line.startsWith('+++')) continue
+  for (const line of changedLinesOfPatch(patch)) {
     if (line.startsWith('-')) removed.push(line.slice(1))
-    else if (line.startsWith('+')) added.push(line.slice(1))
+    else added.push(line.slice(1))
   }
   return { removed, added }
 }
@@ -151,8 +172,11 @@ export function tierForChanges(changes, rules = loadRules()) {
     for (const rule of rules.escalations ?? []) {
       const to = String(rule.to ?? 'T2')
       if (!(rule.paths ?? []).some((pattern) => matches(path, pattern))) continue
-      const hitRemoved = (rule.removed ?? []).find((pattern) => removed.some((line) => new RegExp(pattern).test(line)))
-      const hitAdded = (rule.added ?? []).find((pattern) => added.some((line) => new RegExp(pattern).test(line)))
+      // A rule opts into matching flags; only the inline-script rule does, so
+      // the assertion rules stay case-sensitive (#1941).
+      const flags = rule.flags
+      const hitRemoved = (rule.removed ?? []).find((pattern) => removed.some((line) => new RegExp(pattern, flags).test(line)))
+      const hitAdded = (rule.added ?? []).find((pattern) => added.some((line) => new RegExp(pattern, flags).test(line)))
       const hit = hitRemoved ?? hitAdded
       if (hit === undefined) continue
       const next = stricter(tier, to)
@@ -186,8 +210,9 @@ export function classify(files, diffText = '', rules = loadRules()) {
   const result = tierForChanges(files.map((file) => ({ path: file, patch: patches.get(normalizePath(file))?.join('\n') })), rules)
   if (result.tier === 'T3') return result
   // A diff can name a pattern in a file the caller did not list; the changed-line
-  // half still sees it, so the two callers of this module cannot disagree.
-  const changed = String(diffText).split('\n').filter((line) => /^[+-]/.test(line) && !/^(---|\+\+\+)/.test(line))
+  // half still sees it through the same header-aware parser, so the two callers
+  // of this module cannot disagree.
+  const changed = changedLinesOfPatch(diffText)
   const hit = diffPatternHit(changed, rules)
   return hit === undefined ? result : { ...result, tier: 'T3', basis: `diff pattern ${hit}` }
 }

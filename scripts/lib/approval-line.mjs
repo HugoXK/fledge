@@ -12,7 +12,7 @@
 // The matcher is pure: the workflow fetches the body, the comments and the tier
 // and passes them in, so every refusal is testable without an API.
 
-import { classify } from './risk.mjs'
+import { changedLinesOfPatch, classify } from './risk.mjs'
 
 /** Refusal codes. Each is a stable string a workflow log and a doc can name. */
 export const APPROVAL_REFUSALS = {
@@ -41,10 +41,12 @@ export const APPROVAL_TIER = 'T3'
  * `tierForChanges()` both apply the T3 diff patterns (#1701), so this reader and
  * the review gate cannot read a T3-by-pattern tip as T1/T2.
  *
- * The diff text is rebuilt from the `+`/`-` lines alone. Both readers ignore
- * context lines, so a line nobody changed cannot raise the tier. A file the API
- * returned without a patch (a binary, or a diff too large to inline) refuses:
- * nothing may be inferred from lines nobody read.
+ * The diff text is rebuilt from the changed lines alone, under a synthetic hunk
+ * header, so a line whose content starts with `+` or `-` is content rather than
+ * a file header. Both readers ignore context lines, so a line nobody changed
+ * cannot raise the tier. A file the API returned without a patch (a binary, or
+ * a diff too large to inline) refuses: nothing may be inferred from lines
+ * nobody read.
  */
 export function classifyChangedFiles(files, rules) {
   const parts = []
@@ -56,12 +58,8 @@ export function classifyChangedFiles(files, rules) {
         reason: `the changed file ${String(file.path)} arrived without a patch, so its lines cannot be classified`,
       }
     }
-    const changed = []
-    for (const line of file.patch.split('\n')) {
-      if (line.startsWith('+++') || line.startsWith('---')) continue
-      if (line.startsWith('+') || line.startsWith('-')) changed.push(line)
-    }
-    parts.push(`diff --git a/${file.path} b/${file.path}`, ...changed)
+    const changed = changedLinesOfPatch(file.patch)
+    parts.push(`diff --git a/${file.path} b/${file.path}`, '@@ -0,0 +0,0 @@', ...changed)
   }
   const result = classify(files.map((file) => file.path), parts.join('\n'), rules)
   return { ok: true, tier: result.tier, basis: result.basis }

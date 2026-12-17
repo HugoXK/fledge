@@ -35,6 +35,7 @@ const SCRIPTS = [
   'scripts/changelog.mjs',
   'scripts/lib/changelog-fragments.mjs',
   'scripts/lib/mechanical-release.mjs',
+  'scripts/lib/risk.mjs',
   'scripts/lib/stranded-fragments.mjs',
 ]
 
