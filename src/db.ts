@@ -5393,20 +5393,23 @@ export class Store {
       repoId,
     )
     const changesRequested = outcomes.filter((row) => row.outcome === 'changes_requested').length
-    // #794: one sample per work item, taken at its first successful review. The
-    // old join pushed one sample per review job, so a PR reviewed four times
-    // contributed four samples and the median was of every decision, not the
-    // first. A first decision is the first review the work item finished with.
-    const reviewDelays = this.all<{ opened: string; reviewed: string }>(
-      `SELECT w.created_at AS opened, MIN(j.finished_at) AS reviewed
+    // #794/#1942: one sample per work item, at its first successful review; a
+    // later in-window review never replaces it. The sample counts only when the
+    // first review is inside the window, and both latencies start at the PR-open
+    // clock recorded on a job, not at the work item's creation time.
+    const reviewDelays = this.all<{ opened: string | null; reviewed: string }>(
+      `SELECT (SELECT MIN(p.pr_opened_at)
+                 FROM jobs p
+                WHERE p.work_item_id = w.id AND p.pr_opened_at IS NOT NULL) AS opened,
+              MIN(j.finished_at) AS reviewed
          FROM jobs j
          JOIN work_items w ON w.id = j.work_item_id
         WHERE j.repo_id = ? AND j.kind = 'review' AND j.status = 'succeeded'
-          AND j.finished_at IS NOT NULL AND j.finished_at >= ? AND w.pr_url IS NOT NULL
+          AND j.finished_at IS NOT NULL AND w.pr_url IS NOT NULL
         GROUP BY w.id`,
       repoId,
-      sinceIso,
     ).flatMap((row) => {
+      if (row.reviewed < sinceIso) return []
       const value = durationMs(row.opened, row.reviewed)
       return value === null ? [] : [value]
     })
@@ -5430,8 +5433,17 @@ export class Store {
       return parsed === undefined ? [] : [parsed]
     })
     const overrides = overrideDetails.length
-    const mergeDelays = this.all<WorkItemRow>('SELECT * FROM work_items WHERE repo_id = ? AND merged_at IS NOT NULL AND merged_at >= ?', repoId, sinceIso).flatMap((item) => {
-      const value = durationMs(item.created_at, item.merged_at)
+    const mergeDelays = this.all<{ opened: string | null; merged: string }>(
+      `SELECT (SELECT MIN(p.pr_opened_at)
+                 FROM jobs p
+                WHERE p.work_item_id = w.id AND p.pr_opened_at IS NOT NULL) AS opened,
+              w.merged_at AS merged
+         FROM work_items w
+        WHERE w.repo_id = ? AND w.merged_at IS NOT NULL AND w.merged_at >= ?`,
+      repoId,
+      sinceIso,
+    ).flatMap((row) => {
+      const value = durationMs(row.opened, row.merged)
       return value === null ? [] : [value]
     })
     const byModel = new Map<string, number>()
