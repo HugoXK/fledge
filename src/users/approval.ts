@@ -100,8 +100,9 @@ export class Approvals {
       this.store.setUserStatus(resolved.user.id, 'approved', actor)
       this.store.audit(resolved.user.id, 'approval.approved', `by ${actor}`)
       const updated = this.store.userById(resolved.user.id)!
+      const to = notifyEmail(updated)
       try {
-        if (updated.email !== null && updated.email !== '') await this.mailer.send({ to: updated.email, ...approvedEmail(updated, this.config.baseUrl) })
+        if (to !== '') await this.mailer.send({ to, ...approvedEmail(updated, this.config.baseUrl) })
       } catch (error) {
         log.warn('approval notice failed', { error: String(error) })
       }

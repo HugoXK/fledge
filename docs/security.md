@@ -966,8 +966,9 @@ managed by those products.
   trial-expiry notices go only to the account's usable notification address
   (`notify_email`, falling back to the GitHub email). A rejected or trial-expired
   account with no usable address is still updated and audited, and those user
-  notices never fall back to `ADMIN_EMAIL` or an empty recipient. The rejection
-  and trial-expiry copy points to administrator re-approval, not to a
+  notices never fall back to `ADMIN_EMAIL` or an empty recipient. Approval and
+  rejection decision notices resolve the address through the same rule. The
+  rejection and trial-expiry copy points to administrator re-approval, not to a
   reapplication or reply path the platform does not offer.
 
 ### Notification webhook egress
