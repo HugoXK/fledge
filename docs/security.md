@@ -568,7 +568,8 @@ then repeat it. Three layers apply to that text:
 
 Job and digest mail is sent from `MAIL_FROM` only to the super admin's configured
 `notify_email` (falling back to the GitHub email). It contains the repo, job id,
-issue/PR links, a summary or question text, daily spend and a link to the team
+issue/PR links, a summary or question text, daily spend, a status breakdown
+whose counts sum to the printed job total, and a link to the team
 console; it never contains a GitHub token, model key, bridge token or full
 prompt. The owner can set the address, disable job mail and disable the daily
 digest in Settings; approval and quota mail stay transactional. A question is
