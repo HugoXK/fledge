@@ -142,6 +142,7 @@ const MESSAGES: Record<string, string> = {
   '已换成新的会话 cookie，旧 cookie 已作废。': 'This session now uses a new cookie; the old one is no longer valid.',
   '没有其他会话需要退出。': 'No other session needed to be signed out.',
   '这个会话不存在，或不属于你。': 'That session does not exist, or it is not yours.',
+  '这个 token 不存在，或不属于你。': 'That token does not exist, or it is not yours.',
   '这是当前会话。请用“轮换当前会话”换一个新 cookie，或用退出登录结束它。': 'That is the current session. Use "Rotate this session" for a new cookie, or sign out to end it.',
   '已批准。': 'Approved.',
   '已拒绝。': 'Rejected.',
