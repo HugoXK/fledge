@@ -672,9 +672,9 @@ whose duplicate risk a person still has to judge; a human resend is audited as
   name the account without a `user_id` column), the two rows whose foreign key
   clears the account instead of deleting the row (`error_reports` and
   `feedback_triage`, whose `feedback_events` follow it), and
-  the six `settings` shapes that carry the account in the key or the value
-  (`quota_notified:`, `digest_sent:`, `email_test:`, `email_reply:`,
-  `github_app_state:`, `installation_sender:`). An account that gained a
+  the seven `settings` shapes that carry the account in the key or the value
+  (`quota_notified:`, `approval_retry:`, `digest_sent:`, `email_test:`,
+  `email_reply:`, `github_app_state:`, `installation_sender:`). An account that gained a
   repository, job, instance or GitHub installation is not erased: the run records
   `trial.purge_skipped` with the blocking resource and its count. The spend
   aggregate is computed **before** the rows go and kept as one bucket per

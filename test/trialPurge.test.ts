@@ -229,8 +229,9 @@ test('the purge leaves no row naming the account or its repositories in any tabl
     )
     store.run("INSERT INTO artifact_pointers (artifact, channel, version_id, updated_at) VALUES ('plan', 'dev', 'art_owner', ?)", STAMP)
     store.run('INSERT INTO events (at, user_id, name, repo_id, job_id) VALUES (?, ?, ?, ?, ?)', STAMP, user.id, 'job.finished', repo.id, 'job_owner')
-    // The six settings shapes the table carries outside any foreign key.
+    // The seven settings shapes the table carries outside any foreign key.
     store.setSetting(`quota_notified:${user.id}`, '1')
+    store.setSetting(`approval_retry:${user.id}`, String(Date.now()))
     store.setSetting(`digest_sent:${user.id}:2026-11-01`, STAMP)
     store.setSetting(`email_test:${user.id}`, STAMP)
     store.setSetting('email_reply:tok1', `${user.id}:${repo.id}:1`)
@@ -238,6 +239,7 @@ test('the purge leaves no row naming the account or its repositories in any tabl
     store.setSetting('installation_sender:42', 'trial-owner:1')
     // Controls: another account's rows and an unrelated setting must survive.
     store.setSetting('quota_notified:other-user', '1')
+    store.setSetting('approval_retry:other-user', '1')
     store.setSetting('installation_sender:43', 'someone-else:1')
 
     // The swept candidate path cannot reach this account — it has a repository by
@@ -262,6 +264,7 @@ test('the purge leaves no row naming the account or its repositories in any tabl
     const keys = store.listSettings('').map((row) => row.key)
     for (const gone of [
       `quota_notified:${user.id}`,
+      `approval_retry:${user.id}`,
       `digest_sent:${user.id}:2026-11-01`,
       `email_test:${user.id}`,
       'email_reply:tok1',
@@ -271,6 +274,7 @@ test('the purge leaves no row naming the account or its repositories in any tabl
       assert.ok(!keys.includes(gone), `the purge left the settings row ${gone}`)
     }
     assert.ok(keys.includes('quota_notified:other-user'), 'the purge removed another account\'s settings row')
+    assert.ok(keys.includes('approval_retry:other-user'), 'the purge removed another account\'s retry row')
     assert.ok(keys.includes('installation_sender:43'), 'the purge removed another account\'s sender row')
   } finally {
     store.close()

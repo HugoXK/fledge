@@ -3043,7 +3043,7 @@ the single delete path that #691's superadmin deletion also calls (it decides no
 eligibility — the caller asserts the account is dead). That function is one
 transaction: it computes the spend aggregate and the row counts, deletes the rows
 no cascade reaches (`artifact_versions.repo_id`, `audit_log.user_id`, `events`,
-the six `settings` shapes keyed or valued by the account id or login, and the two
+the seven `settings` shapes keyed or valued by the account id or login, and the two
 `ON DELETE SET NULL` rows `error_reports` and `feedback_triage`), deletes
 the `users` row so the repo-scoped cascade fires, and writes one `trial.purged`
 retention row with `user_id` NULL so it survives. The page's purge section reads

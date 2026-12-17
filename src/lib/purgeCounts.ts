@@ -60,18 +60,19 @@ const PURGE_REPO_TABLES = [
   'artifact_versions',
 ] as const
 
-// #690: the six `settings` shapes that carry the account in the key or the
+// #690: the seven `settings` shapes that carry the account in the key or the
 // value. The table has no foreign key and no user column, so neither the
 // cascade nor the column sweep can see them. Key-carried: `quota_notified:`,
-// `digest_sent:` and `email_test:`; value-carried: `email_reply:` and
-// `github_app_state:` hold the account id in the first segment,
-// `installation_sender:` holds the login.
+// `digest_sent:`, `email_test:` and `approval_retry:`; value-carried:
+// `email_reply:` and `github_app_state:` hold the account id in the first
+// segment, `installation_sender:` holds the login.
 export function purgeSettingsFilter(userId: string, login: string): { where: string; args: unknown[] } {
   const firstSegment = "substr(value, 1, instr(value || ':', ':') - 1)"
   return {
-    where: `(key = ? OR key LIKE ? OR key = ? OR (key LIKE ? AND ${firstSegment} = ?) OR (key LIKE ? AND ${firstSegment} = ?) OR (key LIKE ? AND ${firstSegment} = ?))`,
+    where: `(key = ? OR key = ? OR key LIKE ? OR key = ? OR (key LIKE ? AND ${firstSegment} = ?) OR (key LIKE ? AND ${firstSegment} = ?) OR (key LIKE ? AND ${firstSegment} = ?))`,
     args: [
       `quota_notified:${userId}`,
+      `approval_retry:${userId}`,
       `digest_sent:${userId}:%`,
       `email_test:${userId}`,
       'email_reply:%',
