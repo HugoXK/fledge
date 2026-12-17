@@ -71,9 +71,10 @@ The audit-log hash chain is a separate card and shares no code with this path.
 - Per-user OAuth tokens and per-repository fine-grained tokens: they live in the
   database encrypted with `TOKEN_ENCRYPTION_KEY` and are rotated by their owner
   through the UI, not on this host.
-- The three token-shaped test fixtures (`test/crypto.test.ts:32`,
-  `test/transcript.test.ts:52` and `test/transcript.test.ts:66`): they are fake,
-  and they are whitelisted by exact file and line in
-  `scripts/secret-scan-allowlist.json`. Three lines, not two: the transcript
-  suite needs a token-shaped string both to carry in a user message and to prove
-  the redaction removes it.
+- The two token-shaped test fixtures (`test/transcript.test.ts:52` and
+  `test/transcript.test.ts:66`): they are fake, and they are whitelisted by
+  exact file and line in `scripts/secret-scan-allowlist.json`. Two lines, not
+  three: the transcript suite needs a token-shaped string both to carry in a
+  user message and to prove the redaction removes it. The fixtures in
+  `test/crypto.test.ts` are assembled from fragments starting at line 33, so the
+  file holds no token-shaped literal and needs no allowlist entry.

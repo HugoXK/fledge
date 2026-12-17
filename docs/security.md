@@ -255,19 +255,25 @@ tracked as `sessions.recent_auth_at`:
   stale session gets a **Confirm with GitHub** link whose `next` returns to
   `/repos/<id>#danger` with the refreshed notice. The stale POST refusal also
   targets `#danger`, so the returning form is on screen instead of the page top.
-- The handlers that name `config.rateLimit` are rate-limited (60 attempts a
-  minute per route and client address) through `@fastify/rate-limit`, registered
-  with `global: false` so the ceiling is a property of those eight routes and
-  nothing else. The key generator is `rateLimitKey` over the address
-  `TRUST_PROXY` resolves, so a caller cannot mint a new bucket with a header or a
-  form field, and a refused attempt answers the plugin's 429 before the handler —
-  and therefore before anything is written or audited.
+- The handlers that name `config.rateLimit` are rate-limited through
+  `@fastify/rate-limit`, registered with `global: false` so only those routes are
+  capped and nothing else. Nineteen routes name it today in three bucket shapes:
+  twelve use the literal `destructiveLimit` bucket (60 attempts a minute per route
+  and client address), five use `destructiveClassLimit`, which reads
+  `config.rateLimit.destructive` so `RATE_LIMIT_DESTRUCTIVE_MAX` /
+  `RATE_LIMIT_DESTRUCTIVE_WINDOW_MS` can move it (defaults: 60 a minute), and two
+  use their own hourly literal buckets — `POST /feedback` at 5 an hour and
+  `POST /errors/:ref/report` at 10 an hour. The key generator is `rateLimitKey`
+  over the address `TRUST_PROXY` resolves, so a caller cannot mint a new bucket
+  with a header or a form field, and a refused attempt answers the plugin's 429
+  before the handler — and therefore before anything is written or audited.
 
-The ceiling is `max: 60` in a `timeWindow` of `60_000` ms, counted per route and
-per bucket, and it has no environment knob by design: the only way to loosen or
-revert it is to edit the two constants of `destructiveLimit` in `src/app.ts`
-(`max` and `timeWindow`) or to revert the commit that registered it, and
-loosening it gives up exactly the property above.
+The literal buckets are fixed constants in `src/app.ts`: `destructiveLimit` is
+`max: 60` in a `timeWindow` of `60_000` ms, and `feedbackLimit` /
+`errorReportLimit` are 5 and 10 per hour, counted per route and per bucket. The
+five `destructiveClassLimit` routes instead take their ceiling from
+`config.rateLimit`, so their window and limit follow the environment (see the
+class budgets below).
 
 A burst from one account — a batch of approvals, or a script driving several
 destructive calls — can therefore answer 429 inside a minute, and that is the
@@ -311,8 +317,9 @@ or `stale classification: POST /some/route` — when a mutation has no class or 
 table describes a route that no longer exists. A route added tomorrow is red
 until it names a class, so it can no longer be unlimited by accident.
 
-Classified is not yet the same as paced. The eight handlers that name
-`config.rateLimit` above keep their window and gain a class and nothing else;
+Classified is not yet the same as paced. The handlers that name
+`config.rateLimit` above (nineteen today, across literal, config-class and
+hourly buckets) keep their existing buckets and gain a class and nothing else;
 `POST /admin/users/:id/role` and `POST /repos/:id/run` were paced by an earlier
 slice, and `POST /repos/:id/role`, `POST /settings/providers/:id/delete`,
 `POST /repos/:id/team/stop` and `POST /repos/:id/jobs/:jobId/merge` are paced
@@ -905,7 +912,7 @@ describes — `test/secretsDoc.test.ts` fails when it does.
 
 ### OAuth
 
-- `state` is a 32-byte random value; only its hash is stored, for 10 minutes.
+- `state` is a 32-byte random value; only its hash is stored, for 20 minutes.
 - Both `/auth/github` and `/auth/github/reauthorize` set an `HttpOnly`,
   `SameSite=Lax`, `Path=/auth/github` cookie binding the state to the browser that
   started the flow (`HMAC-SHA256` with `TOKEN_ENCRYPTION_KEY`). The callback
