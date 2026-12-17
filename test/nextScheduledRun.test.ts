@@ -502,3 +502,49 @@ test('with every schedule paused the dashboard card says the schedule is paused 
     store.close()
   }
 })
+
+// #1943: a saved schedule row is not a promise the worker will run. The worker
+// only scans auto-iteration repositories and skips a not-ready instance; both
+// surfaces must name the gate instead of a planner instant.
+test('a saved schedule with auto-iteration off or a not-ready instance names the gate on both surfaces', async () => {
+  const base = testConfig()
+  for (const c of [
+    { gate: 'auto-off', line: 'Auto work off', pattern: /Automatic work is off\./ },
+    { gate: 'not-ready', line: 'Workspace not ready; no automatic run starts', pattern: /No repository can run automatically\./ },
+  ] as const) {
+    const config = c.gate === 'not-ready' ? testConfig({ flybot: { ...base.flybot, instanceImage: 'image' } }) : base
+    const store = new Store(':memory:')
+    const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+    try {
+      const user = makeUser(store, { login: `gate-${c.gate}`, status: 'approved' })
+      const cookie = `${sessionFor(built, user).cookie}; fledge_lang=en`
+      const repo = nextRunRepo(store, user, `repo_gate_${c.gate}`, c.gate)
+      seedAllClear(store, user, repo.id)
+      store.updateRepo(repo.id, { last_run_at: LAST_RUN_RECENT, ...(c.gate === 'auto-off' ? { auto_iterate: 0 } : {}) })
+      if (c.gate === 'not-ready') {
+        const companion = nextRunRepo(store, user, 'repo_gate_companion', 'companion')
+        seedAllClear(store, user, companion.id)
+        store.updateRepo(companion.id, { auto_iterate: 0 })
+        store.updateRepoInstance(repo.id, { status: 'starting' })
+      }
+      const row = store.saveSchedule({ id: `sch_gate_${c.gate}`, repoId: repo.id, kind: 'cron', expression: '0 9 * * 1-5', timezone: 'Asia/Shanghai' })
+      const promised = humanTimeShort(new Date(nextTime(scheduleFromRow(row)!, Date.now())!).toISOString())
+      const page = await built.app.inject({ method: 'GET', url: `/repos/${repo.id}`, headers: { cookie } })
+      assert.equal(page.statusCode, 200)
+      assert.equal(repoLine(page.body), c.line)
+      assert.equal(/data-next-source="([^"]*)"/.exec(page.body)?.[1], 'interval')
+      assert.ok(!page.body.includes(promised), 'the page names no planner instant')
+      if (c.gate === 'auto-off') assert.match(page.body, /Manual runs only/)
+      const dashboard = await built.app.inject({ method: 'GET', url: '/dashboard', headers: { cookie } })
+      assert.equal(dashboard.statusCode, 200)
+      const section = /<section class="card(?: [a-z-]+)?" id="next-action"[\s\S]*?<\/section>/.exec(dashboard.body)?.[0] ?? ''
+      assert.match(section, /data-next-action="locked"/)
+      assert.match(section, c.pattern)
+      assert.ok(!section.includes(promised), 'the dashboard names no planner instant')
+      assert.doesNotMatch(section, /Next automatic run/)
+    } finally {
+      await built.app.close()
+      store.close()
+    }
+  }
+})
