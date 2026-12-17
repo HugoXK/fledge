@@ -570,8 +570,8 @@ moves on with the next fix and is not a review outcome.
 | Reviews | completed review jobs with a score, terminated inside the window | no such review |
 | Average score | mean of those scores, one decimal | no scored review |
 | Changes requested | `changes_requested outcomes / outcomes recorded`, `x% (a/b)` | no outcome recorded in the window |
-| PR→first decision | median `first review finished_at − work item created_at`, one sample per work item | no linked PR review |
-| PR→merge | median `merged_at − created_at` for work items merged in the window | no merge |
+| PR→first decision | median `first review finished_at − PR opened_at`, one sample per work item, only when that first review is in the window | no linked PR review with a recorded opening |
+| PR→merge | median `merged_at − PR opened_at` for work items merged in the window | no merge with a recorded PR opening |
 | Model | the model each review ran, `label ×n` | no recorded model |
 | Overrides | `overrides / recorded changes-requested decisions`, `x% (a/b)`, plus each override's review job, model and tip | no recorded blocking decision in the window |
 

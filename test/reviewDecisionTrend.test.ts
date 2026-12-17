@@ -43,7 +43,14 @@ function seedWorkItem(
   store: Store,
   user: UserRow,
   repo: RepoRow,
-  input: { id: string; prNumber: number; openedDaysAgo: number; mergedDaysAgo?: number; state: string },
+  input: {
+    id: string
+    prNumber: number
+    createdDaysAgo: number
+    prOpenedDaysAgo?: number
+    mergedDaysAgo?: number
+    state: string
+  },
 ): void {
   store.createWorkItem({
     id: input.id,
@@ -55,7 +62,30 @@ function seedWorkItem(
     prState: input.mergedDaysAgo === undefined ? 'open' : 'merged',
     ...(input.mergedDaysAgo === undefined ? {} : { mergedAt: ago(input.mergedDaysAgo) }),
   })
-  store.run('UPDATE work_items SET created_at = ? WHERE id = ?', ago(input.openedDaysAgo), input.id)
+  store.run('UPDATE work_items SET created_at = ? WHERE id = ?', ago(input.createdDaysAgo), input.id)
+  if (input.prOpenedDaysAgo !== undefined) {
+    // #1681 records PR visibility on the job that first carries the URL. The
+    // review job itself names no PR, so the trend has to find this row.
+    const jobId = `job_pr_${input.id}`
+    store.createJob({
+      id: jobId,
+      repoId: repo.id,
+      userId: user.id,
+      trigger: 'manual',
+      goal: 'open the pull request',
+      callbackHash: `hash_${jobId}`,
+      platformTokenHash: `token_${jobId}`,
+      kind: 'iterate',
+      workItemId: input.id,
+      createdAt: ago(input.prOpenedDaysAgo + 1),
+    })
+    store.updateJob(jobId, {
+      status: 'succeeded',
+      finished_at: ago(input.prOpenedDaysAgo),
+      pr_url: `https://github.com/acme/${repo.name}/pull/${input.prNumber}`,
+      pr_opened_at: ago(input.prOpenedDaysAgo),
+    })
+  }
 }
 
 function seedReview(
@@ -101,26 +131,82 @@ test('the trend takes one first-decision sample per work item, and says so', () 
   const seeded = seed('first-decision')
   const { store, user, repo } = seeded
   try {
-    // item_a: opened ten days ago, reviewed once one day ago -> 9 days.
-    // item_b: opened eight days ago, reviewed three times (7, 6, 5 days ago);
+    // item_a: created ten days ago, PR opened nine days ago, reviewed once one day ago -> 8 days.
+    // item_b: created eight days ago, PR opened seven days ago, reviewed three times (6, 5, 4 days ago);
     //         the first decision is the 1-day one, not 2 and 3 as well.
-    // item_c: opened six days ago, reviewed once one day ago -> 5 days.
-    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, openedDaysAgo: 10, state: 'changes_requested' })
-    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, openedDaysAgo: 8, mergedDaysAgo: 4, state: 'merged' })
-    seedWorkItem(store, user, repo, { id: 'item_c', prNumber: 3, openedDaysAgo: 6, state: 'approved' })
+    // item_c: created six days ago, PR opened five days ago, reviewed once one day ago -> 4 days.
+    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, createdDaysAgo: 10, prOpenedDaysAgo: 9, state: 'changes_requested' })
+    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, createdDaysAgo: 8, prOpenedDaysAgo: 7, mergedDaysAgo: 4, state: 'merged' })
+    seedWorkItem(store, user, repo, { id: 'item_c', prNumber: 3, createdDaysAgo: 6, prOpenedDaysAgo: 5, state: 'approved' })
     seedReview(store, user, repo, { id: 'job_ra', finishedDaysAgo: 1, score: 50, model: 'model-a', workItemId: 'item_a' })
-    seedReview(store, user, repo, { id: 'job_rb1', finishedDaysAgo: 7, score: 40, model: 'model-b', workItemId: 'item_b' })
-    seedReview(store, user, repo, { id: 'job_rb2', finishedDaysAgo: 6, score: 55, model: 'model-b', workItemId: 'item_b' })
-    seedReview(store, user, repo, { id: 'job_rb3', finishedDaysAgo: 5, score: 60, model: 'model-b', workItemId: 'item_b' })
+    seedReview(store, user, repo, { id: 'job_rb1', finishedDaysAgo: 6, score: 40, model: 'model-b', workItemId: 'item_b' })
+    seedReview(store, user, repo, { id: 'job_rb2', finishedDaysAgo: 5, score: 55, model: 'model-b', workItemId: 'item_b' })
+    seedReview(store, user, repo, { id: 'job_rb3', finishedDaysAgo: 4, score: 60, model: 'model-b', workItemId: 'item_b' })
     seedReview(store, user, repo, { id: 'job_rc', finishedDaysAgo: 1, score: 91, model: 'model-a', workItemId: 'item_c' })
 
     const week = store.reviewTrend(repo.id, ago(7))
     assert.equal(week.reviews, 5, 'five reviews are still five reviews')
-    assert.equal(week.medianPrOpenToReviewMs, 5 * DAY, 'samples are 9, 1 (item_b first) and 5 days; the median is 5')
+    assert.equal(week.medianPrOpenToReviewMs, 4 * DAY, 'samples are 8, 1 (item_b first) and 4 days; the median is 4')
     assert.notEqual(week.medianPrOpenToReviewMs, 3 * DAY, 'counting every review of item_b would move the median to 3 days')
 
     const html = page(seeded)
     assert.match(html, /PR→first decision/, 'the column says which latency it is')
+  } finally {
+    seeded.store.close()
+  }
+})
+
+test('#1942: both PR latencies start when the PR opened, not when the work item was created', () => {
+  const seeded = seed('pr-open-clock')
+  const { store, user, repo } = seeded
+  try {
+    // f1: created eight days ago, PR opened four days ago, first review three
+    // days ago, merged one day ago -> 1 day to review, 3 days to merge.
+    seedWorkItem(store, user, repo, {
+      id: 'item_open', prNumber: 1, createdDaysAgo: 8, prOpenedDaysAgo: 4, mergedDaysAgo: 1, state: 'merged',
+    })
+    seedReview(store, user, repo, { id: 'job_open', finishedDaysAgo: 3, score: 88, model: 'model-a', workItemId: 'item_open' })
+
+    const week = store.reviewTrend(repo.id, ago(7))
+    assert.equal(week.medianPrOpenToReviewMs, DAY, 'the review waited one day after the PR opened')
+    assert.equal(week.medianPrOpenToMergeMs, 3 * DAY, 'the merge waited three days after the PR opened')
+  } finally {
+    seeded.store.close()
+  }
+})
+
+test('#1942: a first review outside the window is not replaced by a later review inside it', () => {
+  const seeded = seed('first-review-window')
+  const { store, user, repo } = seeded
+  try {
+    // f2: PR opened seven days ago, first review six days ago, second review
+    // two days ago, window starts three days ago. The first decision is outside
+    // the window, so the item has no sample at all.
+    seedWorkItem(store, user, repo, {
+      id: 'item_first', prNumber: 1, createdDaysAgo: 7, prOpenedDaysAgo: 7, state: 'changes_requested',
+    })
+    seedReview(store, user, repo, { id: 'job_first', finishedDaysAgo: 6, score: 40, model: 'model-a', workItemId: 'item_first' })
+    seedReview(store, user, repo, { id: 'job_second', finishedDaysAgo: 2, score: 80, model: 'model-a', workItemId: 'item_first' })
+
+    const week = store.reviewTrend(repo.id, ago(3))
+    assert.equal(week.medianPrOpenToReviewMs, null, 'the first review is outside the window, so a later one cannot stand in for it')
+  } finally {
+    seeded.store.close()
+  }
+})
+
+test('#1942: an item with no recorded PR-open clock contributes no latency sample', () => {
+  const seeded = seed('no-pr-open')
+  const { store, user, repo } = seeded
+  try {
+    seedWorkItem(store, user, repo, {
+      id: 'item_unopened', prNumber: 1, createdDaysAgo: 10, mergedDaysAgo: 4, state: 'merged',
+    })
+    seedReview(store, user, repo, { id: 'job_unopened', finishedDaysAgo: 6, score: 70, model: 'model-a', workItemId: 'item_unopened' })
+
+    const week = store.reviewTrend(repo.id, ago(7))
+    assert.equal(week.medianPrOpenToReviewMs, null, 'the item is skipped, not backdated to its creation')
+    assert.equal(week.medianPrOpenToMergeMs, null, 'the same skip applies to the merge latency')
   } finally {
     seeded.store.close()
   }
@@ -157,9 +243,9 @@ test('the override rate counts a merge past a recorded blocking decision', () =>
   const seeded = seed('override-rate')
   const { store, user, repo } = seeded
   try {
-    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, openedDaysAgo: 10, state: 'changes_requested' })
-    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, openedDaysAgo: 8, mergedDaysAgo: 4, state: 'merged' })
-    seedWorkItem(store, user, repo, { id: 'item_c', prNumber: 3, openedDaysAgo: 6, state: 'approved' })
+    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, createdDaysAgo: 10, state: 'changes_requested' })
+    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, createdDaysAgo: 8, mergedDaysAgo: 4, state: 'merged' })
+    seedWorkItem(store, user, repo, { id: 'item_c', prNumber: 3, createdDaysAgo: 6, state: 'approved' })
     seedReview(store, user, repo, { id: 'job_ra', finishedDaysAgo: 2, score: 50, model: 'model-a', workItemId: 'item_a' })
     seedReview(store, user, repo, { id: 'job_rb', finishedDaysAgo: 5, score: 60, model: 'model-b', workItemId: 'item_b' })
     seedReview(store, user, repo, { id: 'job_rc', finishedDaysAgo: 1, score: 91, model: 'model-a', workItemId: 'item_c' })
@@ -205,8 +291,8 @@ test('an override with no recorded blocking decision stays out of the rate', () 
   const seeded = seed('override-nothing')
   const { store, user, repo } = seeded
   try {
-    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, openedDaysAgo: 10, state: 'changes_requested' })
-    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, openedDaysAgo: 8, mergedDaysAgo: 4, state: 'merged' })
+    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, createdDaysAgo: 10, state: 'changes_requested' })
+    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, createdDaysAgo: 8, mergedDaysAgo: 4, state: 'merged' })
     seedReview(store, user, repo, { id: 'job_ra', finishedDaysAgo: 2, score: 50, model: 'model-a', workItemId: 'item_a' })
     seedReview(store, user, repo, { id: 'job_rb', finishedDaysAgo: 5, score: 72, model: 'model-b', workItemId: 'item_b' })
     store.audit(user.id, 'work_item.review_outcome', `item_a: changes_requested score=50 review=job_ra tip=${TIP_A} model=model-a`)
@@ -256,8 +342,8 @@ test('an override whose decision predates the identity says so on the page', () 
     // The decision row was written before #794, so it names no review job; the
     // override row is from the same build and carries `-` in every identity
     // field. The page must label the gap, not print three empty slots.
-    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, openedDaysAgo: 10, state: 'changes_requested' })
-    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, openedDaysAgo: 8, mergedDaysAgo: 4, state: 'merged' })
+    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, createdDaysAgo: 10, state: 'changes_requested' })
+    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, createdDaysAgo: 8, mergedDaysAgo: 4, state: 'merged' })
     seedReview(store, user, repo, { id: 'job_ra', finishedDaysAgo: 2, score: 50, model: 'model-a', workItemId: 'item_a' })
     seedReview(store, user, repo, { id: 'job_rb', finishedDaysAgo: 5, score: 60, model: 'model-b', workItemId: 'item_b' })
     store.audit(user.id, 'work_item.review_outcome', 'item_a: changes_requested score=50')

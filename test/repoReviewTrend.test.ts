@@ -69,7 +69,19 @@ function seedReview(store: Store, seed: ReviewSeed): void {
   })
 }
 
-function seedWorkItem(store: Store, user: UserRow, repo: RepoRow, input: { id: string; prNumber: number; openedDaysAgo: number; mergedDaysAgo?: number; state: string }): void {
+function seedWorkItem(
+  store: Store,
+  user: UserRow,
+  repo: RepoRow,
+  input: {
+    id: string
+    prNumber: number
+    createdDaysAgo: number
+    prOpenedDaysAgo?: number
+    mergedDaysAgo?: number
+    state: string
+  },
+): void {
   store.createWorkItem({
     id: input.id,
     repoId: repo.id,
@@ -80,9 +92,30 @@ function seedWorkItem(store: Store, user: UserRow, repo: RepoRow, input: { id: s
     prState: input.mergedDaysAgo === undefined ? 'open' : 'merged',
     ...(input.mergedDaysAgo === undefined ? {} : { mergedAt: ago(input.mergedDaysAgo) }),
   })
-  // The page asks when the PR was opened, so the fixture pins the row's own
-  // creation time rather than using "now" for every item.
-  store.run('UPDATE work_items SET created_at = ? WHERE id = ?', ago(input.openedDaysAgo), input.id)
+  store.run('UPDATE work_items SET created_at = ? WHERE id = ?', ago(input.createdDaysAgo), input.id)
+  if (input.prOpenedDaysAgo !== undefined) {
+    // #1942: the PR-open clock is recorded on a job that carries the URL, not
+    // on the work item's creation time.
+    const jobId = `job_pr_${input.id}`
+    store.createJob({
+      id: jobId,
+      repoId: repo.id,
+      userId: user.id,
+      trigger: 'manual',
+      goal: 'open the pull request',
+      callbackHash: `hash_${jobId}`,
+      platformTokenHash: `token_${jobId}`,
+      kind: 'iterate',
+      workItemId: input.id,
+      createdAt: ago(input.prOpenedDaysAgo + 1),
+    })
+    store.updateJob(jobId, {
+      status: 'succeeded',
+      finished_at: ago(input.prOpenedDaysAgo),
+      pr_url: `https://github.com/acme/${repo.name}/pull/${input.prNumber}`,
+      pr_opened_at: ago(input.prOpenedDaysAgo),
+    })
+  }
 }
 
 function seed(prefix: string): Seeded {
@@ -113,8 +146,8 @@ test('the two windows read one seed, and the rate and averages are the stored ro
   try {
     // Two pull requests opened before their review, one merged: the median is
     // read from those rows rather than guessed from the job's own timestamps.
-    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, openedDaysAgo: 10, mergedDaysAgo: 3, state: 'approved' })
-    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, openedDaysAgo: 8, state: 'changes_requested' })
+    seedWorkItem(store, user, repo, { id: 'item_a', prNumber: 1, createdDaysAgo: 10, prOpenedDaysAgo: 10, mergedDaysAgo: 3, state: 'approved' })
+    seedWorkItem(store, user, repo, { id: 'item_b', prNumber: 2, createdDaysAgo: 8, prOpenedDaysAgo: 8, state: 'changes_requested' })
     seedReview(store, { id: 'review_a', repo, user, finishedDaysAgo: 2, score: 80, model: 'model-a', workItemId: 'item_a' })
     seedReview(store, { id: 'review_b', repo, user, finishedDaysAgo: 4, score: 60, model: 'model-b', workItemId: 'item_b' })
     seedReview(store, { id: 'review_c', repo, user, finishedDaysAgo: 20, score: 90, model: 'model-a' })
@@ -208,11 +241,11 @@ test('another user\'s repository is never counted in this repository\'s trend', 
   const mine = seed('mine')
   const other = seed('other')
   try {
-    seedWorkItem(mine.store, mine.user, mine.repo, { id: 'mine_item', prNumber: 1, openedDaysAgo: 5, state: 'approved' })
+    seedWorkItem(mine.store, mine.user, mine.repo, { id: 'mine_item', prNumber: 1, createdDaysAgo: 5, state: 'approved' })
     seedReview(mine.store, { id: 'mine_review', repo: mine.repo, user: mine.user, finishedDaysAgo: 1, score: 88, model: 'model-mine', workItemId: 'mine_item' })
     mine.store.audit(mine.user.id, 'work_item.review_outcome', 'mine_item: approved score=88')
 
-    seedWorkItem(other.store, other.user, other.repo, { id: 'other_item', prNumber: 9, openedDaysAgo: 3, state: 'approved' })
+    seedWorkItem(other.store, other.user, other.repo, { id: 'other_item', prNumber: 9, createdDaysAgo: 3, state: 'approved' })
     seedReview(other.store, { id: 'other_review', repo: other.repo, user: other.user, finishedDaysAgo: 1, score: 12, model: 'model-other', workItemId: 'other_item' })
     other.store.audit(other.user.id, 'work_item.review_outcome', 'other_item: changes_requested score=12')
 

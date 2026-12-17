@@ -1807,9 +1807,9 @@ zero line. Alerts are localized, sorted by severity, and link to the affected re
 The repository page's Delivery section also carries `#review-trend`, one row per
 fixed window (7 and 30 days). `Store.reviewTrend(repoId, sinceIso)` is a read
 model over rows the platform already stores — completed review jobs for the
-score, the recorded model and the PR link, `work_items` for when the pull request
-was opened and merged, and the `work_item.review_outcome` audit row for the
-outcome. The audit row, not the work item's state, is the outcome: a review that
+score and the recorded model, the earliest `jobs.pr_opened_at` for when the pull
+request was opened, `work_items` for when it merged, and the
+`work_item.review_outcome` audit row for the outcome. The audit row, not the work item's state, is the outcome: a review that
 asks for changes moves the item to `changes_requested` and the next fix moves it
 on, so the current state would lose exactly the rework the trend is meant to
 show. There is no new table and no new job; the route computes the two cut-offs
@@ -1827,7 +1827,10 @@ beside the trend that reads them). A row written before those fields existed
 still parses, with the newer fields unknown, and the page says `revision not
 recorded` rather than printing a hash or an id that belongs to nothing. The
 PR→first-decision median takes one sample per work item, at its first successful
-review, so a PR reviewed four times is one first decision and not four; the
+review, so a PR reviewed four times is one first decision and not four; only
+that first review is tested against the window, and both latencies start at the
+earliest `jobs.pr_opened_at` for the item, so an item with no recorded opening
+contributes no sample. The
 override rate is `overrides / recorded changes-requested decisions` in the same
 window, its numerator being merges that named such a decision and went ahead.
 A threshold-only block is derived at merge time and has no decision row: its
