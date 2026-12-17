@@ -302,6 +302,7 @@ const MESSAGES: Record<string, string> = {
   '仅管理员可以停止平台。': 'Only an admin can stop the platform.',
   '仅管理员可以恢复平台。': 'Only an admin can restore the platform.',
   '预览模式不可删除账号。': 'Preview mode cannot delete an account.',
+  '预览模式下管理面板为只读，不能执行这个操作。': 'The admin panel is read-only in preview mode; this action cannot be performed.',
   '不能删除自己的账号。': 'You cannot delete your own account.',
   '不能删除最后一个超级管理员。': 'You cannot delete the last super admin.',
 }

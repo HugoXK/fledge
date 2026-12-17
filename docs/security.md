@@ -626,7 +626,10 @@ whose duplicate risk a person still has to judge; a human resend is audited as
   scope, and the read is paged so one query never materialises the 5000-row cap.
 - The super-admin-only preview cookie renders the normal-user UI while leaving the
   actual session owner-scoped behind the scenes. The owner workspace is available
-  in preview like a normal-user page; advanced team routes remain blocked.
+  in preview like a normal-user page; advanced team routes remain blocked. In
+  preview every `/admin/*` write route refuses with `403 PREVIEW_READ_ONLY` and no
+  store, mail or audit side effect, except `/admin/simulation` and the platform
+  stop/resume routes.
 - Identity resolution (#541) reads active `repo_members` rows, active
   `scoped_grants` rows and the legacy `repos.user_id` owner. `superadmin` holds
   every capability; `admin` holds `grants.manage` plus only the repository
