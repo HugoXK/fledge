@@ -967,8 +967,12 @@ checked like any other server-side request:
   refused at startup even when its host is allowlisted.
 - The host is resolved and every address is checked before the body is sent:
   loopback, RFC1918 and shared (100.64/10) ranges, link-local (including
-  `169.254.169.254`), multicast/reserved, IPv6 `::1`, ULA (`fc00::/7`),
-  link-local (`fe80::/10`) and IPv4-mapped private addresses are refused.
+  `169.254.169.254`), multicast, protocol-assignment (`192.0.0.0/24` and the
+  deprecated 6to4 relay `192.88.99.0/24`), documentation (`192.0.2.0/24`,
+  `198.51.100.0/24`, `203.0.113.0/24`) and benchmarking (`198.18.0.0/15`)
+  ranges, IPv6 `::1`, ULA (`fc00::/7`), link-local (`fe80::/10`), documentation
+  (`2001:db8::/32`), discard-only (`100::/64`) and benchmarking (`2001:2::/48`)
+  prefixes, and IPv4-mapped private and reserved addresses are refused.
 - Redirects are followed manually, at most five, and every target is resolved
   and checked again before the next request. A redirect from one origin to
   another drops the bearer secret, so a public target cannot forward it onward.

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { ModelAddressResolver } from '../src/gateway/modelUrl.js'
 import { assertSafeModelUrl, resolveSafeModelUrl, setModelAddressResolverForTest } from '../src/gateway/modelUrl.js'
+import { isBlockedIpAddress } from '../src/lib/ipAddress.js'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { encryptSecret, randomToken, sha256Hex } from '../src/lib/secrets.js'
@@ -179,7 +180,10 @@ test('the use-time guard refuses the whole blocked set, including mixed answers'
     '127.0.0.1', '127.8.9.10',
     '10.0.0.1', '172.16.0.1', '172.31.255.254', '192.168.1.1',
     '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1',
+    '192.0.0.1', '192.0.2.1', '198.18.0.1', '198.19.0.1',
+    '198.51.100.1', '203.0.113.10', '192.88.99.1',
     '::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254',
+    '2001:db8::1', '100::1', '2001:2::1', '::ffff:203.0.113.10',
     'fc00::1', 'fd12:3456:789a::1', 'fe80::1', '::',
   ]
   for (const address of blocked) {
@@ -211,4 +215,26 @@ test('the guard returns exactly the addresses it accepted', async () => {
     { address: '93.184.216.34', family: 4 },
     { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
   ])
+})
+
+test('#1967: the classifier refuses protocol, documentation, benchmark and reserved ranges', () => {
+  const blocked = [
+    '192.0.0.1', '192.0.0.255',
+    '192.0.2.1', '192.0.2.255',
+    '198.18.0.1', '198.19.0.1', '198.19.255.255',
+    '198.51.100.1', '198.51.100.255',
+    '203.0.113.10', '203.0.113.255',
+    '192.88.99.1', '192.88.99.255',
+    '2001:db8::1', '2001:db8:ffff:ffff:ffff:ffff:ffff:ffff',
+    '100::1', '100::ffff:ffff:ffff:ffff',
+    '2001:2::1', '2001:2:0:ffff:ffff:ffff:ffff:ffff',
+    '::ffff:203.0.113.10',
+    '[2001:DB8::1]', '2001:DB8::1%eth0', '[100::1%25eth0]',
+  ]
+  for (const address of blocked) {
+    assert.equal(isBlockedIpAddress(address), true, `${address} must be blocked`)
+  }
+  for (const address of ['93.184.216.34', '8.8.8.8', '192.0.1.1', '198.20.0.1', '2001:db9::1', '2001:2:1::1', '100:0:0:1::1']) {
+    assert.equal(isBlockedIpAddress(address), false, `${address} must stay public`)
+  }
 })
