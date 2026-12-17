@@ -153,15 +153,11 @@ async function readAnswer(res: http.IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
+// #2025: the provider is untrusted for response headers too; only content-type
+// is copied to the client, so cookies, auth challenges and debug headers stay in.
 function forwardHeaders(headers: http.IncomingHttpHeaders): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [name, value] of Object.entries(headers)) {
-    if (value === undefined) continue
-    const lower = name.toLowerCase()
-    if (['connection', 'transfer-encoding', 'keep-alive', 'content-length', 'content-encoding'].includes(lower)) continue
-    out[lower] = Array.isArray(value) ? value.join(', ') : value
-  }
-  return out
+  const value = headers['content-type']
+  return value === undefined ? {} : { 'content-type': Array.isArray(value) ? value.join(', ') : value }
 }
 
 function sseUsage(line: string): unknown {

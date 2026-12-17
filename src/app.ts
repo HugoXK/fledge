@@ -6487,7 +6487,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const body = form(request)
     const unlimited = body.unlimited === '1'
     if (unlimited && !superadmin) return reply.redirect(`/admin?error=${encodeURIComponent('只有超级管理员可以设置不限额。')}`)
-    const quota = Number(body.quota)
+    const quota = String(body.quota ?? '').trim() === '' ? Number.NaN : Number(body.quota)
     if (!unlimited && (!Number.isFinite(quota) || quota < 0 || quota > 10_000)) throw httpError(400, '额度必须是 0–10000 之间的数字。', 'BAD_QUOTA')
     if (!unlimited) store.setUserQuota(id, quota)
     store.setUserQuotaUnlimited(id, unlimited)
