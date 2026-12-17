@@ -17,6 +17,8 @@
 // identity plus the diff shape below are this module's whole claim; a caller
 // that skips those jobs must not treat the identity alone as a pass.
 
+import { changedLinesOfPatch } from './risk.mjs'
+
 export const MECHANICAL_PATHS = ['CHANGELOG.md', 'changelog.d/', 'package.json', 'package-lock.json', 'docker-compose.yml', 'README.md', 'README.zh.md']
 
 // Both READMEs state the release on exactly one status line, and the release
@@ -57,9 +59,7 @@ export function rewriteStatusLine(text, marker, version, date) {
 function statusShape(patch, name, marker, wanted) {
   const removed = []
   const added = []
-  for (const line of String(patch).split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) continue
-    if (!line.startsWith('+') && !line.startsWith('-')) continue
+  for (const line of changedLinesOfPatch(patch)) {
     const body = line.slice(1)
     if (!body.startsWith(marker)) {
       return { shaped: false, reason: `${name} changes a line that is not its status line: ${body.trim().slice(0, 80)}` }
@@ -164,9 +164,7 @@ export function mechanicalDiffShape(files, version) {
       if (!status.shaped) return status
       continue
     }
-    for (const line of patch.split('\n')) {
-      if (!line.startsWith('+') && !line.startsWith('-')) continue
-      if (line.startsWith('+++') || line.startsWith('---')) continue
+    for (const line of changedLinesOfPatch(patch)) {
       const added = line.startsWith('+')
       const body = line.slice(1)
       const shown = body.trim().slice(0, 80)

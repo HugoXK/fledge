@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decideDrive } from '../scripts/lib/release-drive.mjs'
-import { isMechanicalPath, mechanicalRelease, releaseIdentity } from '../scripts/lib/mechanical-release.mjs'
+import { isMechanicalPath, mechanicalDiffShape, mechanicalRelease, releaseIdentity } from '../scripts/lib/mechanical-release.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PLAN_OK = { shouldRelease: true, nextVersion: '0.3.0', reason: 'ok' }
@@ -88,6 +88,54 @@ test('the mechanical class needs branch, title and file set together', () => {
 })
 
 // --- the same five files are T3 without the key ------------------------------
+
+// #1941: the shape readers used to drop every `---`/`+++` line before checking
+// the shape, so a content line beginning `+` or `-` could hide behind the patch
+// prefix and ride a mechanical release through at T0 without a PASS.
+test('a forged content line keeps the docker-compose release diff unshaped', () => {
+  const clean = [
+    '@@ -1,2 +1,2 @@',
+    '-    image: fledge:0.7.0',
+    '+    image: fledge:0.8.0',
+  ].join('\n')
+  const forged = [
+    '@@ -1,2 +1,3 @@',
+    '-    image: fledge:0.7.0',
+    '+    image: fledge:0.8.0',
+    '+++ x-evil: yes',
+  ].join('\n')
+  assert.equal(mechanicalDiffShape([{ filename: 'docker-compose.yml', patch: clean }], '0.8.0').shaped, true)
+  const result = mechanicalDiffShape([{ filename: 'docker-compose.yml', patch: forged }], '0.8.0')
+  assert.equal(result.shaped, false, 'the `+++` line is an added content line, not a file header')
+  assert.match(result.reason, /docker-compose\.yml changes more than the image tag/)
+})
+
+test('README status shape refuses forged content lines', () => {
+  const cases = [
+    {
+      filename: 'README.md',
+      old: '> **Status:** `v0.3.1` is the latest release (2026-11-11) at <https://example.test/>.',
+      next: '> **Status:** `v0.3.2` is the latest release (2026-11-12) at <https://example.test/>.',
+    },
+    {
+      filename: 'README.zh.md',
+      old: '> **状态：** 最新发布是 `v0.3.1`（2026-11-11）：<https://example.test/>。',
+      next: '> **状态：** 最新发布是 `v0.3.2`（2026-11-12）：<https://example.test/>。',
+    },
+  ]
+  for (const { filename, old, next } of cases) {
+    const clean = ['@@ -1,2 +1,2 @@', `-${old}`, `+${next}`].join('\n')
+    assert.equal(mechanicalDiffShape([{ filename, patch: clean }], '0.3.2').shaped, true, `${filename}: the clean status edit is shaped`)
+    for (const forged of [
+      ['@@ -1,2 +1,3 @@', `-${old}`, `+${next}`, '+++ x-evil: yes'].join('\n'),
+      ['@@ -1,2 +1,2 @@', `-${old}`, '--- x-evil: yes', `+${next}`].join('\n'),
+    ]) {
+      const result = mechanicalDiffShape([{ filename, patch: forged }], '0.3.2')
+      assert.equal(result.shaped, false, `${filename}: forged ---/+++ content lines must not be skipped`)
+      assert.match(result.reason, /not its status line/)
+    }
+  }
+})
 
 test('risk-gate reports the same five-file diff as T3 without the branch and title', () => {
   const dir = gitRepo()

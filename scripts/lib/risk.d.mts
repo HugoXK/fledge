@@ -2,9 +2,19 @@
 // call them directly instead of only through the CLI.
 export type Tier = 'T0' | 'T1' | 'T2' | 'T3'
 
+export interface EscalationRule {
+  to?: Tier
+  why?: string
+  paths?: string[]
+  removed?: string[]
+  added?: string[]
+  flags?: string
+}
+
 export interface RiskRules {
   tiers?: Partial<Record<Tier, { paths?: string[]; diffPatterns?: string[] }>>
   limits?: Partial<Record<Tier, { files: number; lines: number }>>
+  escalations?: EscalationRule[]
   unknownPathTier?: Tier
   [key: string]: unknown
 }
@@ -31,9 +41,11 @@ export declare function loadRules(path?: string): RiskRules
 export declare function matchesPath(path: string, pattern: string): boolean
 export declare function tierForFiles(files: string[], rules?: RiskRules): TierResult
 /** One file's changed lines, split out of a unified diff, by new path. */
-export declare function patchesByFile(diffText: string): Map<string, string>
-/** The `+`/`-` lines of one file's patch, without the hunk headers. */
-export declare function linesOfPatch(patch: string): string[]
+export declare function patchesByFile(diffText: string): Map<string, string[]>
+/** The `+`/`-` lines of one file's patch, in order, with file headers ignored. */
+export declare function changedLinesOfPatch(patch: string): string[]
+/** The removed and added lines of one file's patch, ignoring its file headers. */
+export declare function linesOfPatch(patch: string): { removed: string[]; added: string[] }
 /** The tier of a pull request described by its files and their patches. */
 export declare function tierForChanges(changes: FileChange[], rules?: RiskRules): TierResult
 export declare function classify(files: string[], diffText?: string, rules?: RiskRules): TierResult
