@@ -358,9 +358,18 @@ export interface DigestInput {
 
 export function dailyDigestEmail(user: UserRow, input: DigestInput): { subject: string; text: string; html: string } {
   const isFailure = (status: string): boolean => status === 'failed' || status === 'quota_exhausted'
-  const succeeded = input.jobs.filter((job) => job.status === 'succeeded').length
-  const failed = input.jobs.filter((job) => isFailure(job.status)).length
-  const running = input.jobs.filter((job) => job.status === 'running' || job.status === 'queued').length
+  const counts = { succeeded: 0, failed: 0, running: 0, cancelled: 0, paused: 0, superseded: 0, other: 0 }
+  for (const job of input.jobs) {
+    if (job.status === 'succeeded') counts.succeeded += 1
+    else if (isFailure(job.status)) counts.failed += 1
+    else if (job.status === 'running' || job.status === 'queued') counts.running += 1
+    else if (job.status === 'cancelled') counts.cancelled += 1
+    else if (job.status === 'paused') counts.paused += 1
+    else if (job.status === 'superseded') counts.superseded += 1
+    else counts.other += 1
+  }
+  const { succeeded, failed, running, cancelled, paused, superseded, other } = counts
+  const buckets = `成功 ${succeeded} / 失败 ${failed} / 进行中 ${running} / 已取消 ${cancelled} / 已暂停 ${paused} / 已被取代 ${superseded}${other === 0 ? '' : ` / 其他 ${other}`}`
   const pullRequests = new Set(input.jobs.map((job) => job.prUrl).filter((url): url is string => url !== null)).size
   const usage = input.unlimited ? `今日消耗 ¥${input.usedCny.toFixed(2)}（不限额）` : `今日消耗 ¥${input.usedCny.toFixed(2)}，剩余 ¥${input.remainingCny.toFixed(2)}`
   // Email clients cannot colour a subject; the bracket marker is the title the
@@ -382,7 +391,7 @@ export function dailyDigestEmail(user: UserRow, input: DigestInput): { subject: 
     `@${user.login}，这是 Fledge 今天为你托管仓库做的工作。`,
     '',
     ...failureLine,
-    `${input.jobs.length} 个任务（成功 ${succeeded} / 失败 ${failed} / 进行中 ${running}），打开 ${pullRequests} 个 PR；${usage}。`,
+    `${input.jobs.length} 个任务（${buckets}），打开 ${pullRequests} 个 PR；${usage}。`,
     '',
     '今天：',
     ...jobLines,
@@ -400,7 +409,7 @@ export function dailyDigestEmail(user: UserRow, input: DigestInput): { subject: 
     mailFooter(),
   ].join('\n')
   const html = emailShell(`${failureBanner}<p>@${escapeHtml(user.login)}，这是 Fledge 今天为你托管仓库做的工作。</p>
-<p>${input.jobs.length} 个任务（成功 ${succeeded} / 失败 ${failed} / 进行中 ${running}），打开 ${pullRequests} 个 PR；${escapeHtml(usage)}。</p>
+<p>${input.jobs.length} 个任务（${buckets}），打开 ${pullRequests} 个 PR；${escapeHtml(usage)}。</p>
 <h3>今天</h3>
 ${input.jobs.length === 0 ? '<p>今天没有新任务。</p>' : `<ul>${input.jobs.slice(0, 12).map((job) => `<li${isFailure(job.status) ? ' style="color:#b42318"' : ''}><strong>${escapeHtml(job.repo)}</strong> · ${escapeHtml(job.kind)} · ${escapeHtml(job.status)}${job.reviewScore === null ? '' : ` · ${job.reviewScore}/100`}${job.costUsd > 0 ? ` · $${job.costUsd.toFixed(4)}` : ''}${job.summary === '' ? '' : `<br />${escapeHtml(job.summary.slice(0, 240))}`}${job.issueUrl === null ? '' : `<br />Issue: <a href="${escapeHtml(job.issueUrl)}">${escapeHtml(job.issueUrl)}</a>`}${job.prUrl === null ? '' : `<br />PR: <a href="${escapeHtml(job.prUrl)}">${escapeHtml(job.prUrl)}</a>`}</li>`).join('')}</ul>`}
 <h3>明天</h3>
