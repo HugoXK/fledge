@@ -915,6 +915,113 @@ test('a plan must be approved by a maintainer before execution', async () => {
   }
 })
 
+test('the repository page draws rule and security controls from the acting role', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const owner = makeUser(store, { login: 'repo-controls-owner', status: 'approved' })
+    const member = makeUser(store, { login: 'repo-controls-developer', status: 'approved' })
+    const maintainerRepo = store.createRepo({ id: 'repo_controls_maintainer', userId: owner.id, owner: 'o', name: 'controls', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.addRepoMember({ repoId: maintainerRepo.id, userId: member.id, role: 'developer', grantedBy: owner.id })
+    const nullRepo = store.createRepo({ id: 'repo_controls_null', userId: owner.id, owner: 'o', name: 'controls-null', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: null, goal: '', autoIterate: false, intervalMinutes: 1440 })
+    for (const repo of [maintainerRepo, nullRepo]) {
+      store.writeSecurityFindings(repo.id, [{ id: 'js/path-injection src/app.ts:120', state: 'open', firstSeenJob: 'job_seed', lastSeenJob: 'job_seed', reason: null, dismissedInJob: null }])
+    }
+    const developerSession = sessionFor(built, member)
+    const ownerSession = sessionFor(built, owner)
+    const memberPage = await built.app.inject({ method: 'GET', url: `/repos/${maintainerRepo.id}`, headers: { cookie: developerSession.cookie } })
+    assert.equal(memberPage.statusCode, 200)
+    assert.doesNotMatch(memberPage.body, /id="repo-rules"/, 'a developer member gets no rule-override entry')
+    assert.doesNotMatch(memberPage.body, /\/security-findings\/[^"]+\/(dismiss|fix)"/, 'a developer member gets no finding decision forms')
+    const ownerPage = await built.app.inject({ method: 'GET', url: `/repos/${nullRepo.id}`, headers: { cookie: ownerSession.cookie } })
+    assert.equal(ownerPage.statusCode, 200)
+    assert.match(ownerPage.body, /id="repo-rules"/, 'an owner with no upstream role still gets the rule-override entry')
+    assert.match(ownerPage.body, /\/security-findings\/[^"]+\/dismiss"/, 'an owner with no upstream role gets the dismiss form')
+    assert.match(ownerPage.body, /\/security-findings\/[^"]+\/fix"/, 'an owner with no upstream role gets the fix form')
+  } finally {
+    await built.close()
+  }
+})
+
+test('plan and rule-change controls follow the viewer role, not the connection role', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const owner = makeUser(store, { login: 'viewer-role-owner', status: 'approved' })
+    const member = makeUser(store, { login: 'viewer-role-developer', status: 'approved' })
+    const maintainerRepo = store.createRepo({ id: 'repo_viewer_role_maintainer', userId: owner.id, owner: 'o', name: 'vr', defaultBranch: 'main', targetBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', planRequired: true, goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.addRepoMember({ repoId: maintainerRepo.id, userId: member.id, role: 'developer', grantedBy: owner.id })
+    const nullRepo = store.createRepo({ id: 'repo_viewer_role_null', userId: owner.id, owner: 'o', name: 'vrn', defaultBranch: 'main', targetBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: null, planRequired: true, goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const evidence = JSON.stringify({ scope: 'src/parser.ts', acceptance: 'the plan runs', testPlan: 'read the page', testRed: 'the page hid the decision', testGreen: 'the page shows the decision', tests: 'node:test', checks: 'npm run check', files: 1, risk: 'low', rollback: 'revert the commit' })
+    const plan = (repoId: string, id: string, userId: string, withEvidence: boolean): void => {
+      const job = store.createJob({ id, repoId, userId, trigger: 'manual', goal: 'plan goal', callbackHash: `cb-${id}`, platformTokenHash: '', kind: 'plan', baseBranch: 'main' })
+      store.updateJob(job.id, { status: 'succeeded', summary: 'Plan: change src/parser.ts', finished_at: new Date().toISOString(), ...(withEvidence ? { evidence_json: evidence } : {}) })
+    }
+    const ruleChange = JSON.stringify({
+      ok: true,
+      checkedAt: '2026-11-16T09:00:00.000Z',
+      sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+      prState: 'open',
+      draft: false,
+      mergeableState: 'clean',
+      checks: { total: 3, green: 3, failing: [], pending: [] },
+      combinedStatus: 'success',
+      reviews: { changesRequested: false, approvals: 1 },
+      testEvidence: { state: 'verified', claimed: true, greenChecks: ['tests'], failingChecks: [] },
+      reasons: [],
+      ruleChange: { paths: ['docs/api.md', 'src/views/pages.ts'], acknowledged: false },
+    })
+    const failedRule = (repoId: string, id: string, userId: string): void => {
+      const job = store.createJob({ id, repoId, userId, trigger: 'manual', goal: 'g', callbackHash: `cb-${id}`, platformTokenHash: '', kind: 'iterate' })
+      store.updateJob(job.id, { status: 'failed', finished_at: new Date().toISOString(), verification_json: ruleChange })
+    }
+    plan(maintainerRepo.id, 'job_viewer_role_dev_plan', owner.id, true)
+    plan(maintainerRepo.id, 'job_viewer_role_dev_blind', owner.id, false)
+    failedRule(maintainerRepo.id, 'job_viewer_role_dev_rule', owner.id)
+    plan(nullRepo.id, 'job_viewer_role_null_plan', owner.id, true)
+    plan(nullRepo.id, 'job_viewer_role_null_blind', owner.id, false)
+    failedRule(nullRepo.id, 'job_viewer_role_null_rule', owner.id)
+    const developer = sessionFor(built, member)
+    const ownerSession = sessionFor(built, owner)
+    const pageFor = (session: { cookie: string }, repoId: string, jobId: string) => built.app.inject({
+      method: 'GET',
+      url: `/repos/${repoId}/jobs/${jobId}`,
+      headers: { cookie: `${session.cookie}; fledge_lang=en` },
+    })
+
+    const devPlan = await pageFor(developer, maintainerRepo.id, 'job_viewer_role_dev_plan')
+    assert.equal(devPlan.statusCode, 200)
+    assert.doesNotMatch(devPlan.body, /\/approve-plan"/, 'a developer member gets no approval form')
+    assert.doesNotMatch(devPlan.body, /data-plan-primary/, 'a developer member gets no primary plan action')
+    assert.match(devPlan.body, /Waiting for a maintainer to decide this plan\./)
+    const devBlind = await pageFor(developer, maintainerRepo.id, 'job_viewer_role_dev_blind')
+    assert.equal(devBlind.statusCode, 200)
+    assert.doesNotMatch(devBlind.body, /data-plan-primary/, 'a developer member gets no incomplete-plan decision form')
+    assert.match(devBlind.body, /Waiting for a maintainer to reject this plan or ask for a complete one\./)
+
+    const ownerPlan = await pageFor(ownerSession, nullRepo.id, 'job_viewer_role_null_plan')
+    assert.equal(ownerPlan.statusCode, 200)
+    assert.match(ownerPlan.body, /\/approve-plan"/, 'an owner with no upstream role gets the approval form')
+    assert.match(ownerPlan.body, /data-plan-primary/, 'an owner with no upstream role gets the primary plan action')
+    const ownerBlind = await pageFor(ownerSession, nullRepo.id, 'job_viewer_role_null_blind')
+    assert.equal(ownerBlind.statusCode, 200)
+    assert.match(ownerBlind.body, /\/approve-plan"/, 'an owner with no upstream role gets the incomplete-plan form')
+    assert.match(ownerBlind.body, /data-plan-primary/, 'an owner with no upstream role gets the disabled primary action')
+    assert.match(ownerBlind.body, /<button[^>]*data-plan-primary[^>]*disabled/, 'the incomplete plan primary stays disabled')
+
+    const devRulePage = await pageFor(developer, maintainerRepo.id, 'job_viewer_role_dev_rule')
+    assert.equal(devRulePage.statusCode, 200)
+    assert.doesNotMatch(devRulePage.body, /\/ack-rule-change"/, 'a developer member gets no rule-change acknowledgement action')
+    const ownerRulePage = await pageFor(ownerSession, nullRepo.id, 'job_viewer_role_null_rule')
+    assert.equal(ownerRulePage.statusCode, 200)
+    assert.match(ownerRulePage.body, /\/ack-rule-change"/, 'an owner with no upstream role gets the rule-change acknowledgement action')
+  } finally {
+    await built.close()
+  }
+})
+
 test('a plan card pins the packet hash and offers only the decisions its state allows', async () => {
   const config = testConfig()
   const store = new Store(':memory:')
@@ -2866,6 +2973,7 @@ test('the job page leads with one primary action and folds the rest (#865)', () 
         repo,
         job: store.getJob(created.id)!,
         events: [],
+        viewerRole: 'maintainer',
         ...(postmortem === null ? {} : { postmortem }),
         ...(changeStory === undefined ? {} : { changeStory }),
       })
