@@ -266,12 +266,42 @@ function flowEntries(text: string): Map<string, string> {
   return entries
 }
 
+// YAML comments run to the end of the line when `#` starts a token. On the `on:`
+// line a comment can otherwise look like the value and hide the block beneath it.
+function stripYamlLineComment(value: string): string {
+  let quote: '"' | "'" | null = null
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index]
+    if (quote !== null) {
+      if (quote === '"' && char === '\\') {
+        index += 1
+        continue
+      }
+      if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      continue
+    }
+    if (char === '#' && (index === 0 || /\s/.test(value[index - 1] ?? ''))) return value.slice(0, index).trimEnd()
+  }
+  return value
+}
+
+// A flow event list (`[push, pull_request]`) is a bare list with no filters.
+function flowListFiresOnPush(value: string): boolean {
+  const inner = value.trim().replace(/^\[/, '').replace(/\]$/, '')
+  return inner.split(',').some((part) => /^\s*(['"]?)push\1\s*$/.test(part))
+}
+
 // Only the push event answers this question: a tag push is a push. A `tags:`
 // key under another event (`workflow_dispatch.inputs.tags`) is a field name, and
 // reading it as a trigger is the expensive mistake — it writes an irreversible
 // tag whose release workflow never runs.
 function inlineOnFiresOnTagPush(inline: string): boolean {
   const value = inline.trim()
+  if (value.startsWith('[')) return value.endsWith(']') && flowListFiresOnPush(value)
   if (value.startsWith('{')) {
     const events = flowEntries(value)
     if (!events.has('push')) return false
@@ -291,7 +321,7 @@ export function hasTagTriggeredWorkflow(text: string): boolean {
   const lines = text.split(/\r?\n/)
   const start = lines.findIndex((line) => /^on\s*:/.test(line))
   if (start === -1) return false
-  const inline = (lines[start] ?? '').replace(/^on\s*:/, '').trim()
+  const inline = stripYamlLineComment((lines[start] ?? '').replace(/^on\s*:/, '')).trim()
   if (inline !== '') return inlineOnFiresOnTagPush(inline)
 
   // The event key sits at the block's own indentation and its filters sit exactly
@@ -311,6 +341,15 @@ export function hasTagTriggeredWorkflow(text: string): boolean {
     if (width < eventIndent) break
     const key = /^\s*(?:-\s*)?['"]?([A-Za-z0-9_-]+)['"]?\s*:/.exec(line)?.[1] ?? null
     if (width === eventIndent) {
+      // A block sequence is the other spelling of an event list: `- push` is a
+      // bare push, just like `push:` with no filters beneath it.
+      const sequence = /^\s*-\s*(['"]?)([A-Za-z0-9_-]+)\1\s*(?:#.*)?$/.exec(line)
+      if (sequence !== null) {
+        if (event === 'push' && filterIndent === null) return true
+        event = sequence[2] ?? null
+        filterIndent = null
+        continue
+      }
       const rest = line.replace(/^\s*(?:-\s*)?['"]?[A-Za-z0-9_-]+['"]?\s*:/, '').trim()
       if (key === 'push' && rest.startsWith('{')) return flowEntries(rest).has('tags')
       // A bare `push:` filters nothing, so every push including a tag fires it.
