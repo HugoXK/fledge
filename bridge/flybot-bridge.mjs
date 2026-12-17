@@ -185,7 +185,7 @@ async function sendToBot(text, sessionId) {
 }
 
 function buildText(job) {
-  const kind = job.kind === 'review' ? 'review' : job.kind === 'discover' ? 'discover' : job.kind === 'plan' ? 'plan' : job.kind === 'scope' ? 'scope' : job.kind === 'verify' ? 'verify' : job.kind === 'provision' ? 'provision' : 'iterate'
+  const kind = job.kind === 'review' ? 'review' : job.kind === 'discover' ? 'discover' : job.kind === 'triage' ? 'triage' : job.kind === 'plan' ? 'plan' : job.kind === 'scope' ? 'scope' : job.kind === 'verify' ? 'verify' : job.kind === 'provision' ? 'provision' : 'iterate'
   const upstream = job.upstream || job.repo || {}
   const fork = job.fork || job.repo || upstream
   const rules = kind === 'review'
@@ -202,6 +202,12 @@ function buildText(job) {
           '- If you find one concrete issue, create exactly one focused issue on the upstream with evidence and a failing-test idea; report issueUrl. If nothing is concrete, report zero output and create nothing.',
           '- Never create an inventory, backlog, 盘点, 清账, reconcile or "audit the backlog" issue. Do not duplicate an open issue or PR.',
           '- Do not open a PR or send branch/prUrl.',
+        ]
+      : kind === 'triage'
+      ? [
+          '- This is a read-only triage job. Do not write code, create a branch, push, open a PR or merge; this work type may not touch the repository.',
+          '- Read the open issues and pull requests, the priority labels and any obvious duplicate pairs; rank the open work and report the board through the callback.',
+          '- Do not create or edit an issue, comment, branch or pull request; return the board only.',
         ]
       : kind === 'plan'
       ? [

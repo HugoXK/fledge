@@ -104,7 +104,7 @@ cause, so it is relayed verbatim instead of being replaced with a generic
 "could not reach DSH". Fledge classifies on that text and stores the provider
 failure code. `sessionId` in the payload routes
 the job to a repository-specific Lead, Product, Test or Reviewer session. `kind`
-may be `iterate`, `plan`, `scope`, `verify` or `review`.
+may be `iterate`, `discover`, `triage`, `plan`, `scope`, `verify` or `review`.
 
 The bridge also exposes `POST /dsh` (authenticated with `BRIDGE_TOKEN`) as a
 small proxy for DSH `/api/bot`. Fledge uses it to read state, rename the Chief
@@ -127,15 +127,18 @@ The agent prompt includes:
    recent CI; if one concrete defect or improvement is found, create at most one
    focused issue and report its URL; never open a branch or PR, and never create
    an inventory/backlog/盘点/清账/reconcile issue;
-5. for `kind=scope`: use the Product session to produce scope, non-goals,
+5. for `kind=triage`: read the open issues/PRs, priority labels and duplicates,
+   rank the open work and report the board through the callback; do not write
+   code, create a branch or PR, push, or edit an issue or comment;
+6. for `kind=scope`: use the Product session to produce scope, non-goals,
    acceptance criteria and a test plan; do not create a branch or PR;
-6. for `kind=verify`: use the Test session to run the relevant tests against the
+7. for `kind=verify`: use the Test session to run the relevant tests against the
    existing PR/branch and report `testRed`/`testGreen`; do not create a branch
    or PR;
-7. for `kind=review`: review every open PR, score each 0–100; post a COMMENT
+8. for `kind=review`: review every open PR, score each 0–100; post a COMMENT
    review, never request changes or approve/merge, and report `reviewScore` plus
    a `followUps` array for each Fledge PR that needs a same-branch fix;
-8. POST the result to `callbackUrl` with
+9. POST the result to `callbackUrl` with
    `{status, branch, prUrl, issueUrl, reviewScore, summary, error}`.
 
 A repository can also carry its own rule and skill files. When it does, the
