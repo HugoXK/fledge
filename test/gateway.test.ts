@@ -349,6 +349,46 @@ test('#1727 a policy-set repository whose selection is all refused lists nothing
   }
 })
 
+test('#1944 a repository without a provider policy does not list disabled-provider models', async () => {
+  const config = testConfig()
+  config.llm.key = 'platform-key'
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'models-disabled-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_models_disabled', userId: user.id, owner: 'o', name: 'd', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const raw = `flg_${randomToken(32)}`
+    store.createApiToken({ id: 'tok_models_disabled', userId: user.id, kind: 'instance', name: 'flybot', tokenHash: sha256Hex(raw), prefix: raw.slice(0, 8), repoId: repo.id, expiresAt: null })
+    const disabledProvider = store.createModelProvider({ id: 'prv_models_disabled', userId: user.id, label: 'Disabled', baseUrl: 'https://disabled.example/v1', keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true, allowed: false })
+    const enabledProvider = store.createModelProvider({ id: 'prv_models_enabled', userId: user.id, label: 'Enabled', baseUrl: 'https://enabled.example/v1', keyEnc: encryptSecret('provider-key', config.tokenEncryptionKey), allowPrivate: true })
+    const disabledModel = store.createProviderModel({ id: 'pvm_models_disabled', providerId: disabledProvider.id, model: 'disabled-model', label: 'Disabled Model' })
+    const enabledModel = store.createProviderModel({ id: 'pvm_models_enabled', providerId: enabledProvider.id, model: 'enabled-model', label: 'Enabled Model' })
+    const headers = { authorization: `Bearer ${raw}`, 'content-type': 'application/json' }
+    store.setRepoModelSelection(repo.id, [disabledModel.id], disabledModel.id)
+
+    const disabledOnly = await built.app.inject({ method: 'GET', url: '/v1/models', headers })
+    assert.equal(disabledOnly.statusCode, 200)
+    assert.deepEqual((disabledOnly.json() as { data: Array<{ id: string }> }).data.map((entry) => entry.id), [], 'a selected but disabled provider model must not be advertised')
+
+    const refused = await built.app.inject({ method: 'POST', url: '/v1/chat/completions', headers, payload: { model: disabledModel.id, messages: [{ role: 'user', content: 'hi' }] } })
+    assert.equal(refused.statusCode, 403)
+    assert.equal((refused.json() as { error: { code: string } }).error.code, 'FLEDGE_PROVIDER_DISABLED')
+
+    store.setRepoModelSelection(repo.id, [disabledModel.id, enabledModel.id], enabledModel.id)
+    const mixed = await built.app.inject({ method: 'GET', url: '/v1/models', headers })
+    assert.deepEqual((mixed.json() as { data: Array<{ id: string }> }).data.map((entry) => entry.id), [enabledModel.id], 'only the enabled selection is advertised')
+
+    // #1727: a policy-set repository with no selected models must not fall
+    // through to the platform model that POST refuses with POLICY_NO_MODEL.
+    store.setRepoProviderPolicy(repo.id, [enabledProvider.id], '')
+    store.setRepoModelSelection(repo.id, [], null)
+    const noSelection = await built.app.inject({ method: 'GET', url: '/v1/models', headers })
+    assert.deepEqual((noSelection.json() as { data: Array<{ id: string }> }).data.map((entry) => entry.id), [], 'a policy-set repository with no selection must not advertise the platform model')
+  } finally {
+    await built.close()
+  }
+})
+
 test('#1727 a repository without a policy and a token without a repository keep their platform answer', async () => {
   // #1895: GET /v1/models lists the platform model only when the platform key is
   // configured, because an unset key makes POST answer 503. Configure the key so
