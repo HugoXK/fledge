@@ -42,6 +42,7 @@ interface Harness {
   built: BuiltApp
   store: Store
   user: UserRow
+  member: UserRow
   repo: ReturnType<Store['createRepo']>
   job: JobRow
   item: ReturnType<Store['createWorkItem']>
@@ -52,7 +53,11 @@ interface Harness {
   close: () => Promise<void>
 }
 
-async function harness(options: { evidence?: boolean } = {}): Promise<Harness> {
+async function harness(options: {
+  evidence?: boolean
+  repoRole?: 'maintainer' | 'developer' | null
+  commenter?: 'owner' | 'developer-member' | 'maintainer-member' | 'unknown'
+} = {}): Promise<Harness> {
   const comments: { path: string; body: string }[] = []
   const github = await startFakeServer(async (request, response) => {
     const raw = await readBody(request)
@@ -66,13 +71,18 @@ async function harness(options: { evidence?: boolean } = {}): Promise<Harness> {
   })
   const store = new Store(':memory:')
   const user = makeUser(store, { login: 'plan-decision-user', status: 'approved' })
+  const member = makeUser(store, { login: 'plan-decision-member', status: 'approved' })
   store.setUserGithubToken(user.id, encryptSecret('gh-user-token', config.tokenEncryptionKey), 'repo')
+  const repoRole = options.repoRole === undefined ? 'maintainer' : options.repoRole
   const repo = store.createRepo({
     id: 'repo_plan_decision', userId: user.id, owner: 'octo', name: 'decision', defaultBranch: 'main',
-    tokenEnc: '', permission: 'admin', repoRole: 'maintainer', planRequired: true, goal: '',
+    tokenEnc: '', permission: 'admin', ...(repoRole === null ? {} : { repoRole }), planRequired: true, goal: '',
     autoIterate: false, intervalMinutes: 1440, installationId: 42,
     allowPaths: 'src/', denyPaths: 'docs/',
   })
+  if (options.commenter === 'developer-member' || options.commenter === 'maintainer-member') {
+    store.addRepoMember({ repoId: repo.id, userId: member.id, role: options.commenter === 'developer-member' ? 'developer' : 'maintainer', grantedBy: user.id })
+  }
   const job = store.createJob({
     id: 'job_plan_decision', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'plan the work',
     callbackHash: 'cb', platformTokenHash: '', kind: 'plan', baseBranch: 'main',
@@ -88,7 +98,7 @@ async function harness(options: { evidence?: boolean } = {}): Promise<Harness> {
   const session = sessionFor(built, user)
   let delivery = 0
   return {
-    built, store, user, repo, job: store.getJob(job.id)!, item, session, comments,
+    built, store, user, member, repo, job: store.getJob(job.id)!, item, session, comments,
     post: async (action, values = {}) => built.app.inject({
       method: 'POST',
       url: `/repos/${repo.id}/jobs/${job.id}/${action}`,
@@ -101,7 +111,16 @@ async function harness(options: { evidence?: boolean } = {}): Promise<Harness> {
         installation: { id: 42 },
         repository: { full_name: 'octo/decision' },
         issue: { number: 1, html_url: ISSUE_URL, title: 'Fix it', body: 'details' },
-        comment: { id: commentId, body: command, author_association: 'MEMBER', user: { login: user.login } },
+        comment: {
+          id: commentId,
+          body: command,
+          author_association: 'MEMBER',
+          user: {
+            login: options.commenter === 'developer-member' || options.commenter === 'maintainer-member'
+              ? member.login
+              : options.commenter === 'unknown' ? 'plan-decision-unknown' : user.login,
+          },
+        },
       }
       const raw = Buffer.from(JSON.stringify(payload))
       delivery += 1
@@ -296,6 +315,69 @@ test('a revision is queued before the plan is rejected, so a queue refusal can b
     const revisions = h.store.listJobsForRepo(h.repo.id).filter((job) => job.kind === 'plan' && job.id !== h.job.id)
     assert.equal(revisions.length, 1, 'the revision is queued once')
     assert.equal(revisions[0]?.work_item_id, h.item.id, 'on the same work item')
+  } finally {
+    await h.close()
+  }
+})
+
+// #1929: the /fledge approve command authorizes by the commenter's acting role
+// (connection owner or maintainer member), never by the connection's
+// `repo.repo_role`; an unknown commenter is refused rather than treated as the
+// owner. A refused command leaves the plan columns, work item and audit untouched.
+test('a developer member cannot approve a plan with the issue command on a declared-maintainer connection', async () => {
+  const h = await harness({ commenter: 'developer-member' })
+  try {
+    await h.deliver('/fledge approve', 910)
+    const reply = h.comments.at(-1)?.body ?? ''
+    assert.match(reply, /Only a maintainer can approve a plan\./)
+    const row = h.store.getJob(h.job.id)!
+    assert.equal(row.plan_approved_at, null, 'a developer member approved the plan')
+    assert.equal(row.plan_approved_by, null)
+    assert.equal(h.store.getWorkItem(h.item.id)!.state, 'triaged')
+    assert.equal(audits(h.store, 'job.plan_approved').length, 0)
+  } finally {
+    await h.close()
+  }
+})
+
+test('the owner approves a plan with the issue command when the connection has no chosen upstream role', async () => {
+  const h = await harness({ repoRole: null, commenter: 'owner' })
+  try {
+    await h.deliver('/fledge approve', 911)
+    const row = h.store.getJob(h.job.id)!
+    assert.notEqual(row.plan_approved_at, null, `the owner was refused: ${h.comments.at(-1)?.body ?? ''}`)
+    assert.equal(row.plan_approved_by, h.user.id)
+    assert.equal(h.store.getWorkItem(h.item.id)!.state, 'assigned')
+    assert.equal(audits(h.store, 'job.plan_approved').length, 1)
+  } finally {
+    await h.close()
+  }
+})
+
+test('a maintainer member approves a plan with the issue command on a declared-developer connection', async () => {
+  const h = await harness({ repoRole: 'developer', commenter: 'maintainer-member' })
+  try {
+    await h.deliver('/fledge approve', 912)
+    const row = h.store.getJob(h.job.id)!
+    assert.notEqual(row.plan_approved_at, null, `the maintainer member was refused: ${h.comments.at(-1)?.body ?? ''}`)
+    assert.equal(row.plan_approved_by, h.member.id, 'the command records the maintainer member, not the owner')
+    assert.equal(h.store.getWorkItem(h.item.id)!.state, 'assigned')
+    assert.equal(audits(h.store, 'job.plan_approved').length, 1)
+  } finally {
+    await h.close()
+  }
+})
+
+test('an unknown commenter cannot approve a plan with the issue command', async () => {
+  const h = await harness({ commenter: 'unknown' })
+  try {
+    await h.deliver('/fledge approve', 913)
+    assert.match(h.comments.at(-1)?.body ?? '', /Only a maintainer can approve a plan\./)
+    const row = h.store.getJob(h.job.id)!
+    assert.equal(row.plan_approved_at, null, 'an unknown commenter was resolved to the owner and approved the plan')
+    assert.equal(row.plan_approved_by, null)
+    assert.equal(h.store.getWorkItem(h.item.id)!.state, 'triaged')
+    assert.equal(audits(h.store, 'job.plan_approved').length, 0)
   } finally {
     await h.close()
   }

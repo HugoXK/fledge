@@ -348,12 +348,19 @@ test('a 422 on create re-reads the tag and records the raced Release instead of 
 })
 
 // The route is the maintainer surface; it must update the tracked row from the
-// fake API and must refuse a repository whose chosen role is not maintainer.
-async function routeHarness(options: { repoRole?: 'maintainer' | 'developer' } = {}) {
+// fake API and must authorize by the acting member's role, never `repo_role`.
+interface RouteOptions {
+  repoRole?: 'maintainer' | 'developer' | null
+  memberRole?: 'developer' | 'maintainer'
+}
+
+async function routeHarness(options: RouteOptions = {}) {
   const h = await harness({ runs: [run()], jobs: [job('build', 'success')] })
   const store = new Store(':memory:')
   const built = await buildApp({ config: h.config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
   const user = makeUser(store, { login: 'release-track-user', status: 'approved' })
+  const member = makeUser(store, { login: 'release-track-member', status: 'approved' })
+  const repoRole = options.repoRole === undefined ? 'maintainer' : options.repoRole
   const repo = store.createRepo({
     id: 'repo_release_track',
     userId: user.id,
@@ -362,13 +369,14 @@ async function routeHarness(options: { repoRole?: 'maintainer' | 'developer' } =
     defaultBranch: 'main',
     tokenEnc: encryptSecret('gh-token', h.config.tokenEncryptionKey),
     permission: 'admin',
-    repoRole: options.repoRole ?? 'maintainer',
+    ...(repoRole === null ? {} : { repoRole }),
     autoMerge: false,
     roleCheckedAt: new Date().toISOString(),
     goal: '',
     autoIterate: false,
     intervalMinutes: 1440,
   })
+  if (options.memberRole !== undefined) store.addRepoMember({ repoId: repo.id, userId: member.id, role: options.memberRole, grantedBy: user.id })
   const release = store.recordRelease({
     repoId: repo.id,
     userId: user.id,
@@ -380,7 +388,7 @@ async function routeHarness(options: { repoRole?: 'maintainer' | 'developer' } =
     actor: user.login,
   })
   assert.ok(release)
-  const session = sessionFor(built, user)
+  const session = sessionFor(built, options.memberRole === undefined ? user : member)
   const post = () => built.app.inject({
     method: 'POST',
     url: `/repos/${repo.id}/releases/${release.id}/check`,
@@ -392,6 +400,8 @@ async function routeHarness(options: { repoRole?: 'maintainer' | 'developer' } =
     store,
     repo,
     release,
+    user,
+    member,
     post,
     close: async () => { await built.close(); await h.close() },
   }
@@ -417,14 +427,47 @@ test('the maintainer check route records the run and prepares one draft', async 
   }
 })
 
-test('a developer role cannot run the check route', async () => {
-  const r = await routeHarness({ repoRole: 'developer' })
+// #1929: authorization reads the acting member's role, never the connection's
+// `repo_role`. A developer member of a declared-maintainer connection is refused
+// before any GitHub call or tracking write; the owner and a maintainer member are
+// not refused because the connection's chosen upstream role is NULL or developer.
+test('a developer member cannot run the check route on a declared-maintainer connection', async () => {
+  const r = await routeHarness({ repoRole: 'maintainer', memberRole: 'developer' })
   try {
     const posted = await r.post()
     assert.equal(posted.statusCode, 302)
-    assert.ok(flashOf(posted)?.error)
-    assert.equal(r.store.releaseById(r.release.id)?.status, 'tagged')
-    assert.equal(r.h.calls.filter((call) => call.url.startsWith('/repos/o/r/actions/runs')).length, 0)
+    assert.match(flashOf(posted)?.error?.text ?? '', /只有 maintainer 可以检查发布工作流/)
+    const row = r.store.releaseById(r.release.id)
+    assert.equal(row?.status, 'tagged', 'a developer member ran the release check')
+    assert.equal(row?.run_id, null)
+    assert.equal(r.h.calls.length, 0, 'a refused check called GitHub')
+  } finally {
+    await r.close()
+  }
+})
+
+test('the owner runs the check route when the connection has no chosen upstream role', async () => {
+  const r = await routeHarness({ repoRole: null })
+  try {
+    const posted = await r.post()
+    assert.equal(posted.statusCode, 302)
+    assert.equal(flashOf(posted)?.outcome?.key, 'checked', `the owner was refused: ${flashOf(posted)?.error?.text ?? ''}`)
+    const row = r.store.releaseById(r.release.id)
+    assert.equal(row?.status, 'draft_created')
+    assert.equal(row?.run_id, '123')
+    assert.equal(r.h.calls.filter((call) => call.url.startsWith('/repos/o/r/actions/runs')).length > 0, true)
+  } finally {
+    await r.close()
+  }
+})
+
+test('a maintainer member runs the check route on a declared-developer connection', async () => {
+  const r = await routeHarness({ repoRole: 'developer', memberRole: 'maintainer' })
+  try {
+    const posted = await r.post()
+    assert.equal(posted.statusCode, 302)
+    assert.equal(flashOf(posted)?.outcome?.key, 'checked', `a maintainer member was refused: ${flashOf(posted)?.error?.text ?? ''}`)
+    assert.equal(r.store.releaseById(r.release.id)?.status, 'draft_created')
   } finally {
     await r.close()
   }
