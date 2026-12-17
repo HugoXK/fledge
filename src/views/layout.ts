@@ -1,4 +1,5 @@
 import type { UserRow } from '../db.js'
+import { oauthConfigured } from '../auth/login.js'
 import { quotaView, type QuotaView } from '../gateway/quota.js'
 import type { Config } from '../config.js'
 import { localizeMessage, translator, type Locale, type Translate } from '../i18n.js'
@@ -326,7 +327,9 @@ export function layout(options: LayoutOptions): string {
       ? `<span class="account-avatar" aria-hidden="true">${escapeHtml(viewer.user.login.slice(0, 1).toUpperCase())}</span>`
       : ''
   const account = viewer === undefined || viewer === null
-    ? `<a class="btn btn-ghost btn-small" href="/auth/github">${escapeHtml(t('GitHub 登录', 'Sign in with GitHub'))}</a>`
+    ? oauthConfigured(config)
+      ? `<a class="btn btn-ghost btn-small" href="/auth/github">${escapeHtml(t('GitHub 登录', 'Sign in with GitHub'))}</a>`
+      : `<a class="btn btn-ghost btn-small" href="/#token-login">${escapeHtml(t('使用 GitHub token 登录', 'Sign in with a GitHub token'))}</a>`
     : `<div class="account">
         ${accountAvatar}
         <span class="account-name">@${escapeHtml(viewer.user.login)}</span>

@@ -375,3 +375,32 @@ test('the Key field of an existing entry is read-only and says why', async () =>
     await h.close()
   }
 })
+
+test('#1982: memory links use the recorded web base and encode a branch slash per segment', async () => {
+  const h = await harness()
+  try {
+    const ghe = h.store.createRepo({ id: 'repo_memory_ghe', userId: h.user.id, owner: 'team', name: 'repo', defaultBranch: 'release/1.0', upstreamHtmlUrl: 'https://ghe.example/team/repo', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const plain = h.store.createRepo({ id: 'repo_memory_plain', userId: h.user.id, owner: 'o', name: 'plain', defaultBranch: 'main', upstreamOwner: 'up', upstreamName: 'stream', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const add = (repoId: string, key: string, sources: string[], doc?: { path: string; pr: number }) => h.store.writeMemory({
+      repoId, key, kind: 'decision', status: 'active', verification: doc ? 'document' : 'human_asserted', audience: 'project', scope: doc ? 'docs' : '',
+      body: `${key} body`, digest: digest(`${key} body`), sourcesJson: JSON.stringify(sources), actorType: 'user', actorId: h.user.id, sourceJobId: null,
+      documentPath: doc?.path, documentPr: doc?.pr, reason: 'test', expectedRevision: 0,
+    })
+    add(ghe.id, 'decisions', ['pr#12', 'file:docs/decisions/x.md', 'commit:50d7beef'], { path: 'docs/decisions/x.md', pr: 12 })
+    add(plain.id, 'plain', ['file:src/x.ts'])
+    const get = (repoId: string, query = '') => h.built.app.inject({ method: 'GET', url: `/repos/${repoId}/memory${query}`, headers: { cookie: `${h.cookie}; fledge_lang=en` } })
+    for (const query of ['', '?key=decisions']) {
+      const response = await get(ghe.id, query)
+      assert.match(response.body, /https:\/\/ghe\.example\/team\/repo\//)
+      assert.doesNotMatch(response.body, /https:\/\/github\.com\/team\/repo/)
+      assert.doesNotMatch(response.body, /release%2F1\.0/)
+    }
+    const list = await get(ghe.id)
+    assert.match(list.body, /href="https:\/\/ghe\.example\/team\/repo\/blob\/release\/1\.0\/docs\/decisions\/x\.md"/)
+    assert.match(list.body, /href="https:\/\/ghe\.example\/team\/repo\/pull\/12"/)
+    const detail = await get(ghe.id, '?key=decisions')
+    assert.match(detail.body, /href="https:\/\/ghe\.example\/team\/repo\/commit\/50d7beef"/)
+    assert.match(detail.body, /href="https:\/\/ghe\.example\/team\/repo\/blob\/release\/1\.0\/docs\/decisions\/x\.md"/)
+    const fallback = await get(plain.id, '?key=plain'); assert.match(fallback.body, /href="https:\/\/github\.com\/up\/stream\/blob\/main\/src\/x\.ts"/)
+  } finally { await h.close() }
+})
