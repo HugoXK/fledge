@@ -137,7 +137,12 @@ as any mid-flight stream failure.
   in-app notification is written before the mail attempt, so it survives a failed
   send; a failed send also writes a `quota.mail_failed` audit row with the SMTP
   error redacted, because the day key is already set and that row is the only
-  trace that the reminder was never delivered.
+  trace that the reminder was never delivered. A platform-funded request that
+  crosses zero and the scheduler's quota-blocked path share one writer: when the
+  gateway has its `onQuotaExhausted` callback it only invokes `QuotaNotifier`,
+  which sets the day key and writes the in-app notice synchronously before the
+  mail attempt; without the callback the gateway records the same day-keyed
+  notification itself, so the notice is written once and never zero times.
 - A failed job before it starts (quota already zero) is recorded as
   `quota_exhausted` and does not call the model. The scheduler predicate that
   answers "why did this repository not start" reads the same answer
@@ -308,7 +313,9 @@ fallback. Every provider destination, whether repository-selected or reached
 through a user provider model, passes the same use-time URL guard
 (`resolveSafeModelUrl`); a refused destination answers `502` with
 `provider_destination_refused` / `FLEDGE_MODEL_DESTINATION_REFUSED` and is not
-retried or fallen back to another target.
+retried or fallen back to another target. The settings model discovery and
+connection-test requests (add, bulk add, update) use the same guard, address
+pinning and redirect refusal before they send a provider key.
 
 Provider base URLs may carry a query string (for example
 `https://host/v1?api-version=2024-01-01`); the gateway appends
@@ -342,8 +349,11 @@ nothing is saved. A provider can be edited after re-testing every existing model
 and "Discover models" reads `/v1/models` and bulk-adds only the models that pass
 the test. HTTP/private addresses require `ALLOW_PRIVATE_MODEL_URLS`, a
 per-user `allow_private_models` flag set by a superadmin, or the superadmin
-checkbox; the test must pass; the gateway host is the
-component that calls the model, so it must be able to reach the address.
+checkbox; creating and editing a provider apply that rule the same way, so the
+deployment-level allowance survives an edit without the checkbox while the
+per-user flag and superadmin need the box ticked. The test must pass; the
+gateway host is the component that calls the model, so it must be able to reach
+the address.
 
 Existing legacy `user_models` and `users.own_llm_*` rows are migrated into
 provider/model rows at startup. Existing `flybot:<repo>` and `job:<id>` tokens

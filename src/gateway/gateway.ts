@@ -7,6 +7,7 @@ import type { Config } from '../config.js'
 import type { RepoProviderModelRow, RepoRow, Store, UsageDetail, UserProviderModelRow, UserRow } from '../db.js'
 import { log } from '../lib/log.js'
 import { decryptSecret } from '../lib/secrets.js'
+import { recordQuotaNotice } from './notifier.js'
 import { headerCost, quotaView } from './quota.js'
 import { fallbackPriceTable, parsePriceTable, requestCost, type KnownRequestCost, type PriceTable } from '../metrics/cost.js'
 import { modelOrder, retiredModelFailure, retryableModelFailure } from './modelFallback.js'
@@ -700,8 +701,11 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       log.info('gateway usage', { user: authed.user.login, costUsd, model: targetModel, currency: detail.currency, ...(jobId === null ? {} : { trace: jobId }) })
       const updated = store.userById(authed.user.id)
       if (updated !== undefined && quotaView(updated, config).exhausted) {
-        store.notify(updated.id, 'quota', '平台额度已用完，请到 Settings → Model 配置你自己的模型 API。')
-        void deps.onQuotaExhausted?.(updated)
+        // #1998: one writer. With the callback wired (buildApp -> QuotaNotifier)
+        // the notifier owns the day key and the single in-app notification;
+        // without it the gateway records the same day-keyed notice itself.
+        if (deps.onQuotaExhausted !== undefined) void deps.onQuotaExhausted(updated)
+        else recordQuotaNotice(store, updated)
       }
     }
   })

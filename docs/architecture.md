@@ -2903,9 +2903,15 @@ an encrypted key and an optional private/HTTP flag, and can hold multiple models
 the user then sees the private-URL checkbox and must still pass the connection
 test. A repository selects which provider models it may use and which is default
 (`repo_model_selection`). Adding a model runs a 1-token test
-from Fledge and is refused on failure. A provider can be edited only after every
-existing model passes the new URL/key test; "Discover models" reads the
-provider's `/v1/models` and bulk-adds only passing models. The instance patch groups the selected
+from Fledge and is refused on failure. Model IDs are trimmed and capped at 120
+characters; bulk add rejects an empty ID or more than 100 distinct selections
+instead of silently dropping selections, and stores the normalized IDs. A
+provider can be edited only after every existing model passes the new URL/key
+test; "Discover models" reads the provider's `/v1/models` and bulk-adds only
+passing models. Discover and every connection test use the same use-time URL
+guard and pinned lookup as the gateway and refuse a 3xx without following it.
+Deleting a single model requires the model to belong to the provider named in
+the route. The instance patch groups the selected
 models under their providers as DSH models, and the gateway maps an alias back
 to its provider, key and underlying model. Applying a changed selection rewrites
 the patch and restarts the container only when no job is active. A repository can

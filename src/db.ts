@@ -5826,10 +5826,15 @@ export class Store {
     return this.get<ProviderModelRow>('SELECT * FROM provider_models WHERE id = ?', input.id)!
   }
 
-  deleteProviderModel(id: string, userId: string): boolean {
-    const row = this.get<{ id: string }>('SELECT pm.id FROM provider_models pm JOIN model_providers mp ON mp.id = pm.provider_id WHERE pm.id = ? AND mp.user_id = ?', id, userId)
+  deleteProviderModel(providerId: string, modelId: string, userId: string): boolean {
+    const row = this.get<{ id: string }>(
+      'SELECT pm.id FROM provider_models pm JOIN model_providers mp ON mp.id = pm.provider_id WHERE pm.id = ? AND pm.provider_id = ? AND mp.user_id = ?',
+      modelId,
+      providerId,
+      userId,
+    )
     if (row === undefined) return false
-    this.run('DELETE FROM provider_models WHERE id = ?', id)
+    this.run('DELETE FROM provider_models WHERE id = ? AND provider_id = ?', modelId, providerId)
     return true
   }
 
