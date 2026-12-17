@@ -50,7 +50,9 @@ export class GithubOAuth {
   constructor(private readonly config: Config) {}
 
   authorizeUrl(state: string, scopes = this.config.github.scopes): string {
-    const url = new URL('https://github.com/login/oauth/authorize')
+    // The authorize endpoint follows the configured OAuth host (default github.com,
+    // or a GitHub Enterprise host in GITHUB_OAUTH_TOKEN_URL) on the standard path.
+    const url = new URL('/login/oauth/authorize', this.config.github.oauthTokenUrl)
     url.searchParams.set('client_id', this.config.github.clientId)
     url.searchParams.set('redirect_uri', `${this.config.baseUrl}/auth/github/callback`)
     url.searchParams.set('scope', scopes)

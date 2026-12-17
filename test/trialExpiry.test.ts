@@ -75,6 +75,55 @@ test('an approved user past the seventh day without a repository is rejected, au
     assert.match(mail.text, /administrator/, 'the notice must name the administrator as the way back')
     assert.doesNotMatch(mail.text, /重新申请/, 'the notice promises a resubmission the app does not offer')
     assert.doesNotMatch(mail.text, /apply again/, 'the notice promises a resubmission the app does not offer')
+    for (const [label, body] of [['text', mail.text], ['html', mail.html ?? '']] as const) {
+      assert.doesNotMatch(body, /回复这封邮件/, `${label}: promises a reply channel`)
+      assert.doesNotMatch(body, /reply to this mail/i, `${label}: promises a reply channel`)
+      assert.match(body, /管理员/, `${label}: names the administrator as the way back`)
+      assert.match(body, /administrator/i, `${label}: names the administrator as the way back`)
+    }
+  } finally {
+    store.close()
+  }
+})
+
+test('#1984: an expired trial with no usable address is rejected and audited but not mailed', async () => {
+  for (const [label, email] of [['null', null], ['empty', '']] as const) {
+    const store = new Store(':memory:')
+    const mailer = new MemoryMailer()
+    try {
+      const user = makeUser(store, { login: `trial-no-email-${label}`, status: 'approved' })
+      store.run('UPDATE users SET email = ? WHERE id = ?', email, user.id)
+      backdate(store, user.id, 8)
+
+      const result = await sweepExpiredTrials(store, mailer, testConfig(), { now: new Date(NOW) })
+
+      assert.deepEqual(result.rejected, [user.login], `${label}: the sweep did not reject the account`)
+      assert.equal(store.userById(user.id)?.status, 'rejected', `${label}: the account is still approved`)
+      assert.equal(trialAudits(store, user.id), 1, `${label}: the trial.expired audit row is missing`)
+      assert.equal(result.emailed, 0, `${label}: a skipped notice was counted as emailed`)
+      assert.deepEqual(result.failed, [], `${label}: skipping a notice is not a failure`)
+      assert.equal(mailer.messages.length, 0, `${label}: a notice was sent without a usable address`)
+    } finally {
+      store.close()
+    }
+  }
+})
+
+test('#1984: an expired trial with notify_email still receives the notice at that address', async () => {
+  const store = new Store(':memory:')
+  const mailer = new MemoryMailer()
+  try {
+    const user = makeUser(store, { login: 'trial-notify-email', status: 'approved' })
+    store.run('UPDATE users SET email = NULL, notify_email = ? WHERE id = ?', 'alerts@example.com', user.id)
+    backdate(store, user.id, 8)
+
+    const result = await sweepExpiredTrials(store, mailer, testConfig(), { now: new Date(NOW) })
+
+    assert.equal(result.emailed, 1, 'the notice was not counted as emailed')
+    assert.equal(mailer.messages.length, 1, 'the notice was not sent once')
+    assert.equal(mailer.messages[0]!.to, 'alerts@example.com', 'the notice did not go to notify_email')
+    assert.equal(store.userById(user.id)?.status, 'rejected')
+    assert.equal(trialAudits(store, user.id), 1)
   } finally {
     store.close()
   }

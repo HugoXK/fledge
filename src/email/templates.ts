@@ -142,11 +142,11 @@ export function approvedEmail(user: UserRow, baseUrl: string): { subject: string
 
 export function rejectedEmail(user: UserRow, reason: string): { subject: string; text: string; html: string } {
   const subject = '[Fledge] 你的访问申请未通过'
-  const text = [`@${user.login}，你好：`, '', '这次申请没有通过。', reason === '' ? '' : `原因：${reason}`, '', '如果情况有变化，可以稍后重新申请。'].join('\n')
+  const text = [`@${user.login}，你好：`, '', '这次申请没有通过。', reason === '' ? '' : `原因：${reason}`, '', '如果情况有变化，请联系管理员重新批准这个账号；请不要重复提交申请。'].join('\n')
   const html = emailShell(`<p>@${escapeHtml(user.login)}，你好：</p>
 <p>这次申请没有通过。</p>
 ${reason === '' ? '' : `<p>原因：${escapeHtml(reason)}</p>`}
-<p>如果情况有变化，可以稍后重新申请。</p>`)
+<p>如果情况有变化，请联系管理员重新批准这个账号；请不要重复提交申请。</p>`)
   return { subject, text, html }
 }
 
@@ -159,7 +159,7 @@ export function trialExpiredEmail(user: UserRow, baseUrl: string): { subject: st
     `@${user.login}，你好：`,
     '',
     '你的 Fledge 预览试用已经结束：注册后 7 天内没有绑定任何仓库。',
-    '如果你曾经绑定过仓库（即使后来移除了），这条规则不适用于你——回复这封邮件，我们会恢复你的账号。',
+    '如果你曾经绑定过仓库（即使后来移除了），这条规则不适用于你——请联系管理员核实并恢复账号。',
     '想继续使用，请联系管理员重新批准这个账号；重新批准后不会再按 7 天规则收走访问。',
     '',
     `登录：${baseUrl}`,
@@ -169,20 +169,20 @@ export function trialExpiredEmail(user: UserRow, baseUrl: string): { subject: st
     `@${user.login}, hello:`,
     '',
     'Your Fledge preview trial has ended: no repository was connected within 7 days of registration.',
-    'If you connected a repository at any point, even one you removed later, this rule does not apply to you — reply to this mail and we will restore the account.',
+    'If you connected a repository at any point, even one you removed later, this rule does not apply to you — contact the administrator to verify and restore the account.',
     'To keep using Fledge, ask the administrator to re-approve the account; a re-approved account is not subject to the 7-day rule again.',
     '',
     `Sign in: ${baseUrl}`,
   ].join('\n')
   const html = emailShell(`<p>@${escapeHtml(user.login)}，你好：</p>
 <p>你的 Fledge 预览试用已经结束：注册后 7 天内没有绑定任何仓库。</p>
-<p>如果你曾经绑定过仓库（即使后来移除了），这条规则不适用于你——回复这封邮件，我们会恢复你的账号。</p>
+<p>如果你曾经绑定过仓库（即使后来移除了），这条规则不适用于你——请联系管理员核实并恢复账号。</p>
 <p>想继续使用，请联系管理员重新批准这个账号；重新批准后不会再按 7 天规则收走访问。</p>
 <p><a href="${escapeHtml(baseUrl)}">登录 Fledge</a></p>
 <hr />
 <p>@${escapeHtml(user.login)}, hello:</p>
 <p>Your Fledge preview trial has ended: no repository was connected within 7 days of registration.</p>
-<p>If you connected a repository at any point, even one you removed later, this rule does not apply to you — reply to this mail and we will restore the account.</p>
+<p>If you connected a repository at any point, even one you removed later, this rule does not apply to you — contact the administrator to verify and restore the account.</p>
 <p>To keep using Fledge, ask the administrator to re-approve the account; a re-approved account is not subject to the 7-day rule again.</p>
 <p><a href="${escapeHtml(baseUrl)}">Sign in to Fledge</a></p>`)
   return { subject, text, html }

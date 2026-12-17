@@ -80,6 +80,24 @@ function allTemplates(user: ReturnType<typeof makeUser>): NamedMail[] {
   ]
 }
 
+test('#1945: the rejection notice points to admin re-approval, not reapplication', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store, { login: 'rejected-notice', status: 'rejected' })
+    for (const reason of ['', '材料不完整']) {
+      const mail = rejectedEmail(user, reason)
+      for (const [label, body] of [['text', mail.text], ['html', mail.html]] as const) {
+        assert.match(body, /这次申请没有通过/, `${label}: keeps the denial`)
+        if (reason !== '') assert.match(body, /原因：材料不完整/, `${label}: keeps the reason`)
+        assert.doesNotMatch(body, /重新申请/, `${label}: promises reapplication`)
+        assert.match(body, /联系管理员/, `${label}: points to admin re-approval`)
+      }
+    }
+  } finally {
+    store.close()
+  }
+})
+
 test('every transactional email uses the one shared shell', () => {
   const store = new Store(':memory:')
   try {

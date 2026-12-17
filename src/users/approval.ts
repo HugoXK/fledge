@@ -1,6 +1,7 @@
 import type { Config } from '../config.js'
 import type { ApprovalRow, Store, UserRow } from '../db.js'
 import type { Mailer } from '../email/mailer.js'
+import { notifyEmail } from '../email/recipient.js'
 import { applicationEmail, applicationReceivedEmail, approvedEmail, rejectedEmail } from '../email/templates.js'
 import { log } from '../lib/log.js'
 import { randomToken, redact, sha256Hex } from '../lib/secrets.js'
@@ -90,8 +91,9 @@ export class Approvals {
     this.store.setUserStatus(resolved.user.id, 'rejected', actor)
     this.store.audit(resolved.user.id, 'approval.rejected', `by ${actor}`)
     const updated = this.store.userById(resolved.user.id)!
+    const to = notifyEmail(updated)
     try {
-      await this.mailer.send({ to: updated.email ?? this.config.mail.adminEmail, ...rejectedEmail(updated, '') })
+      if (to !== '') await this.mailer.send({ to, ...rejectedEmail(updated, '') })
     } catch (error) {
       log.warn('rejection notice failed', { error: String(error) })
     }

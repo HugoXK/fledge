@@ -1,5 +1,6 @@
 import type { Config } from '../config.js'
 import type { Store, TrialExpiryCandidate, TrialPurgeCandidate } from '../db.js'
+import { notifyEmail } from '../email/recipient.js'
 import { trialExpiredEmail } from '../email/templates.js'
 import type { Mailer } from '../email/mailer.js'
 import { log } from '../lib/log.js'
@@ -167,8 +168,10 @@ export async function sweepExpiredTrials(
 
     const user = store.userById(row.id)
     if (user === undefined) continue
+    const to = notifyEmail(user)
+    if (to === '') continue
     try {
-      await mailer.send({ to: user.email ?? config.mail.adminEmail, ...trialExpiredEmail(user, config.baseUrl) })
+      await mailer.send({ to, ...trialExpiredEmail(user, config.baseUrl) })
       result.emailed += 1
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

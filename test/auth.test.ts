@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildApp, safeLocalPath } from '../src/app.js'
+import { GithubOAuth } from '../src/auth/github.js'
 import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { randomToken, sha256Hex } from '../src/lib/secrets.js'
@@ -67,6 +68,25 @@ test('safeLocalPath keeps a local path and refuses an off-site one', () => {
   assert.equal(safeLocalPath('https://evil.example', '/dashboard'), '/dashboard')
   assert.equal(safeLocalPath(undefined, '/dashboard'), '/dashboard')
   assert.equal(safeLocalPath('/apply/status?notice=x', '/dashboard'), '/apply/status?notice=x')
+})
+
+test('#1946: the authorize redirect follows the configured OAuth host', () => {
+  const config = testConfig()
+  const defaultUrl = new GithubOAuth(config).authorizeUrl('STATE')
+  assert.equal(
+    defaultUrl,
+    'https://github.com/login/oauth/authorize?client_id=client&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fauth%2Fgithub%2Fcallback&scope=read%3Auser+user%3Aemail&state=STATE&allow_signup=true',
+    'the default authorize URL changed',
+  )
+
+  const ghe = new GithubOAuth(testConfig({
+    github: { ...config.github, oauthTokenUrl: 'https://ghe.example/login/oauth/access_token' },
+  }))
+  const gheUrl = ghe.authorizeUrl('STATE')
+  const parsed = new URL(gheUrl)
+  assert.equal(parsed.origin, 'https://ghe.example', 'the authorize redirect ignored the configured GitHub host')
+  assert.equal(parsed.pathname, '/login/oauth/authorize')
+  assert.equal(gheUrl, defaultUrl.replace('https://github.com/', 'https://ghe.example/'), 'the authorize query parameters changed')
 })
 
 test('a machine client and a form post still get 401 instead of a redirect', async () => {

@@ -119,6 +119,71 @@ test('a token-shaped string in a mail failure never reaches the audit detail', a
   assert.match(detail, /\[redacted-github-token\]/)
 })
 
+test('#1983: rejecting an applicant without a usable email sends no rejection notice', async () => {
+  for (const [label, email] of [['null', null], ['empty', '']] as const) {
+    const store = new Store(':memory:')
+    const mailer = new MemoryMailer()
+    try {
+      const user = makeUser(store, { login: `reject-no-email-${label}`, status: 'pending' })
+      store.run('UPDATE users SET email = ? WHERE id = ?', email, user.id)
+      const approvals = new Approvals(store, testConfig(), mailer)
+      const sent = await approvals.request(store.userById(user.id)!)
+      assert.equal(sent.sent, true, `${label}: admin request mail was not sent`)
+      assert.ok(sent.rejectUrl, `${label}: rejection link is missing`)
+      const token = sent.rejectUrl.split('/approve/')[1]
+      assert.ok(token, `${label}: rejection token is missing`)
+      const before = mailer.messages.length
+
+      await approvals.apply(token, 'admin')
+
+      assert.equal(store.userById(user.id)?.status, 'rejected', `${label}: the account is not rejected`)
+      assert.equal(
+        store.listAudit(200).filter((row) => row.user_id === user.id && row.action === 'approval.rejected').length,
+        1,
+        `${label}: the approval.rejected audit row is missing`,
+      )
+      const rejectionNotices = mailer.messages.slice(before).filter((message) => /访问申请未通过/.test(message.subject))
+      assert.equal(rejectionNotices.length, 0, `${label}: a rejection notice was sent without a usable address`)
+      assert.equal(
+        mailer.messages.some((message) => /访问申请未通过/.test(message.subject) && (message.to === '' || message.to === 'admin@example.com')),
+        false,
+        `${label}: a rejection notice fell back to the admin or an empty recipient`,
+      )
+    } finally {
+      store.close()
+    }
+  }
+})
+
+test('#1983: rejecting an applicant with a usable address still sends one notice', async () => {
+  for (const [label, email, notify, expected] of [
+    ['github email', 'applicant@example.com', null, 'applicant@example.com'],
+    ['notify_email override', null, 'alerts@example.com', 'alerts@example.com'],
+  ] as const) {
+    const store = new Store(':memory:')
+    const mailer = new MemoryMailer()
+    try {
+      const user = makeUser(store, { login: `reject-address-${label.replace(/[^a-z]+/g, '-')}`, status: 'pending' })
+      store.run('UPDATE users SET email = ?, notify_email = ? WHERE id = ?', email, notify, user.id)
+      const approvals = new Approvals(store, testConfig(), mailer)
+      const sent = await approvals.request(store.userById(user.id)!)
+      assert.equal(sent.sent, true)
+      const token = sent.rejectUrl?.split('/approve/')[1]
+      assert.ok(token)
+      const before = mailer.messages.length
+
+      await approvals.apply(token, 'admin')
+
+      const rejectionNotices = mailer.messages.slice(before).filter((message) => /访问申请未通过/.test(message.subject))
+      assert.equal(rejectionNotices.length, 1, `${label}: expected exactly one rejection notice`)
+      assert.equal(rejectionNotices[0]!.to, expected, `${label}: rejection notice went to the wrong address`)
+      assert.equal(store.userById(user.id)?.status, 'rejected')
+    } finally {
+      store.close()
+    }
+  }
+})
+
 test('the mail probe reports transport and elapsed time, never the address or a secret', async () => {
   const { probeMail } = await import('../src/lib/mailProbe.js')
   const dataDir = mkdtempSync(join(tmpdir(), 'fledge-probe-'))
