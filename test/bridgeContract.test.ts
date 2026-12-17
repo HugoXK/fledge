@@ -121,6 +121,22 @@ function runJob(overrides: Record<string, unknown> = {}): Record<string, unknown
   }
 }
 
+// The repo's TS lib target predates `String.prototype.isWellFormed`; this is
+// the same check (no lone surrogate) used by the #1931 prompt assertions.
+function isWellFormed(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false
+    }
+  }
+  return true
+}
+
 test('/healthz answers the liveness body, which is also the proof the spawn worked', async () => {
   await withBridge(async ({ port }) => {
     const response = await fetch(bridgeUrl(port, '/healthz'))
@@ -390,5 +406,160 @@ test('the bridge redacts the three registered secrets on both failure paths', as
       return { status: 500, body: { error: { message: `refused ${literal} ${gatewayToken} ${proxyKey} (call ${calls})` } } }
     },
     { BRIDGE_TOKEN: literal, FLEDGE_GATEWAY_TOKEN: gatewayToken, MODEL_PROXY_KEY: proxyKey },
+  )
+})
+
+// #1931: MAX_PROMPT_BYTES is a UTF-8 byte budget, but buildText sliced UTF-16
+// units of the assembled prompt: a CJK prompt slipped past the byte cap, and the
+// Chief wrapper pushed the tail of job.instructions (the callback contract) off
+// the end. An over-budget prompt must be refused before DSH sees it, never
+// silently cut; an in-budget prompt is passed through whole.
+test('#1931 an over-budget Chief prompt is refused or fits whole, never losing the instructions tail', async () => {
+  const marker = 'END_OF_INSTRUCTIONS_MARKER'
+  await withBridge(
+    async ({ port, calls }) => {
+      const baseline = await postJson(port, '/run', runJob({ kind: 'plan', instructions: '' }))
+      assert.equal(baseline.status, 202)
+      const baselineSend = calls.find((call) => call.endpoint === 'send')
+      assert.notEqual(baselineSend, undefined)
+      const baselineBytes = Buffer.byteLength((baselineSend!.payload as { text: string }).text, 'utf8')
+      calls.length = 0
+
+      const pad = 7800 - baselineBytes - marker.length
+      assert.ok(pad > 0, 'the plain plan prompt leaves room for the test instructions')
+      const instructions = 'x'.repeat(pad) + marker
+      const response = await postJson(
+        port,
+        '/run',
+        runJob({ kind: 'plan', instructions, dispatchRole: 'chief', leadName: 'X Lead' }),
+      )
+      if (response.status === 202) {
+        const send = calls.find((call) => call.endpoint === 'send')
+        assert.notEqual(send, undefined, 'an accepted dispatch reached DSH')
+        const text = (send!.payload as { text: string }).text
+        assert.ok(text.includes(marker), 'the instructions marker survives the Chief wrapper')
+        assert.ok(text.includes('You are the Chief.'), 'the Chief wrapper is present')
+        assert.ok(Buffer.byteLength(text, 'utf8') <= 8000, 'the assembled prompt fits MAX_PROMPT_BYTES')
+      } else {
+        assert.equal(response.status, 413, 'an over-budget prompt is a size refusal')
+        assert.deepEqual(await response.json(), { error: 'prompt too large' })
+        assert.equal(calls.some((call) => call.endpoint === 'send'), false, 'a refused dispatch never reaches DSH')
+      }
+    },
+    undefined,
+    { MAX_PROMPT_BYTES: '8000' },
+  )
+})
+
+test('#1931 an in-budget Chief prompt keeps the full instructions and the Chief wrapper', async () => {
+  const marker = 'CHIEF_IN_BUDGET_MARKER'
+  await withBridge(
+    async ({ port, calls }) => {
+      const baseline = await postJson(port, '/run', runJob({ kind: 'plan', instructions: '' }))
+      assert.equal(baseline.status, 202)
+      const baselineSend = calls.find((call) => call.endpoint === 'send')
+      assert.notEqual(baselineSend, undefined)
+      const baselineBytes = Buffer.byteLength((baselineSend!.payload as { text: string }).text, 'utf8')
+      calls.length = 0
+
+      const pad = 6500 - baselineBytes - marker.length
+      const instructions = 'y'.repeat(pad) + marker
+      const response = await postJson(
+        port,
+        '/run',
+        runJob({ kind: 'plan', instructions, dispatchRole: 'chief', leadName: 'X Lead' }),
+      )
+      assert.equal(response.status, 202, 'a Chief prompt that fits 8000 bytes is accepted')
+      const send = calls.find((call) => call.endpoint === 'send')
+      assert.notEqual(send, undefined)
+      const text = (send!.payload as { text: string }).text
+      assert.ok(text.includes('You are the Chief.'), 'the Chief wrapper is present')
+      assert.ok(text.includes(marker), 'the instructions tail survives intact')
+      assert.ok(Buffer.byteLength(text, 'utf8') <= 8000, 'the assembled prompt fits MAX_PROMPT_BYTES')
+    },
+    undefined,
+    { MAX_PROMPT_BYTES: '8000' },
+  )
+})
+
+test('#1931 a plain prompt within the budget is passed through unchanged', async () => {
+  const marker = 'PLAIN_END_MARKER'
+  await withBridge(
+    async ({ port, calls }) => {
+      const baseline = await postJson(port, '/run', runJob({ kind: 'plan', instructions: '' }))
+      assert.equal(baseline.status, 202)
+      const baselineSend = calls.find((call) => call.endpoint === 'send')
+      assert.notEqual(baselineSend, undefined)
+      const baselineBytes = Buffer.byteLength((baselineSend!.payload as { text: string }).text, 'utf8')
+      calls.length = 0
+
+      const pad = 7800 - baselineBytes - marker.length
+      const instructions = 'x'.repeat(pad) + marker
+      const response = await postJson(port, '/run', runJob({ kind: 'plan', instructions }))
+      assert.equal(response.status, 202)
+      const send = calls.find((call) => call.endpoint === 'send')
+      assert.notEqual(send, undefined)
+      const text = (send!.payload as { text: string }).text
+      assert.ok(text.includes(marker), 'the instructions tail is preserved')
+      assert.equal(
+        Buffer.byteLength(text, 'utf8'),
+        baselineBytes + Buffer.byteLength(instructions, 'utf8'),
+        'an in-budget prompt is passed through unchanged',
+      )
+      assert.ok(Buffer.byteLength(text, 'utf8') <= 8000)
+    },
+    undefined,
+    { MAX_PROMPT_BYTES: '8000' },
+  )
+})
+
+test('#1931 an over-budget plain prompt is refused instead of sliced', async () => {
+  const marker = 'OVER_BUDGET_MARKER'
+  await withBridge(
+    async ({ port, calls }) => {
+      const baseline = await postJson(port, '/run', runJob({ kind: 'plan', instructions: '' }))
+      assert.equal(baseline.status, 202)
+      const baselineSend = calls.find((call) => call.endpoint === 'send')
+      assert.notEqual(baselineSend, undefined)
+      const baselineBytes = Buffer.byteLength((baselineSend!.payload as { text: string }).text, 'utf8')
+      calls.length = 0
+
+      const pad = 8200 - baselineBytes - marker.length
+      const instructions = 'z'.repeat(pad) + marker
+      const job = runJob({ kind: 'plan', instructions })
+      assert.ok(Buffer.byteLength(JSON.stringify(job), 'utf8') < 8000, 'the request body itself fits the inbound limit')
+      const response = await postJson(port, '/run', job)
+      assert.equal(response.status, 413)
+      assert.deepEqual(await response.json(), { error: 'prompt too large' })
+      assert.equal(calls.some((call) => call.endpoint === 'send'), false, 'a refused dispatch never reaches DSH')
+    },
+    undefined,
+    { MAX_PROMPT_BYTES: '8000' },
+  )
+})
+
+test('#1931 a multibyte prompt over the byte budget is refused or fits the byte cap and stays well-formed', async () => {
+  const marker = 'CJK_END_MARKER'
+  const instructions = '界'.repeat(2000) + marker
+  await withBridge(
+    async ({ port, calls }) => {
+      const job = runJob({ kind: 'plan', instructions })
+      assert.ok(Buffer.byteLength(JSON.stringify(job), 'utf8') < 8000, 'the request body itself fits the inbound limit')
+      const response = await postJson(port, '/run', job)
+      if (response.status === 202) {
+        const send = calls.find((call) => call.endpoint === 'send')
+        assert.notEqual(send, undefined)
+        const text = (send!.payload as { text: string }).text
+        assert.ok(isWellFormed(text), 'no lone surrogate is sent to DSH')
+        assert.ok(Buffer.byteLength(text, 'utf8') <= 8000, 'the prompt stays within the UTF-8 byte cap')
+        assert.ok(text.includes(marker), 'the instructions tail survives')
+      } else {
+        assert.equal(response.status, 413)
+        assert.deepEqual(await response.json(), { error: 'prompt too large' })
+        assert.equal(calls.some((call) => call.endpoint === 'send'), false, 'a refused dispatch never reaches DSH')
+      }
+    },
+    undefined,
+    { MAX_PROMPT_BYTES: '8000' },
   )
 })

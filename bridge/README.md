@@ -28,7 +28,7 @@ node bridge/flybot-bridge.mjs
 | `FLYBOT_WEB` | no | Default `http://127.0.0.1:3080` |
 | `FLYBOT_LOG` | no | DSH web log that contains the rotating sign-in token |
 | `FLYBOT_REVIEW_SESSION_ID` | no | Dedicated reviewer chat; defaults to the iterate chat |
-| `MAX_PROMPT_BYTES` | no | Default 32768 |
+| `MAX_PROMPT_BYTES` | no | Default 32768; UTF-8 byte limit for the inbound body and the rendered prompt |
 | `FLEDGE_GATEWAY_ORIGIN` | no | Enables the per-instance `/v1` model proxy |
 | `FLEDGE_GATEWAY_TOKEN` | no | User-scoped `flg_` token used by the model proxy |
 | `MODEL_PROXY_BIND` / `MODEL_PROXY_PORT` | no | Proxy bind address/port; unset disables it |
@@ -60,6 +60,7 @@ the real file.
 | any path without the token | `401` | `{error:'unauthorized'}` |
 | an unknown path, or a method other than `POST` | `404` | `{error:'not found'}` |
 | a body over `MAX_PROMPT_BYTES` | `413` | `{error:'body too large'}` |
+| a rendered prompt over `MAX_PROMPT_BYTES` | `413` | `{error:'prompt too large'}` |
 | a DSH send or `/dsh` call that fails | `502` | `{error}` for `/dsh`; `/run` adds the redacted `detail` |
 | `POST /job-done` | `200` | `{ok:true}`, and it clears the per-job model token |
 
@@ -95,7 +96,11 @@ the real file.
 ```
 
 The bridge returns `202 {ok:true}` once DSH accepted the message. It does not wait
-for the job; the agent reports back to Fledge.
+for the job; the agent reports back to Fledge. The rendered prompt — including
+the Chief wrapper when `dispatchRole` is `chief` — is capped at
+`MAX_PROMPT_BYTES` UTF-8 bytes; a prompt over the cap answers
+`413 {error:'prompt too large'}` before DSH is called, instead of cutting the
+instructions or the callback contract at the tail.
 
 A send DSH does not accept answers `502 {error, detail}`. `detail` is the DSH
 answer itself, redacted and truncated to 300 characters — for a provider that is

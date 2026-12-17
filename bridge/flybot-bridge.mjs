@@ -184,6 +184,18 @@ async function sendToBot(text, sessionId) {
   return body
 }
 
+// #1931: MAX_PROMPT_BYTES is a UTF-8 byte budget for the outgoing prompt, not
+// a UTF-16 code-unit slice. Slicing could split a surrogate pair, let a
+// multibyte prompt exceed the byte budget, and let the Chief wrapper push the
+// callback contract off the tail of job.instructions. An over-budget prompt is
+// refused by the caller before DSH sees it, never silently shortened.
+class PromptTooLarge extends Error {
+  constructor() {
+    super('prompt too large')
+    this.name = 'PromptTooLarge'
+  }
+}
+
 function buildText(job) {
   const kind = job.kind === 'review' ? 'review' : job.kind === 'discover' ? 'discover' : job.kind === 'triage' ? 'triage' : job.kind === 'plan' ? 'plan' : job.kind === 'scope' ? 'scope' : job.kind === 'verify' ? 'verify' : job.kind === 'provision' ? 'provision' : 'iterate'
   const upstream = job.upstream || job.repo || {}
@@ -307,10 +319,11 @@ function buildText(job) {
     '',
     job.instructions ?? '',
   ]
-  const block = lines.join('\n').slice(0, MAX_PROMPT)
+  const block = lines.join('\n')
+  let prompt = block
   if (job.dispatchRole === 'chief') {
     const lead = job.leadName || 'the Lead'
-    return [
+    prompt = [
       'A Fledge job is ready. You are the Chief.',
       `Delegate the JOB BLOCK below verbatim to your direct child "${lead}" and wait for the Lead to finish.`,
       'Do not rewrite the credentials, do not do the work yourself, and do not post the callback: the Lead owns execution and the final callback.',
@@ -318,9 +331,10 @@ function buildText(job) {
       '',
       '--- JOB BLOCK (pass verbatim) ---',
       block,
-    ].join('\n').slice(0, MAX_PROMPT)
+    ].join('\n')
   }
-  return block
+  if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT) throw new PromptTooLarge()
+  return prompt
 }
 
 function json(response, status, body, headers = {}) {
@@ -426,19 +440,24 @@ const server = http.createServer(async (request, response) => {
   }
   const inboundTrace = parseTraceparent(request.headers.traceparent)
   try {
+    const sessionId = typeof job.sessionId === 'string' && job.sessionId !== ''
+      ? job.sessionId
+      : job.kind === 'review' ? REVIEW_SESSION_ID : SESSION_ID
+    const text = buildText(job)
     if (typeof job.platform?.token === 'string' && job.platform.token !== '') {
       activeJobToken = job.platform.token
       activeJobUntil = Date.now() + ((Number(job.timeoutMinutes) || 90) + 60) * 60_000
       activeJobId = job.jobId
       logEvent('model-token-bound', { jobId: job.jobId })
     }
-    const sessionId = typeof job.sessionId === 'string' && job.sessionId !== ''
-      ? job.sessionId
-      : job.kind === 'review' ? REVIEW_SESSION_ID : SESSION_ID
-    await sendToBot(buildText(job), sessionId)
+    await sendToBot(text, sessionId)
     logEvent('job-forwarded', { jobId: job.jobId, kind: job.kind ?? 'iterate', repo: `${job.upstream?.owner || job.repo?.owner}/${job.upstream?.name || job.repo?.name}`, session: sessionId.slice(0, 12), ...(inboundTrace === null ? {} : { trace: inboundTrace.traceId }) })
     return json(response, 202, { ok: true, accepted: true }, inboundTrace === null ? {} : { traceparent: childTraceparent(inboundTrace) })
   } catch (error) {
+    if (error instanceof PromptTooLarge) {
+      logEvent('job-refused', { jobId: job.jobId, error: 'prompt too large', ...(inboundTrace === null ? {} : { trace: inboundTrace.traceId }) })
+      return json(response, 413, { error: 'prompt too large' })
+    }
     const detail = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
     logEvent('job-failed', { jobId: job.jobId, error: detail, ...(inboundTrace === null ? {} : { trace: inboundTrace.traceId }) })
     return json(response, 502, { error: 'DSH did not accept the job', detail })
