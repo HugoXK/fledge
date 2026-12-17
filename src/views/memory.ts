@@ -110,10 +110,11 @@ export function memoryPage(input: MemoryPageInput): string {
     banners.push(`<p class="banner bad" data-memory-refused="${escapeHtml(search.refused)}">${escapeHtml(refusalText(t, search.refused))}</p>`)
   }
 
-  const repoBase = `https://github.com/${repo.owner}/${repo.name}`
+  const repoBase = repo.upstream_html_url ?? `https://github.com/${repo.upstream_owner || repo.owner}/${repo.upstream_name || repo.name}`
   const defaultBranch = repo.default_branch === '' ? 'main' : repo.default_branch
+  const branchPath = (branch: string): string => branch.split('/').map(encodeURIComponent).join('/')
   const blobHref = (path: string): string =>
-    `${repoBase}/blob/${encodeURIComponent(defaultBranch)}/${path.split('/').map(encodeURIComponent).join('/')}`
+    `${repoBase}/blob/${branchPath(defaultBranch)}/${path.split('/').map(encodeURIComponent).join('/')}`
   // #1070: a promoted row names the document and the pull request that merged
   // it, so the verification label is never a claim without a place to check.
   const documentCell = (row: ProjectMemoryRow): string => {
@@ -160,8 +161,7 @@ export function memoryPage(input: MemoryPageInput): string {
     if (commitRef !== null) return `${repoBase}/commit/${commitRef[1]}`
     const fileRef = /^file:(.+)$/.exec(source)
     if (fileRef !== null) {
-      const branch = repo.default_branch === '' ? 'main' : repo.default_branch
-      return `${repoBase}/blob/${encodeURIComponent(branch)}/${String(fileRef[1]).split('/').map(encodeURIComponent).join('/')}`
+      return `${repoBase}/blob/${branchPath(defaultBranch)}/${String(fileRef[1]).split('/').map(encodeURIComponent).join('/')}`
     }
     if (/^https?:\/\/[^\s<>"']+$/.test(source)) return source
     return null

@@ -30,6 +30,7 @@ import { isTemporalStatus, summariseDelta, type TemporalDelta } from '../lib/tem
 import { icon } from './icons.js'
 import { firstRunOutcome, setupChecklist, type SetupState, type SetupStepKey } from './checklist.js'
 import { oauthConfigured, tokenLoginEnabled } from '../auth/login.js'
+import { githubWebOrigin } from '../lib/githubWebOrigin.js'
 import { allowedRepoRoles, type RepoRole } from '../lib/repoRole.js'
 import { parseSkillBundleRecord, type SkillBundleSourceRow } from '../lib/skillBundle.js'
 // #369: the job page reads the bundle back from the row and re-hashes it, so the
@@ -3575,12 +3576,12 @@ export function adminPage(input: {
   <section class="card" id="jobs">
     <div class="row between"><h2>${escapeHtml(t('最近任务', 'Recent jobs'))} <small class="count">${jobsTotal}</small></h2><span class="fine">${escapeHtml(t('每页 10 条', '10 per page'))}</span></div>
     ${jobTable(locale, jobs, { body: t('这里汇总所有用户的任务；还没有任何一条。', 'Jobs from every user are collected here; there are none yet.'), action: { href: '/admin#users', label: t('查看用户', 'View users') } }, { id: 'admin-jobs-table', name: t('最近任务', 'Recent jobs') })}
-    ${pager('/admin', 'jobsPage', jobsPage, jobsTotal, perPage, t, showAudit ? { auditPage } : {})}
+    ${pager('/admin', 'jobsPage', jobsPage, jobsTotal, perPage, t, showAudit ? { auditPage } : {}, '#jobs')}
   </section>
   ${showAudit ? `<section class="card" id="audit">
     <div class="row between"><h2>${escapeHtml(t('审计', 'Audit'))} <small class="count">${auditTotal}</small></h2><span class="fine">${escapeHtml(t('每页 10 条', '10 per page'))}</span></div>
     <div class="table-scroll"><table class="table-cards table-priority" id="audit-table" aria-label="${escapeHtml(t('审计', 'Audit'))}"><thead><tr><th>${escapeHtml(t('时间', 'Time'))}</th><th>${escapeHtml(t('动作', 'Action'))}</th><th>${escapeHtml(t('操作者', 'Actor'))}</th><th data-priority="low">${escapeHtml(t('详情', 'Detail'))}</th></tr></thead><tbody>${auditRows(locale, audit, usersById, hideActor)}</tbody></table></div>
-    ${pager('/admin', 'auditPage', auditPage, auditTotal, perPage, t, { jobsPage })}
+    ${pager('/admin', 'auditPage', auditPage, auditTotal, perPage, t, { jobsPage }, '#audit')}
   </section>` : ''}
   <section class="card" id="maintenance">
   ${schedulerCard({ locale, lease: input.leaderLease ?? null, maxActiveJobs: input.maxActiveJobs })}
@@ -3614,7 +3615,7 @@ export function approvalPage(input: { config: Config; locale: Locale; user: User
   const body = `<section class="card narrow">
     <div class="eyebrow">${escapeHtml(t('申请审批', 'Application review'))}</div>
     <h1>${escapeHtml(t(`${verb} @${user.login} 的申请？`, `${verb} @${user.login}'s application?`))}</h1>
-    <p>${escapeHtml(user.name ?? '')} · ${escapeHtml(user.email ?? t('未公开邮箱', 'No public email'))} · <a href="https://github.com/${escapeHtml(user.login)}" target="_blank" rel="noreferrer">GitHub</a></p>
+    <p>${escapeHtml(user.name ?? '')} · ${escapeHtml(user.email ?? t('未公开邮箱', 'No public email'))} · <a href="${escapeHtml(githubWebOrigin(config.github.apiBase))}/${escapeHtml(user.login)}" target="_blank" rel="noreferrer">GitHub</a></p>
     <p class="muted">${escapeHtml(t(`申请时间 ${humanTimeShort(appliedAt)}。这个链接只能使用一次。`, `Applied ${humanTimeShort(appliedAt)}. This link can be used once.`))}</p>
     <form method="post" action="/approve/${escapeHtml(token)}">
       <button class="btn ${action === 'reject' ? 'btn-danger' : ''}" type="submit">${escapeHtml(verb)}</button>
@@ -3646,7 +3647,7 @@ export function errorPage(
   const viewerRemedy = status === 401 || status === 403 || status === 404
   const recovery = action ?? (viewerRemedy
     ? viewer === null
-      ? { href: '/auth/github', label: t('使用 GitHub 登录', 'Sign in with GitHub') }
+      ? oauthConfigured(config) ? { href: '/auth/github', label: t('使用 GitHub 登录', 'Sign in with GitHub') } : { href: '/#token-login', label: t('使用 GitHub token 登录', 'Sign in with a GitHub token') }
       : { href: '/dashboard', label: t('回到控制台', 'Back to dashboard') }
     : undefined)
   const actionHtml = recovery === undefined ? '' : `<a class="btn" href="${escapeHtml(recovery.href)}">${escapeHtml(recovery.label)}</a>`
@@ -5121,7 +5122,7 @@ export function appReposPage(input: {
 }): string {
   const { config, locale, viewer, installations, installationId, repos, connected, notice, error } = input
   const t = translator(locale)
-  const installUrl = config.githubApp.slug === '' ? '' : `https://github.com/apps/${encodeURIComponent(config.githubApp.slug)}/installations/new`
+  const installUrl = config.githubApp.slug === '' ? '' : `${githubWebOrigin(config.github.apiBase)}/apps/${encodeURIComponent(config.githubApp.slug)}/installations/new`
   const installationList = installations.length === 0
     ? `<p class="muted">${escapeHtml(t('还没有安装 GitHub App。安装并选择仓库后，可以直接在这里接入。', 'The GitHub App is not installed yet. Install it, choose repositories, then connect them here.'))}</p>`
     : `<div class="list">${installations.map((installation) => `<div class="list-row"><div class="list-main"><strong>@${escapeHtml(installation.account_login)}</strong><small>${escapeHtml(installation.account_type)} · installation ${installation.installation_id}</small></div><a class="link" href="/repos/new?installation=${installation.installation_id}">${escapeHtml(t('选择仓库', 'Choose repositories'))}</a></div>`).join('')}</div>`

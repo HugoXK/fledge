@@ -871,8 +871,7 @@ and a skipped check never read the same. The writer of that field is the drill's
   form `returnTo` values share the same rule.
 - **Sign-in round trip**: an unauthenticated `GET`/`HEAD` of an HTML page
   (`/apply`, `/apply/status`, `/dashboard`, `/console`, `/settings`, `/admin`,
-  `/pending`) is answered with a 302 to `/auth/github?next=<the page>` instead of
-  the 401 error page; `/auth/github` stores that checked path in the OAuth
+  `/pending`) is answered with a 302 to `/auth/github?next=<the page>` when OAuth is configured or `/#token-login` on a token-only deployment instead of the 401 error page; `/auth/github` stores that checked path in the OAuth
   `state` and the callback returns there. `/api/*`, `/v1/*` and non-GET requests
   keep the 401, so a machine client keeps its status code and a form post keeps
   its body.
@@ -881,12 +880,13 @@ and a skipped check never read the same. The writer of that field is the drill's
   title, the code in the tab title, `data-status` on the card — and one recovery
   action chosen from the viewer rather than a fixed one. A 401, 403 or 404 offers
   `/dashboard` (回到控制台 / Back to dashboard) to a signed-in person and
-  `/auth/github` (使用 GitHub 登录 / Sign in with GitHub) to an anonymous one; a
+  `/auth/github` (使用 GitHub 登录 / Sign in with GitHub) to an anonymous one when OAuth is configured, or `/#token-login` (使用 GitHub token 登录 / Sign in with a GitHub token) otherwise; a
   route may pass its own action and that wins. A 429 or a 5xx derives nothing,
   because signing in cannot change that answer: a 5xx keeps its
   `errors/<ref>/report` form and never prints a stack. `src/app.ts` passes the
   status it is about to reply at each call site, and the 2xx reuse for the
   "report sent" confirmation shows no code.
+- **Signed-out header and GitHub web links**: the header CTA uses the same `oauthConfigured(config)` choice as the landing page; approval-page profile links, the App install link and `/auth/github/app/install` derive their browser origin from `GITHUB_API_BASE` (drop a leading `api.` label, ignore the path, fall back to `https://github.com`).
 - **SQLite** via Node's built-in `node:sqlite` (WAL, foreign keys), behind one
   dialect port: `src/db/dialect.ts` declares the seam, `src/db/sqlite.ts` is the
   only production adapter, and `test/dbContract.test.ts` runs the same
@@ -3968,7 +3968,7 @@ never updated in place). `src/lib/memory.ts` holds the rules that are not SQL.
   the PR and a read-only body. `document` is not a value the write form offers, so
   a typed one is refused as `verification_invalid`.
 
-The slice is the repository page (`/repos/:id/memory`, `src/views/memory.ts`).
+The slice is the repository page (`/repos/:id/memory`, `src/views/memory.ts`); its repository links use the recorded `upstream_html_url` (falling back to the upstream or repository owner/name on github.com) and encode branch slashes per path segment.
 Not built yet: the bounded index handed to a job prompt and the agent read tool
 (`src/jobs/service.ts`), the read-time `source_changed`/`source_unavailable` re-check of a
 promoted document, review scheduling and export.

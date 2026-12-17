@@ -62,6 +62,7 @@ import { reviewRoutingForJob } from './jobs/reviewRouting.js'
 import { getReviewRouting } from './db/reviewRouting.js'
 import { ownershipBlock } from './lib/mergeOwnership.js'
 import { parseIssueUrl, parsePrUrl } from './jobs/prUrl.js'
+import { githubWebOrigin } from './lib/githubWebOrigin.js'
 import { createRunner, type Runner } from './jobs/runner.js'
 import { log } from './lib/log.js'
 import type { PriorityLevel } from './lib/priority.js'
@@ -2094,7 +2095,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (config.githubApp.slug === '') return reply.redirect(`/repos/new?error=${encodeURIComponent('GitHub App 未配置。')}`)
     const state = randomToken(16)
     store.setSetting(`github_app_state:${state}`, `${viewer.user.id}:${Date.now()}`)
-    return reply.redirect(`https://github.com/apps/${encodeURIComponent(config.githubApp.slug)}/installations/new?state=${encodeURIComponent(state)}`)
+    return reply.redirect(`${githubWebOrigin(config.github.apiBase)}/apps/${encodeURIComponent(config.githubApp.slug)}/installations/new?state=${encodeURIComponent(state)}`)
   })
 
   app.get('/auth/github/app/callback', async (request, reply) => {
@@ -4664,7 +4665,15 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (title === '') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('请填写工作项标题。')}#work`)
     const detail = (body.detail ?? '').trim().slice(0, 4000)
     const rawIssue = (body.issueUrl ?? '').trim()
-    const issueUrl = rawIssue.startsWith('https://github.com/') ? rawIssue.slice(0, 500) : null
+    let issueUrl: string | null = null
+    if (rawIssue !== '') {
+      const parsed = parseIssueUrl(repo, rawIssue, config.github.apiBase)
+      if (!parsed.ok) {
+        const t = translator(request.locale ?? 'zh')
+        return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent(t('这个 Issue 链接不属于当前仓库。', 'That issue link does not belong to this repository.'))}#work`)
+      }
+      issueUrl = parsed.canonical
+    }
     // #1630: clamping rewrote a typo into a rung of the ladder and audited it as
     // a choice, while the task door next door refuses the same field. A blank
     // box keeps the form's documented default of 0; anything else must already
@@ -7380,7 +7389,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // status for machine clients, and a non-GET request keeps it too so a form
     // post does not lose its body through a redirect.
     if (status === 401 && code === 'AUTH_REQUIRED' && (request.method === 'GET' || request.method === 'HEAD')) {
-      return reply.redirect(`/auth/github?next=${encodeURIComponent(safeLocalPath(request.url, '/dashboard'))}`)
+      return reply.redirect(oauthConfigured(config) ? `/auth/github?next=${encodeURIComponent(safeLocalPath(request.url, '/dashboard'))}` : '/#token-login')
     }
     let report: { ref: string } | undefined
     if (status >= 500) {

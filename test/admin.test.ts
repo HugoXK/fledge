@@ -5,6 +5,7 @@ import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { acquireLeaderLease } from '../src/db/leaderLease.js'
 import { MockRunner } from '../src/jobs/mock.js'
+import { adminPage } from '../src/views/pages.js'
 import { MemoryMailer, flashOf, formBody, makeTerminalJob, makeUser, sessionFor, testConfig } from './helpers.js'
 
 test('admin jobs and audit paginate at ten rows with friendly audit labels', async () => {
@@ -38,6 +39,15 @@ test('admin jobs and audit paginate at ten rows with friendly audit labels', asy
     assert.match(page.body, /@boss/)
     assert.match(page.body, /每页 10 条/)
     assert.doesNotMatch(page.body, /onsubmit=|onclick=/)
+    // #1995: each pager returns to its own section and keeps the other page.
+    assert.match(page.body, /href="\/admin\?auditPage=2&amp;jobsPage=1#jobs"/)
+    assert.match(page.body, /href="\/admin\?jobsPage=2&amp;auditPage=1#audit"/)
+    const first = await built.app.inject({ method: 'GET', url: '/admin', headers: { cookie } })
+    assert.match(first.body, /href="\/admin\?auditPage=1&amp;jobsPage=2#jobs"/)
+    assert.match(first.body, /href="\/admin\?jobsPage=1&amp;auditPage=2#audit"/)
+    const bare = adminPage({ config, locale: 'zh', viewer: { user: store.userById(admin.id)!, csrfToken: 'csrf' }, users: [], jobs: [], jobsPage: 1, jobsTotal: 12, audit: [], auditPage: 1, auditTotal: 12, perPage: 10, showAudit: false })
+    assert.match(bare, /href="\/admin\?jobsPage=2#jobs"/)
+    assert.doesNotMatch(bare, /#audit/)
   } finally {
     await built.close()
   }
@@ -816,3 +826,4 @@ test('over-long admin search filters are refused by name instead of silently tru
     await built.close()
   }
 })
+

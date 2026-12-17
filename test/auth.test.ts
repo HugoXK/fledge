@@ -6,7 +6,7 @@ import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
 import { randomToken, sha256Hex } from '../src/lib/secrets.js'
 import { addMinutes } from '../src/lib/time.js'
-import { MemoryMailer, json, makeUser, readBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
+import { MemoryMailer, flashOf, json, makeUser, readBody, sessionFor, startFakeServer, testConfig } from './helpers.js'
 
 const PAGES = ['/apply', '/apply/status', '/dashboard', '/console', '/settings', '/admin', '/pending']
 
@@ -148,6 +148,11 @@ test('route behaviour and landing-page visibility agree for every token-login co
         assert.equal(page.statusCode, 200, combination.label)
         const formVisible = page.body.includes('id="token-login"')
         assert.equal(formVisible, combination.visible, `${combination.label}: the landing page displayed the token form ${String(formVisible)}`)
+        if (!combination.oauth) {
+          assert.match(page.body, /href="\/#token-login"/)
+          assert.doesNotMatch(page.body, /href="\/auth\/github"/)
+          assert.equal((await built.app.inject({ method: 'GET', url: '/dashboard' })).headers['location'], '/#token-login')
+        }
 
         const posted = await built.app.inject({
           method: 'POST',
@@ -224,4 +229,29 @@ test('tokenLoginEnabled is the single rule both call sites use', async () => {
   assert.equal(tokenLoginEnabled({ github: configured, allowTokenLoginOnly: true }), true, 'OAuth configured, fallback deliberately kept')
   assert.equal(tokenLoginEnabled({ github: configured, allowTokenLoginOnly: false }), false, 'OAuth configured, fallback off')
   assert.equal(tokenLoginEnabled({ github: missing, allowTokenLoginOnly: false }), true, 'no OAuth: the fallback is the only path')
+})
+
+test('#1990: the App install redirect uses the web host derived from the API base', async () => {
+  const cases = [
+    ['https://ghe.example/api/v3', 'fledge-app', 'https://ghe.example/apps/fledge-app/installations/new?state='],
+    ['https://api.github.com', 'fledge-app', 'https://github.com/apps/fledge-app/installations/new?state='],
+    ['https://api.github.com', '', '/repos/new'],
+  ] as const
+  for (const [apiBase, slug, prefix] of cases) {
+    const base = testConfig()
+    const config = testConfig({ github: { ...base.github, apiBase }, githubApp: { ...base.githubApp, slug } })
+    const store = new Store(':memory:')
+    const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+    try {
+      const user = makeUser(store, { login: `install-${slug || 'none'}`, status: 'approved' })
+      const response = await built.app.inject({ method: 'GET', url: '/auth/github/app/install', headers: { cookie: sessionFor(built, user).cookie } })
+      assert.equal(response.statusCode, 302)
+      const location = String(response.headers['location'] ?? '')
+      if (slug === '') { assert.equal(location, '/repos/new'); assert.equal(flashOf(response)?.error?.text, 'GitHub App 未配置。') } else {
+        assert.ok(location.startsWith(prefix), `${prefix}: ${location}`)
+        const state = new URL(location).searchParams.get('state') ?? ''
+        assert.match(store.getSetting(`github_app_state:${state}`) ?? '', new RegExp(`^${user.id}:`))
+      }
+    } finally { await built.close() }
+  }
 })

@@ -9,9 +9,9 @@ import { MockRunner } from '../src/jobs/mock.js'
 import type { ChangeStory } from '../src/lib/changeStory.js'
 import type { Runner, RunnerContext } from '../src/jobs/runner.js'
 import { flashOf, formBody, json, makeTerminalJob, makeUser, MemoryMailer, sessionFor, startFakeServer, testConfig } from './helpers.js'
-import { adminSearchPage, appReposPage, dashboardPage, jobPage, landingPage, metricsPage, repoPage, settingsPage, workspacePage } from '../src/views/pages.js'
+import { adminSearchPage, appReposPage, approvalPage, dashboardPage, errorPage, jobPage, landingPage, metricsPage, repoPage, settingsPage, workspacePage } from '../src/views/pages.js'
 import { routeSourceText } from './routeSources.js'
-import { quotaMoney } from '../src/views/layout.js'
+import { layout, quotaMoney } from '../src/views/layout.js'
 import { localizeMessage } from '../src/i18n.js'
 import { WORK_ITEM_STATES } from '../src/lib/workItems.js'
 import { encryptSecret } from '../src/lib/secrets.js'
@@ -859,9 +859,26 @@ test('work items can be created, triaged and started', async () => {
     assert.equal(contexts.length, 1)
     assert.equal(contexts[0]?.job.work_item_id, item.id)
     assert.equal(store.getWorkItem(item.id)?.state, 'in_progress')
-  } finally {
-    await built.close()
-  }
+    const postIssue = (repoId: string, issueUrl: string) => built.app.inject({
+      method: 'POST', url: `/repos/${repoId}/work`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: formBody({ csrf, title: 'Fix parser', detail: 'User problem', issueUrl, priority: '30' }),
+    })
+    for (const bad of ['https://github.com/other/repo/issues/1', 'https://github.com/o/wip/pull/1', 'https://github.com/o/wip/issues/0', 'not-a-url']) {
+      const response = await postIssue(repo.id, bad)
+      assert.equal(response.statusCode, 302, bad)
+      assert.ok(String(response.headers['location'] ?? '').endsWith('#work'), bad)
+      assert.equal(flashOf(response)?.error?.text, '这个 Issue 链接不属于当前仓库。', bad)
+    }
+    assert.equal(store.listWorkItems(repo.id).length, 1, 'refused links create no work item')
+    for (const variant of ['https://github.com/o/wip/issues/1?tab=1', 'https://github.com/o/wip/issues/1/', 'https://github.com/O/WIP/issues/1']) {
+      await postIssue(repo.id, variant)
+      assert.equal(store.listWorkItems(repo.id).at(-1)?.issue_url, 'https://github.com/o/wip/issues/1', variant)
+      assert.ok(store.findWorkItemByIssueUrl(repo.id, 'https://github.com/o/wip/issues/1') !== undefined, variant)
+    }
+    const empty = store.createRepo({ id: 'repo_work_empty', userId: user.id, owner: 'o', name: 'empty', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    assert.equal((await postIssue(empty.id, '')).statusCode, 302)
+    assert.equal(store.listWorkItems(empty.id)[0]?.issue_url, null)
+  } finally { await built.close() }
 })
 
 test('a plan must be approved by a maintainer before execution', async () => {
@@ -3628,4 +3645,42 @@ test('a viewer outside the repository gets the page 404, never a page without th
   } finally {
     await built.close()
   }
+})
+
+test('#1981: signed-out header and error recovery follow oauthConfigured', () => {
+  const tokenOnly = testConfig({ github: { ...testConfig().github, clientId: '', clientSecret: '' } })
+  const header = layout({ title: 'x', viewer: null, body: '', config: tokenOnly, locale: 'zh', path: '/' })
+  assert.match(header, /href="\/#token-login"[^>]*>使用 GitHub token 登录/)
+  assert.doesNotMatch(header, /href="\/auth\/github"/)
+  const recovery = errorPage(tokenOnly, null, 401, '需要登录', '请登录', 'zh')
+  assert.match(recovery, /href="\/#token-login"/)
+  assert.doesNotMatch(recovery, /href="\/auth\/github"/)
+  const oauth = testConfig()
+  assert.match(layout({ title: 'x', viewer: null, body: '', config: oauth, locale: 'zh', path: '/' }), /href="\/auth\/github"/); assert.match(errorPage(oauth, null, 401, '需要登录', '请登录', 'zh'), /href="\/auth\/github"/)
+})
+
+test('#1990: approval and App-install links follow the API host', () => {
+  const user = makeUser(new Store(':memory:'), { login: 'alice', status: 'pending' })
+  const ghe = testConfig({ github: { ...testConfig().github, apiBase: 'https://ghe.example/api/v3' }, githubApp: { ...testConfig().githubApp, slug: 'fledge-app' } })
+  const page = approvalPage({ config: ghe, locale: 'en', user, action: 'approve', token: 'tok' })
+  assert.ok(page.includes('href="https://ghe.example/alice"'))
+  assert.ok(!page.includes('href="https://github.com/alice'))
+  const app = appReposPage({ config: ghe, locale: 'en', viewer: { user, csrfToken: 'csrf' }, installations: [] })
+  assert.ok(app.includes('href="https://ghe.example/apps/fledge-app/installations/new'))
+  assert.ok(approvalPage({ config: testConfig({ github: { ...testConfig().github, apiBase: 'not a url' } }), locale: 'en', user, action: 'approve', token: 't' }).includes('href="https://github.com/alice"'))
+})
+
+test('#1991: a GHE work-item issue link is accepted against the repository origin', async () => {
+  const store = new Store(':memory:')
+  const built = await buildApp({ config: testConfig({ github: { ...testConfig().github, apiBase: 'https://ghe.example/api/v3' } }), store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'work-url-ghe', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_ghe_work', userId: user.id, owner: 'team', name: 'repo', defaultBranch: 'main', upstreamHtmlUrl: 'https://ghe.example/team/repo', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    const session = sessionFor(built, user)
+    const posted = await built.app.inject({
+      method: 'POST', url: `/repos/${repo.id}/work`, headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: formBody({ csrf: session.csrf, title: 'Fix parser', detail: 'User problem', issueUrl: 'https://ghe.example/team/repo/issues/7', priority: '30' }),
+    })
+    assert.equal(posted.statusCode, 302); assert.equal(store.listWorkItems(repo.id)[0]?.issue_url, 'https://ghe.example/team/repo/issues/7')
+  } finally { await built.close() }
 })
