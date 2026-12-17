@@ -495,6 +495,14 @@ test('#1514: a context line that mentions child_process cannot raise the tier', 
   assert.equal(verdict.required, false)
 })
 
+test('#1941: a changed line beginning ++ is classified, not dropped as a file header', async () => {
+  const { classifyChangedFiles } = await import('../scripts/lib/approval-line.mjs')
+  const patch = '@@ -0,0 +1,1 @@\n+++ <script>alert(1)</script>\n'
+  const result = classifyChangedFiles([{ path: 'public/index.html', patch }])
+  assert.equal(result.ok, true)
+  assert.equal(result.tier, 'T2', 'the `+++` patch line is added content, not a file header')
+})
+
 test('#1514: a changed file with no patch refuses with a named code and the path', async () => {
   const { classifyChangedFiles } = await import('../scripts/lib/approval-line.mjs')
   const result = classifyChangedFiles([{ path: 'public/logo.png' }])

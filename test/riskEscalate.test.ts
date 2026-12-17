@@ -16,6 +16,7 @@ const riskModule = (await import('../scripts/lib/risk.mjs')) as {
   classify: (files: string[], diffText: string, rules?: unknown) => { tier: string; basis: string }
   tierForChanges: (changes: Array<{ path: string; patch?: string }>, rules?: unknown) => { tier: string; basis: string }
   tierForFiles: (files: string[], rules?: unknown) => { tier: string; basis: string }
+  linesOfPatch: (patch: string) => { removed: string[]; added: string[] }
 }
 
 const rules = JSON.parse(readFileSync(rulesPath, 'utf8')) as unknown
@@ -85,6 +86,59 @@ test('a public/ page that adds an inline script is T2', () => {
     patch: apiPatch(['<div id="app"></div>'], ['<div id="app"></div>', '<script>location.hash = "#x"</script>']),
   }], rules)
   assert.equal(result.tier, 'T2', 'an inline script runs in a browser and needs a review')
+})
+
+// #1941: HTML tag names are case-insensitive in a browser, but the escalation
+// pattern was compiled case-sensitively. Only this rule can afford the flag:
+// the always-true-assertion rule has a case-sensitive, lower-case control.
+test('a public/ page that adds an uppercase inline script is T2', () => {
+  const result = riskModule.tierForChanges([{
+    path: 'public/index.html',
+    patch: apiPatch([], ['<SCRIPT>alert(1)</SCRIPT>']),
+  }], rules)
+  assert.equal(result.tier, 'T2', 'HTML tag names are case-insensitive, so an uppercase script needs a review')
+})
+
+test('a public/ patch that adds a line beginning ++ is still T2', () => {
+  const result = riskModule.tierForChanges([{
+    path: 'public/index.html',
+    patch: apiPatch([], ['++ <script>alert(1)</script>']),
+  }], rules)
+  assert.equal(result.tier, 'T2', 'the `+++` patch line is added content, not a file header')
+})
+
+test('the inline-script flag does not make every escalation case-insensitive', () => {
+  const result = riskModule.tierForChanges([{
+    path: 'test/example.test.ts',
+    patch: apiPatch([], ['ASSERT.OK(TRUE)']),
+  }], rules)
+  assert.equal(result.tier, 'T1', 'the always-true-assertion rule stays case-sensitive')
+})
+
+test('linesOfPatch drops real headers but keeps content beginning --- or +++', () => {
+  const patch = [
+    'diff --git a/public/index.html b/public/index.html',
+    '--- a/public/index.html',
+    '+++ b/public/index.html',
+    '@@ -1,2 +1,2 @@',
+    '-old',
+    '+new',
+    '--- <script>old</script>',
+    '+++ <script>new</script>',
+  ].join('\n')
+  const lines = riskModule.linesOfPatch(patch)
+  assert.deepEqual(lines.removed, ['old', '-- <script>old</script>'])
+  assert.deepEqual(lines.added, ['new', '++ <script>new</script>'])
+})
+
+// The fallback after tierForChanges reads any file the caller did not list.
+// It used its own prefix filter, so a pattern added in a `+++` content line
+// was invisible there as well. The parser is now shared.
+test('classify reads a T3 pattern from an unlisted file when content begins ++', () => {
+  const diff = unifiedDiff('scripts/tool.mjs', [], ['++ import { execFileSync } from "node:child_process"'])
+  const result = riskModule.classify(['README.md'], diff, rules)
+  assert.equal(result.tier, 'T3')
+  assert.match(result.basis, /child_process/)
 })
 
 test('a test file the API returned no patch for cannot be raised, and is not guessed', () => {
