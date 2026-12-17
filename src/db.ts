@@ -8545,7 +8545,7 @@ export class Store {
   }
 
   listJobsPage(limit: number, offset: number): JobRow[] {
-    return this.all<JobRow>('SELECT * FROM jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?', limit, offset)
+    return this.all<JobRow>(`SELECT * FROM jobs ORDER BY ${newestJobOrder('jobs')} LIMIT ? OFFSET ?`, limit, offset)
   }
 
   countJobs(): number {
@@ -8557,7 +8557,7 @@ export class Store {
     if (userIds === null) return this.listJobsPage(limit, offset)
     if (userIds.length === 0) return []
     const marks = userIds.map(() => '?').join(', ')
-    return this.all<JobRow>(`SELECT * FROM jobs WHERE user_id IN (${marks}) ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, ...userIds, limit, offset)
+    return this.all<JobRow>(`SELECT * FROM jobs WHERE user_id IN (${marks}) ORDER BY ${newestJobOrder('jobs')} LIMIT ? OFFSET ?`, ...userIds, limit, offset)
   }
 
   countJobsForUsers(userIds: string[] | null): number {
