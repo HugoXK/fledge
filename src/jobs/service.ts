@@ -6,6 +6,7 @@ import { acquireLeaderLease, ensureLeaderLease, leaderLease, releaseLeaderLease,
 import { LEADER_LEASE_MS, seedMaxActiveJobs, storedMaxActiveJobs } from './leaderLease.js'
 import { duplicatePreflight, type DuplicatePreflight } from './enqueue.js'
 import { handleCallback, type CallbackAnswer, type CallbackContext } from './callback.js'
+import { scheduleRetryForJob } from './retrySchedule.js'
 import type { AlertView, JobRow, RepoRow, ScheduleOccurrenceRow, SecurityFindingWrite, Store, UserRow } from '../db.js'
 import { formatReviewOverrideDetail } from '../db.js'
 import type { Mailer, MailMessage } from '../email/mailer.js'
@@ -26,11 +27,10 @@ import { automationCommentBody } from '../lib/automationComment.js'
 import { parseEvidenceJson, withPolicyHash, type Evidence } from '../lib/evidence.js'
 import { applyReport, findingId, type FindingState } from '../lib/securityFindings.js'
 import { budgetScopeWordZh, budgetStop, type BudgetScopeCandidate } from '../lib/budgetScope.js'
-import { identityPrincipalId } from '../identity/authorization.js'
-import { classifyFailure, providerRefusalCode, REFUSAL_SENTENCES, type EnqueueRefusalCode, type FailureCode } from '../lib/failure.js'
+import { actorRoleForRepo, identityPrincipalId } from '../identity/authorization.js'
+import { providerRefusalCode, REFUSAL_SENTENCES, type EnqueueRefusalCode, type FailureCode } from '../lib/failure.js'
 import type { MergeSkip, MergeSkipGate } from '../lib/mergeBanner.js'
 import { parseModelRun } from '../lib/modelRun.js'
-import { retryDecision, reviewRetryDecision } from '../lib/retry.js'
 import { jobEmailDecision, quietHoursDueAt } from '../lib/emailPolicy.js'
 import { actionIdFor, projectJobAction } from '../lib/actionsNeeded.js'
 import { nextRunFor, type NextRunFor } from '../lib/nextRunFor.js'
@@ -586,12 +586,15 @@ export class Jobs {
     return { ok: true, ...prepared.stop }
   }
 
-  async resumeJob(jobId: string): Promise<{ ok: boolean; job?: JobRow; error?: string }> {
+  async resumeJob(jobId: string, actorUserId: string): Promise<{ ok: boolean; job?: JobRow; error?: string; code?: EnqueueRefusalCode; detail?: string }> {
     const job = this.store.getJob(jobId)
     if (job === undefined) return { ok: false, error: '任务不存在。' }
     if (job.status !== 'paused') return { ok: false, error: '只有已暂停的任务可以恢复。' }
     const repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return { ok: false, error: '仓库不存在。' }
+    // #1925 review: the role is the acting member's, resolved now — copying the
+    // paused row's `actor_role` let a developer resume a maintainer's review.
+    const actorRole = actorRoleForRepo(this.store, actorUserId, repo)
     const goal = job.checkpoint === null || job.checkpoint === '' ? job.goal : `${job.goal}\n\nResume from checkpoint:\n${job.checkpoint}`
     const kind = reenqueueKind(job)
     const declared = reenqueueWorkType(job, kind)
@@ -602,8 +605,19 @@ export class Jobs {
       ...(job.base_branch === null ? {} : { baseBranch: job.base_branch }),
       ...(job.work_item_id === null ? {} : { workItemId: job.work_item_id }),
       priority: job.priority,
+      // #1933: a resume continues the paused row's budget chain; #1925 the acting
+      // member's role gates the start, never the paused row's recorded role.
+      retryOf: job.id,
+      ...(actorRole === null ? {} : { actorRole }),
     })
-    if (!result.ok || result.job === undefined) return { ok: false, error: result.error ?? '恢复失败。' }
+    if (!result.ok || result.job === undefined) {
+      return {
+        ok: false,
+        error: result.error ?? '恢复失败。',
+        ...(result.code === undefined ? {} : { code: result.code }),
+        ...(result.detail === undefined ? {} : { detail: result.detail }),
+      }
+    }
     this.store.updateJob(jobId, { status: 'cancelled', error: `resumed as ${result.job.id}`, finished_at: nowIso() })
     this.jobSpans.close(job, 'cancelled')
     this.store.audit(job.user_id, 'job.resumed', `${jobId} -> ${result.job.id}`)
@@ -623,6 +637,9 @@ export class Jobs {
     if (job.status === 'queued' || job.status === 'running') return { ok: false, error: '这个任务还在运行；请先暂停或取消。' }
     const repo = this.store.getRepo(job.repo_id)
     if (repo === undefined) return { ok: false, error: '仓库不存在。' }
+    // #1925 review: the role is the acting member's, resolved now — copying the
+    // previous row's `actor_role` let a developer retry a maintainer's review.
+    const actorRole = actorRoleForRepo(this.store, actorUserId, repo)
     // #390 review: the kind comes from the shared rule, not a ternary — mapping
     // a triage row to `iterate` turned a no-touch, read-only run into a job that
     // may write, and the same expression sat in the resume path.
@@ -642,6 +659,7 @@ export class Jobs {
       // the immediate parent every time — naming the grandparent skipped the
       // middle attempt's rows when a retry was retried (#676 review).
       retryOf: job.id,
+      ...(actorRole === null ? {} : { actorRole }),
       // #353: both callers are a person — the console's retry button and an
       // issue-thread `/fledge retry` — so the run is theirs. The trigger alone
       // cannot say that: `followup` is also what `tick()` enqueues.
@@ -1264,13 +1282,15 @@ export class Jobs {
     // (it is NULL on every repository connected since the backfill migration).
     // An unknown or viewer role still refuses: this is an authorization fact the
     // route hands over, not an escape hatch.
+    // #1925: an actor's member role is the authorization fact; `repo.repo_role` is
+    // only the fallback when no actor exists (the scheduler, a legacy retry row).
     const actorRole = options.actorRole
-    const roleAllowsWork = repo.repo_role === 'maintainer' || repo.repo_role === 'developer'
-      || actorRole === 'maintainer' || actorRole === 'developer'
+    const roleSource = actorRole ?? repo.repo_role
+    const roleAllowsWork = roleSource === 'maintainer' || roleSource === 'developer'
     if (!roleAllowsWork) {
       return { ok: false, error: '请先选择你在这个仓库的角色。', code: 'ROLE_REQUIRED' }
     }
-    if (kind === 'review' && repo.repo_role !== 'maintainer') {
+    if (kind === 'review' && roleSource !== 'maintainer') {
       return { ok: false, error: '只有 maintainer 可以运行审核任务。', code: 'ROLE_FORBIDDEN' }
     }
     if (kind === 'review' && (repo.reviewer_enabled !== 1 || repo.can_review !== 1)) {
@@ -1356,7 +1376,7 @@ export class Jobs {
     const platformFunded = this.store.platformFundedFor(user, repo.id)
 
     if (platformFunded && quotaView(user, this.config).exhausted) {
-      const job = this.store.createJob({ id: jobId, repoId: repo.id, userId: user.id, trigger, goal, callbackHash, platformTokenHash: '', kind, workType: workType.type, policyHash: this.policyHashFor(repo), ownerStarted: this.ownerStartedFor(trigger, options) })
+      const job = this.store.createJob({ id: jobId, repoId: repo.id, userId: user.id, trigger, goal, callbackHash, platformTokenHash: '', kind, workType: workType.type, policyHash: this.policyHashFor(repo), actorRole: options.actorRole ?? null, ownerStarted: this.ownerStartedFor(trigger, options) })
       this.store.updateJob(job.id, { status: 'quota_exhausted', error: '平台额度已用完，请在 Settings → Model 配置自己的模型 API。', error_code: 'QUOTA_EXHAUSTED', finished_at: nowIso() })
       if (kind === 'review') this.store.updateRepo(repo.id, { last_review_status: 'quota_exhausted' })
       else if (kind === 'iterate') this.store.updateRepo(repo.id, { last_status: 'quota_exhausted', last_run_at: nowIso() })
@@ -1502,7 +1522,7 @@ export class Jobs {
     const priority = options.priority ?? (trigger === 'followup' ? 20 : trigger === 'manual' ? 10 : 0)
     let job: JobRow
     try {
-      job = this.store.createJob({ id: jobId, repoId: repo.id, userId: user.id, trigger, goal, callbackHash, platformTokenHash: tokenRow.token_hash, kind, workType: workType.type, baseBranch, workItemId: options.workItemId ?? null, priority, baseSha: preflightSha, policyHash: this.policyHashFor(repo), retryAttempt: options.retryAttempt ?? 0, retryOf: options.retryOf ?? null, ownerStarted: this.ownerStartedFor(trigger, options), ...(skillBundle === undefined ? {} : { skillBundle }), ...(contextBundle === undefined ? {} : { contextBundle }) })
+      job = this.store.createJob({ id: jobId, repoId: repo.id, userId: user.id, trigger, goal, callbackHash, platformTokenHash: tokenRow.token_hash, kind, workType: workType.type, baseBranch, workItemId: options.workItemId ?? null, priority, baseSha: preflightSha, policyHash: this.policyHashFor(repo), retryAttempt: options.retryAttempt ?? 0, retryOf: options.retryOf ?? null, actorRole: options.actorRole ?? null, ownerStarted: this.ownerStartedFor(trigger, options), ...(skillBundle === undefined ? {} : { skillBundle }), ...(contextBundle === undefined ? {} : { contextBundle }) })
     } catch (error) {
       // SQLite reports the column of a partial unique index, not its name, so
       // this index surfaces as "UNIQUE constraint failed: jobs.repo_id". Only
@@ -2086,42 +2106,7 @@ export class Jobs {
   }
 
   private scheduleRetry(job: JobRow): boolean {
-    if (job.kind !== 'iterate' && job.kind !== 'verify' && job.kind !== 'review') return false
-    // A review that already recorded a score posted its verdict, so a blind retry
-    // could post a second COMMENT set. `summary` is not that signal: every running
-    // heartbeat writes it as the progress line (the bridge posts one after each
-    // major step), so gating on it refused exactly the transient failures this
-    // policy exists for. The residual case — comments posted but the terminal
-    // callback lost — leaves no stored marker; it stays manual and is stated in
-    // docs/architecture.md.
-    if (job.kind === 'review' && job.review_score !== null) return false
-    // #260: a provider refusal is not a transient stall. Retrying it burns the
-    // slot against the same exhausted budget, which is what the owner observed.
-    if (providerRefusalCode(job.error) !== null || (job.error_code ?? '').startsWith('PROVIDER_')) return false
-    const repo = this.store.getRepo(job.repo_id)
-    if (repo === undefined || repo.enabled !== 1) return false
-    const failure = classifyFailure({ status: 'failed', error: job.error, kind: job.kind })
-    const decision = job.kind === 'review' ? reviewRetryDecision(failure?.kind, job.retry_attempt) : retryDecision(failure?.kind, job.retry_attempt)
-    if (!decision.retry) return false
-    const key = `retry_pending:${job.id}`
-    if (this.store.getSetting(key) !== undefined) return false
-    const dueAt = new Date(Date.now() + decision.delayMs).toISOString()
-    this.store.setSetting(key, JSON.stringify({
-      dueAt,
-      attempt: job.retry_attempt + 1,
-      goal: job.goal,
-      kind: job.kind,
-      branch: job.branch,
-      prUrl: job.pr_url,
-      baseBranch: job.base_branch,
-      workItemId: job.work_item_id,
-      priority: job.priority,
-    }))
-    incCounter('fledge_retries_total', { kind: failure?.kind ?? 'unknown' }, 1, 'Scheduled retries')
-    this.store.audit(job.user_id, 'job.retry_scheduled', `${job.id}: ${decision.reason}, due ${dueAt}`)
-    this.store.recordJobEvent({ jobId: job.id, repoId: job.repo_id, userId: job.user_id, kind: 'job.retry_scheduled', step: job.kind, meta: `${decision.reason}; due ${dueAt}` })
-    this.store.notify(job.user_id, 'job', `任务 ${job.id} 属于临时失败，将在约 ${Math.round(decision.delayMs / 60_000)} 分钟后自动重试。`)
-    return true
+    return scheduleRetryForJob(this.store, job)
   }
 
   private async releaseDueRetries(): Promise<void> {
@@ -2162,6 +2147,9 @@ export class Jobs {
         priority: input.priority,
         retryAttempt: input.attempt,
         retryOf: original.id,
+        // #1925: a retry released by the scheduler keeps the role the original
+        // job was authorized with; a job with no actor keeps the column.
+        ...(original.actor_role === null ? {} : { actorRole: original.actor_role }),
         // #353: the retry is released as a scheduled run, so it has to carry
         // the original row's mark. Without it a person's run that failed
         // transiently mails nothing: the failure waits for the retry, and the
@@ -2173,7 +2161,14 @@ export class Jobs {
         this.store.audit(repo.user_id, 'job.retry_started', `${original.id} -> ${result.job?.id ?? ''}`)
         this.store.recordJobEvent({ jobId: original.id, repoId: repo.id, userId: repo.user_id, kind: 'job.retry_started', step: original.kind, meta: result.job?.id ?? null })
         log.info('retry started', { trace: original.id, retry: result.job?.id })
-      } else if (result.code !== 'JOB_ACTIVE' && result.code !== 'INSTANCE_NOT_READY') {
+      } else if (
+        result.code !== 'JOB_ACTIVE'
+        && result.code !== 'INSTANCE_NOT_READY'
+        // #1936: capacity refusals are temporary — the promised retry stays due
+        // and the next tick releases it once the queue has room.
+        && result.code !== 'QUEUE_FULL'
+        && result.code !== 'QUEUE_LIMIT'
+      ) {
         this.store.deleteSetting(row.key)
         this.store.audit(repo.user_id, 'job.retry_dropped', `${original.id}: ${result.code ?? (result.error === undefined ? 'unknown' : redact(result.error))}`)
       }
@@ -4721,8 +4716,10 @@ export class Jobs {
     if (repo === undefined) return fail('仓库不存在')
     if (user === undefined || user.status !== 'approved') return fail('用户不可用')
     if (repo.enabled !== 1) return fail('这个仓库已停用', 'REPO_DISABLED')
-    if (repo.repo_role !== 'maintainer' && repo.repo_role !== 'developer') return fail('请先选择你在这个仓库的角色。')
-    if (kind === 'review' && repo.repo_role !== 'maintainer') return fail('只有 maintainer 可以运行审核任务。')
+    // #1925: a job authorized at creation carries the actor's role; a job with no actor falls back to the column.
+    const effectiveRole = job.actor_role ?? repo.repo_role
+    if (effectiveRole !== 'maintainer' && effectiveRole !== 'developer') return fail('请先选择你在这个仓库的角色。')
+    if (kind === 'review' && effectiveRole !== 'maintainer') return fail('只有 maintainer 可以运行审核任务。')
     if (job.callback_secret_enc === null || job.platform_token_enc === null) {
       return fail('任务缺少调度密钥，无法派发。')
     }

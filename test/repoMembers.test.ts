@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
-import { flashOf, formBody, makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
+import { flashOf, formBody, makeUser, MemoryMailer, sessionFor, testConfig, verifiedCredential } from './helpers.js'
 
 // #105 slice 1: a repository row belongs to its connection owner, but the
 // product shares its read path with the members of that repository. The role
@@ -466,6 +466,491 @@ test('the owner keeps rule, finding and strategy controls when repo_role is unse
     assert.equal(flashOf(frozen)?.error, undefined, flashOf(frozen)?.error?.text)
     assert.equal(h.store.strategyPointers(h.repo.id).candidate?.version, 1)
   } finally {
+    await h.built.close()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// #1924 / #1925 / #1926: the role `ownedRepo` resolves for the acting member is
+// the permission boundary for job, plan and work actions. `repo.repo_role`
+// records the connection's upstream role only; it is NULL on every repository
+// connected since the backfill migration. A developer member of a declared
+// maintainer repository must not inherit maintainer actions, and the connection
+// owner (or a maintainer member) of a repository whose role was never chosen
+// must still be able to act.
+// ---------------------------------------------------------------------------
+
+function plainRepo(
+  h: Awaited<ReturnType<typeof harness>>,
+  id: string,
+  options: { repoRole?: 'maintainer' | 'developer' | null; canReview?: boolean } = {},
+) {
+  const repo = h.store.createRepo({
+    id,
+    userId: h.owner.id,
+    owner: 'HugoXK',
+    name: id,
+    defaultBranch: 'main',
+    tokenEnc: '',
+    permission: 'admin',
+    repoRole: options.repoRole === undefined ? null : options.repoRole,
+    roleCheckedAt: new Date().toISOString(),
+    goal: 'fix it',
+    autoIterate: false,
+    intervalMinutes: 1440,
+    canReview: options.canReview ?? true,
+    reviewerEnabled: options.canReview ?? true,
+  })
+  verifiedCredential(h.built.jobs, repo.id)
+  return repo
+}
+
+function succeededJob(h: Awaited<ReturnType<typeof harness>>, repoId: string, id: string, kind = 'iterate', extra: { priority?: number } = {}) {
+  h.store.createJob({ id, repoId, userId: h.owner.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind, priority: extra.priority ?? 10 })
+  h.store.updateJob(id, { status: 'succeeded', finished_at: new Date().toISOString() })
+  return h.store.getJob(id)!
+}
+
+// The capture runner returns `running`, and the shared harness caps active jobs
+// across the process at two. After a test has asserted on the job it queued,
+// settle it so the next route in the same harness is not refused JOB_LIMIT.
+function settleJobs(h: Awaited<ReturnType<typeof harness>>, repoId: string) {
+  for (const job of h.store.listJobsForRepo(repoId, 50)) {
+    if (job.status === 'queued' || job.status === 'running') {
+      h.store.updateJob(job.id, { status: 'succeeded', finished_at: new Date().toISOString() })
+      h.store.releaseJobLease(job.id)
+    }
+  }
+}
+
+function planJob(h: Awaited<ReturnType<typeof harness>>, repoId: string, id: string, extra: { workItemId?: string; approved?: boolean } = {}) {
+  h.store.createJob({
+    id,
+    repoId,
+    userId: h.owner.id,
+    trigger: 'manual',
+    goal: 'plan the change',
+    callbackHash: 'cb',
+    platformTokenHash: '',
+    kind: 'plan',
+    priority: 10,
+    ...(extra.workItemId === undefined ? {} : { workItemId: extra.workItemId }),
+  })
+  h.store.updateJob(id, {
+    status: 'succeeded',
+    finished_at: new Date().toISOString(),
+    evidence_json: JSON.stringify({ scope: 'one file', acceptance: ['test passes'], testPlan: 'unit', rollback: 'revert' }),
+    ...(extra.approved === true ? { plan_approved_at: new Date().toISOString(), plan_approved_by: h.owner.id } : {}),
+  })
+  return h.store.getJob(id)!
+}
+
+test('#1924 the connection owner starts all four web jobs on a repository whose repo_role was never chosen', async () => {
+  const h = await harness()
+  try {
+    const session = sessionFor(h.built, h.owner)
+    const routes: Array<['run' | 'plan' | 'triage' | 'review', string]> = [
+      ['run', 'iterate'],
+      ['plan', 'plan'],
+      ['triage', 'triage'],
+      ['review', 'review'],
+    ]
+    for (const [route, kind] of routes) {
+      const repo = plainRepo(h, `repo1924-${route}`)
+      const res = await postForm(h.built, session, `/repos/${repo.id}/${route}`, {})
+      assert.equal(res.statusCode, 302)
+      assert.equal(flashOf(res)?.error, undefined, `${route} was refused: ${flashOf(res)?.error?.key ?? ''}`)
+      const jobs = h.store.listJobsForRepo(repo.id, 10)
+      assert.equal(jobs.length, 1, `${route} queued exactly one job`)
+      assert.equal(jobs[0]?.kind, kind, `${route} queued the ${kind} kind`)
+      settleJobs(h, repo.id)
+    }
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1924 a developer member starts work and cannot start a review on a repo_role-less repository', async () => {
+  const h = await harness()
+  try {
+    const repo = plainRepo(h, 'repo1924-dev')
+    h.store.addRepoMember({ repoId: repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const session = sessionFor(h.built, h.member)
+
+    const run = await postForm(h.built, session, `/repos/${repo.id}/run`, {})
+    assert.equal(run.statusCode, 302)
+    assert.equal(flashOf(run)?.error, undefined, `developer /run was refused: ${flashOf(run)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(repo.id, 10).filter((job) => job.kind === 'iterate').length, 1)
+    const first = h.store.listJobsForRepo(repo.id, 10)[0]!
+    h.store.updateJob(first.id, { status: 'succeeded', finished_at: new Date().toISOString() })
+
+    const review = await postForm(h.built, session, `/repos/${repo.id}/review`, {})
+    assert.equal(review.statusCode, 302)
+    assert.match(flashOf(review)?.error?.key ?? '', /^ROLE_FORBIDDEN:/, `developer /review must be ROLE_FORBIDDEN: ${flashOf(review)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(repo.id, 10).filter((job) => job.kind === 'review').length, 0, 'no review job was queued for the developer')
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1924 a viewer member on a repo_role-less repository is still refused with 403', async () => {
+  const h = await harness()
+  try {
+    const repo = plainRepo(h, 'repo1924-viewer')
+    h.store.addRepoMember({ repoId: repo.id, userId: h.viewer.id, role: 'viewer', grantedBy: h.owner.id })
+    const res = await postForm(h.built, sessionFor(h.built, h.viewer), `/repos/${repo.id}/run`, {})
+    assert.equal(res.statusCode, 403)
+    assert.equal(h.store.listJobsForRepo(repo.id, 10).length, 0)
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1925 review authorization follows the acting member role in both directions', async () => {
+  const h = await harness()
+  try {
+    // A developer member of a declared-maintainer connection is refused.
+    const declared = plainRepo(h, 'repo1925-declared', { repoRole: 'maintainer' })
+    h.store.addRepoMember({ repoId: declared.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const refused = await postForm(h.built, sessionFor(h.built, h.member), `/repos/${declared.id}/review`, {})
+    assert.equal(refused.statusCode, 302)
+    assert.match(flashOf(refused)?.error?.key ?? '', /^ROLE_FORBIDDEN:/, `developer member /review must be ROLE_FORBIDDEN: ${flashOf(refused)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(declared.id, 10).filter((job) => job.kind === 'review').length, 0)
+    settleJobs(h, declared.id)
+
+    // The connection owner of a repo_role-less repository may run the review.
+    const unset = plainRepo(h, 'repo1925-unset', { repoRole: null })
+    const ownerRun = await postForm(h.built, sessionFor(h.built, h.owner), `/repos/${unset.id}/review`, {})
+    assert.equal(ownerRun.statusCode, 302)
+    assert.equal(flashOf(ownerRun)?.error, undefined, `owner /review was refused: ${flashOf(ownerRun)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(unset.id, 10).filter((job) => job.kind === 'review').length, 1)
+    settleJobs(h, unset.id)
+
+    // A maintainer member of a repository declared developer may run the review.
+    const developerUpstream = plainRepo(h, 'repo1925-devupstream', { repoRole: 'developer' })
+    h.store.addRepoMember({ repoId: developerUpstream.id, userId: h.member.id, role: 'maintainer', grantedBy: h.owner.id })
+    const memberRun = await postForm(h.built, sessionFor(h.built, h.member), `/repos/${developerUpstream.id}/review`, {})
+    assert.equal(memberRun.statusCode, 302)
+    assert.equal(flashOf(memberRun)?.error, undefined, `maintainer member /review was refused: ${flashOf(memberRun)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(developerUpstream.id, 10).filter((job) => job.kind === 'review').length, 1)
+    settleJobs(h, developerUpstream.id)
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1925 a developer member cannot retry a failed maintainer-started review job', async () => {
+  const h = await harness()
+  try {
+    const repo = plainRepo(h, 'repo1925-review-retry', { repoRole: null })
+    h.store.addRepoMember({ repoId: repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const ownerSession = sessionFor(h.built, h.owner)
+    const memberSession = sessionFor(h.built, h.member)
+
+    const started = await postForm(h.built, ownerSession, `/repos/${repo.id}/review`, {})
+    assert.equal(started.statusCode, 302)
+    assert.equal(flashOf(started)?.error, undefined, `owner /review was refused: ${flashOf(started)?.error?.key ?? ''}`)
+    const review = h.store.listJobsForRepo(repo.id, 10).find((job) => job.kind === 'review')
+    assert.ok(review !== undefined, 'the owner started a review job')
+    assert.equal(review.actor_role, 'maintainer')
+    h.store.updateJob(review.id, { status: 'failed', error: 'bridge error', finished_at: new Date().toISOString() })
+
+    const reviewCount = () => h.store.listJobsForRepo(repo.id, 20).filter((job) => job.kind === 'review').length
+    const before = reviewCount()
+    assert.equal(before, 1)
+    const retry = await postForm(h.built, memberSession, `/repos/${repo.id}/jobs/${review.id}/retry`, {})
+    assert.equal(retry.statusCode, 302)
+    assert.match(flashOf(retry)?.error?.key ?? '', /^ROLE_FORBIDDEN:/, `developer retry of a review job must be ROLE_FORBIDDEN: ${flashOf(retry)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before, 'the developer retry created no review job')
+    assert.equal(h.store.getJob(review.id)?.status, 'failed', 'the failed review job is left for a maintainer')
+
+    // The maintainer can still retry the same job.
+    const ownerRetry = await postForm(h.built, ownerSession, `/repos/${repo.id}/jobs/${review.id}/retry`, {})
+    assert.equal(ownerRetry.statusCode, 302)
+    assert.equal(flashOf(ownerRetry)?.error, undefined, `owner retry of a review job was refused: ${flashOf(ownerRetry)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before + 1, 'the owner retry queued one review job')
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1925 a developer member cannot resume a paused maintainer-started review job', async () => {
+  const h = await harness()
+  try {
+    const repo = plainRepo(h, 'repo1925-review-resume', { repoRole: null })
+    h.store.addRepoMember({ repoId: repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+    const ownerSession = sessionFor(h.built, h.owner)
+    const memberSession = sessionFor(h.built, h.member)
+
+    const started = await postForm(h.built, ownerSession, `/repos/${repo.id}/review`, {})
+    assert.equal(started.statusCode, 302)
+    assert.equal(flashOf(started)?.error, undefined, `owner /review was refused: ${flashOf(started)?.error?.key ?? ''}`)
+    const review = h.store.listJobsForRepo(repo.id, 10).find((job) => job.kind === 'review')
+    assert.ok(review !== undefined, 'the owner started a review job')
+    assert.equal(review.actor_role, 'maintainer')
+    h.store.updateJob(review.id, { status: 'paused', error: 'paused for a deploy' })
+
+    const reviewCount = () => h.store.listJobsForRepo(repo.id, 20).filter((job) => job.kind === 'review').length
+    const before = reviewCount()
+    assert.equal(before, 1)
+    const resume = await postForm(h.built, memberSession, `/repos/${repo.id}/jobs/${review.id}/resume`, {})
+    assert.equal(resume.statusCode, 302)
+    assert.match(flashOf(resume)?.error?.key ?? '', /^ROLE_FORBIDDEN:/, `developer resume of a review job must be ROLE_FORBIDDEN: ${flashOf(resume)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before, 'the developer resume created no review job')
+    assert.equal(h.store.getJob(review.id)?.status, 'paused', 'the paused review job is left for a maintainer')
+
+    const ownerResume = await postForm(h.built, ownerSession, `/repos/${repo.id}/jobs/${review.id}/resume`, {})
+    assert.equal(ownerResume.statusCode, 302)
+    assert.equal(flashOf(ownerResume)?.error, undefined, `owner resume of a review job was refused: ${flashOf(ownerResume)?.error?.key ?? ''}`)
+    assert.equal(reviewCount(), before + 1, 'the owner resume queued one review job')
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1926 a developer member cannot take maintainer-only plan, acknowledgement or state actions', async () => {
+  const h = await harness()
+  const repo = plainRepo(h, 'repo1926-dev-deny', { repoRole: 'maintainer' })
+  h.store.addRepoMember({ repoId: repo.id, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+  const session = sessionFor(h.built, h.member)
+  const original = h.built.jobs.recheck
+  h.built.jobs.recheck = async () => ({ ok: true })
+  try {
+    // ack-rule-change
+    const ackJob = succeededJob(h, repo.id, 'job1926-ack')
+    h.store.updateJob(ackJob.id, {
+      pr_url: 'https://github.com/HugoXK/repo1926-dev-deny/pull/1',
+      verification_json: JSON.stringify({ ok: true, sha: 'abc', ruleChange: { paths: ['src/a.ts'], acknowledged: false } }),
+    })
+    const ack = await postForm(h.built, session, `/repos/${repo.id}/jobs/${ackJob.id}/ack-rule-change`, {})
+    assert.equal(ack.statusCode, 302)
+    assert.match(flashOf(ack)?.error?.text ?? '', /只有 maintainer 可以确认规则变更/)
+    assert.equal(h.store.getSetting(`rule_change_ack:${ackJob.id}:abc`), undefined, 'a developer acknowledged a rule change')
+
+    // approve / reject / revise on separate plan jobs
+    const approveJob = planJob(h, repo.id, 'job1926-approve')
+    const approve = await postForm(h.built, session, `/repos/${repo.id}/jobs/${approveJob.id}/approve-plan`, {})
+    assert.equal(approve.statusCode, 302)
+    assert.match(flashOf(approve)?.error?.text ?? '', /只有 maintainer 可以批准计划/)
+    assert.equal(h.store.getJob(approveJob.id)?.plan_approved_at, null)
+
+    const rejectJob = planJob(h, repo.id, 'job1926-reject')
+    const reject = await postForm(h.built, session, `/repos/${repo.id}/jobs/${rejectJob.id}/reject-plan`, { reason: 'not this way' })
+    assert.equal(reject.statusCode, 302)
+    assert.match(flashOf(reject)?.error?.text ?? '', /只有 maintainer 可以拒绝计划/)
+    assert.equal(h.store.getJob(rejectJob.id)?.plan_rejected_at, null)
+
+    const reviseItem = h.store.createWorkItem({ id: 'work1926-revise', repoId: repo.id, userId: h.owner.id, title: 'revise', state: 'proposed' })
+    const reviseJob = planJob(h, repo.id, 'job1926-revise', { workItemId: reviseItem.id })
+    const beforeRevise = h.store.listJobsForRepo(repo.id, 50).length
+    const revise = await postForm(h.built, session, `/repos/${repo.id}/jobs/${reviseJob.id}/revise-plan`, { reason: 'needs more detail' })
+    assert.equal(revise.statusCode, 302)
+    assert.match(flashOf(revise)?.error?.text ?? '', /只有 maintainer 可以要求修改计划/)
+    assert.equal(h.store.getJob(reviseJob.id)?.plan_rejected_at, null)
+    assert.equal(h.store.listJobsForRepo(repo.id, 50).length, beforeRevise, 'a developer queued a revised plan')
+
+    const executeJob = planJob(h, repo.id, 'job1926-execute', { approved: true })
+    const beforeExecute = h.store.listJobsForRepo(repo.id, 50).length
+    const execute = await postForm(h.built, session, `/repos/${repo.id}/jobs/${executeJob.id}/execute`, {})
+    assert.equal(execute.statusCode, 302)
+    assert.match(flashOf(execute)?.error?.text ?? '', /只有 maintainer 可以执行计划/)
+    assert.equal(h.store.listJobsForRepo(repo.id, 50).length, beforeExecute, 'a developer executed a plan')
+
+    // A maintainer-only state transition is refused for a developer.
+    const item = h.store.createWorkItem({ id: 'work1926-state', repoId: repo.id, userId: h.owner.id, title: 'state', state: 'proposed' })
+    const transition = await postForm(h.built, session, `/repos/${repo.id}/work/${item.id}/state`, { state: 'triaged' })
+    assert.equal(transition.statusCode, 302)
+    assert.match(flashOf(transition)?.error?.text ?? '', /只有 maintainer 可以执行这个操作/)
+    assert.equal(h.store.getWorkItem(item.id)?.state, 'proposed')
+  } finally {
+    h.built.jobs.recheck = original
+    await h.built.close()
+  }
+})
+
+test('#1926 a developer member keeps the work-level actions on a declared-maintainer connection', async () => {
+  const h = await harness()
+  try {
+    const session = sessionFor(h.built, h.member)
+    const addDev = (repoId: string) => h.store.addRepoMember({ repoId, userId: h.member.id, role: 'developer', grantedBy: h.owner.id })
+
+    const workRepo = plainRepo(h, 'repo1926-dev-work', { repoRole: 'maintainer' })
+    addDev(workRepo.id)
+    const created = await postForm(h.built, session, `/repos/${workRepo.id}/work`, { title: 'developer work item' })
+    assert.equal(created.statusCode, 302)
+    assert.equal(flashOf(created)?.error, undefined, `developer /work was refused: ${flashOf(created)?.error?.key ?? ''}`)
+    assert.equal(h.store.listWorkItems(workRepo.id).length, 1)
+
+    const priorityRepo = plainRepo(h, 'repo1926-dev-priority', { repoRole: 'maintainer' })
+    addDev(priorityRepo.id)
+    const priorityJob = succeededJob(h, priorityRepo.id, 'job1926-dev-priority', 'iterate', { priority: 10 })
+    const priority = await postForm(h.built, session, `/repos/${priorityRepo.id}/jobs/${priorityJob.id}/priority`, {
+      level: 'P0',
+      reason: 'the release job fails on every run since the upgrade',
+      evidence: 'https://github.com/o/r/actions/runs/123',
+    })
+    assert.equal(priority.statusCode, 302)
+    assert.equal(flashOf(priority)?.error, undefined, `developer /priority was refused: ${flashOf(priority)?.error?.key ?? ''}`)
+    assert.equal(h.store.getJob(priorityJob.id)?.priority, 30)
+
+    const relationRepo = plainRepo(h, 'repo1926-dev-relations', { repoRole: 'maintainer' })
+    addDev(relationRepo.id)
+    const source = succeededJob(h, relationRepo.id, 'job1926-rel-source')
+    const target = succeededJob(h, relationRepo.id, 'job1926-rel-target')
+    const relation = await postForm(h.built, session, `/repos/${relationRepo.id}/jobs/${source.id}/relations`, {
+      kind: 'same_problem',
+      reason: 'same root cause in the scheduler',
+      evidence: 'https://github.com/o/r/issues/7',
+      target_job_id: target.id,
+    })
+    assert.equal(relation.statusCode, 302)
+    assert.equal(flashOf(relation)?.error, undefined, `developer /relations was refused: ${flashOf(relation)?.error?.key ?? ''}`)
+    assert.equal(h.store.listTaskRelations(source.id).length, 1)
+
+    const runRepo = plainRepo(h, 'repo1926-dev-run', { repoRole: 'maintainer' })
+    addDev(runRepo.id)
+    const runItem = h.store.createWorkItem({ id: 'work1926-dev-run', repoId: runRepo.id, userId: h.owner.id, title: 'run me', state: 'triaged' })
+    const run = await postForm(h.built, session, `/repos/${runRepo.id}/work/${runItem.id}/run`, {})
+    assert.equal(run.statusCode, 302)
+    assert.equal(flashOf(run)?.error, undefined, `developer /work/run was refused: ${flashOf(run)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(runRepo.id, 10).length, 1)
+    settleJobs(h, runRepo.id)
+
+    const scopeRepo = plainRepo(h, 'repo1926-dev-scope', { repoRole: 'maintainer' })
+    addDev(scopeRepo.id)
+    const scopeItem = h.store.createWorkItem({ id: 'work1926-dev-scope', repoId: scopeRepo.id, userId: h.owner.id, title: 'scope me', state: 'triaged' })
+    const scope = await postForm(h.built, session, `/repos/${scopeRepo.id}/work/${scopeItem.id}/scope`, {})
+    assert.equal(scope.statusCode, 302)
+    assert.equal(flashOf(scope)?.error, undefined, `developer /work/scope was refused: ${flashOf(scope)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(scopeRepo.id, 10).filter((job) => job.kind === 'scope').length, 1)
+    settleJobs(h, scopeRepo.id)
+
+    const verifyRepo = plainRepo(h, 'repo1926-dev-verify', { repoRole: 'maintainer' })
+    addDev(verifyRepo.id)
+    const verifyItem = h.store.createWorkItem({ id: 'work1926-dev-verify', repoId: verifyRepo.id, userId: h.owner.id, title: 'verify me', state: 'pr_ready', prUrl: 'https://github.com/HugoXK/repo1926-dev-verify/pull/3' })
+    const verify = await postForm(h.built, session, `/repos/${verifyRepo.id}/work/${verifyItem.id}/verify`, {})
+    assert.equal(verify.statusCode, 302)
+    assert.equal(flashOf(verify)?.error, undefined, `developer /work/verify was refused: ${flashOf(verify)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(verifyRepo.id, 10).filter((job) => job.kind === 'verify').length, 1)
+    settleJobs(h, verifyRepo.id)
+  } finally {
+    await h.built.close()
+  }
+})
+
+test('#1926 the owner of a repo_role-less repository can use all twelve job, plan and work actions', async () => {
+  const h = await harness()
+  const original = h.built.jobs.recheck
+  h.built.jobs.recheck = async () => ({ ok: true })
+  try {
+    const session = sessionFor(h.built, h.owner)
+
+    const workRepo = plainRepo(h, 'repo1926-owner-work')
+    const created = await postForm(h.built, session, `/repos/${workRepo.id}/work`, { title: 'owner work item' })
+    assert.equal(created.statusCode, 302)
+    assert.equal(flashOf(created)?.error, undefined, `owner /work was refused: ${flashOf(created)?.error?.key ?? ''}`)
+    const item = h.store.listWorkItems(workRepo.id)[0]
+    assert.ok(item !== undefined, 'the work item was created')
+    const transition = await postForm(h.built, session, `/repos/${workRepo.id}/work/${item.id}/state`, { state: 'triaged' })
+    assert.equal(transition.statusCode, 302)
+    assert.equal(flashOf(transition)?.error, undefined, `owner /work/state was refused: ${flashOf(transition)?.error?.key ?? ''}`)
+    assert.equal(h.store.getWorkItem(item.id)?.state, 'triaged')
+
+    const priorityJob = succeededJob(h, workRepo.id, 'job1926-owner-priority', 'iterate', { priority: 10 })
+    const priority = await postForm(h.built, session, `/repos/${workRepo.id}/jobs/${priorityJob.id}/priority`, {
+      level: 'P0',
+      reason: 'the release job fails on every run since the upgrade',
+      evidence: 'https://github.com/o/r/actions/runs/123',
+    })
+    assert.equal(priority.statusCode, 302)
+    assert.equal(flashOf(priority)?.error, undefined, `owner /priority was refused: ${flashOf(priority)?.error?.key ?? ''}`)
+    assert.equal(h.store.getJob(priorityJob.id)?.priority, 30)
+
+    const relTarget = succeededJob(h, workRepo.id, 'job1926-owner-rel-target')
+    const relation = await postForm(h.built, session, `/repos/${workRepo.id}/jobs/${priorityJob.id}/relations`, {
+      kind: 'same_problem',
+      reason: 'same root cause in the scheduler',
+      evidence: 'https://github.com/o/r/issues/7',
+      target_job_id: relTarget.id,
+    })
+    assert.equal(relation.statusCode, 302)
+    assert.equal(flashOf(relation)?.error, undefined, `owner /relations was refused: ${flashOf(relation)?.error?.key ?? ''}`)
+    assert.equal(h.store.listTaskRelations(priorityJob.id).length, 1)
+
+    const ackJob = succeededJob(h, workRepo.id, 'job1926-owner-ack')
+    h.store.updateJob(ackJob.id, {
+      pr_url: 'https://github.com/HugoXK/repo1926-owner-work/pull/1',
+      verification_json: JSON.stringify({ ok: true, sha: 'abc', ruleChange: { paths: ['src/a.ts'], acknowledged: false } }),
+    })
+    const ack = await postForm(h.built, session, `/repos/${workRepo.id}/jobs/${ackJob.id}/ack-rule-change`, {})
+    assert.equal(ack.statusCode, 302)
+    assert.equal(flashOf(ack)?.error, undefined, `owner /ack-rule-change was refused: ${flashOf(ack)?.error?.key ?? ''}`)
+    assert.notEqual(h.store.getSetting(`rule_change_ack:${ackJob.id}:abc`), undefined, 'the acknowledgement was recorded')
+
+    // approve-plan on its own repository
+    const approveRepo = plainRepo(h, 'repo1926-owner-approve')
+    const approveJob = planJob(h, approveRepo.id, 'job1926-owner-approve')
+    const approve = await postForm(h.built, session, `/repos/${approveRepo.id}/jobs/${approveJob.id}/approve-plan`, {})
+    assert.equal(approve.statusCode, 302)
+    assert.equal(flashOf(approve)?.error, undefined, `owner /approve-plan was refused: ${flashOf(approve)?.error?.key ?? ''}`)
+    assert.notEqual(h.store.getJob(approveJob.id)?.plan_approved_at, null, 'the plan was approved')
+
+    // execute on another repository whose plan is already approved
+    const executeRepo = plainRepo(h, 'repo1926-owner-execute')
+    const executeJob = planJob(h, executeRepo.id, 'job1926-owner-execute', { approved: true })
+    const execute = await postForm(h.built, session, `/repos/${executeRepo.id}/jobs/${executeJob.id}/execute`, {})
+    assert.equal(execute.statusCode, 302)
+    assert.equal(flashOf(execute)?.error, undefined, `owner /execute was refused: ${flashOf(execute)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(executeRepo.id, 10).filter((job) => job.kind === 'iterate').length, 1, 'execute queued the iterate job')
+    settleJobs(h, executeRepo.id)
+
+    // reject-plan on its own repository
+    const rejectRepo = plainRepo(h, 'repo1926-owner-reject')
+    const rejectJob = planJob(h, rejectRepo.id, 'job1926-owner-reject')
+    const reject = await postForm(h.built, session, `/repos/${rejectRepo.id}/jobs/${rejectJob.id}/reject-plan`, { reason: 'not this way' })
+    assert.equal(reject.statusCode, 302)
+    assert.equal(flashOf(reject)?.error, undefined, `owner /reject-plan was refused: ${flashOf(reject)?.error?.key ?? ''}`)
+    assert.notEqual(h.store.getJob(rejectJob.id)?.plan_rejected_at, null, 'the plan was rejected')
+
+    // revise-plan on its own repository
+    const reviseRepo = plainRepo(h, 'repo1926-owner-revise')
+    const reviseItem = h.store.createWorkItem({ id: 'work1926-owner-revise', repoId: reviseRepo.id, userId: h.owner.id, title: 'revise', state: 'proposed' })
+    const reviseJob = planJob(h, reviseRepo.id, 'job1926-owner-revise', { workItemId: reviseItem.id })
+    const revise = await postForm(h.built, session, `/repos/${reviseRepo.id}/jobs/${reviseJob.id}/revise-plan`, { reason: 'needs more detail' })
+    assert.equal(revise.statusCode, 302)
+    assert.equal(flashOf(revise)?.error, undefined, `owner /revise-plan was refused: ${flashOf(revise)?.error?.key ?? ''}`)
+    assert.notEqual(h.store.getJob(reviseJob.id)?.plan_rejected_at, null, 'the plan was rejected for revision')
+    assert.equal(h.store.listJobsForRepo(reviseRepo.id, 10).filter((job) => job.kind === 'plan').length, 2, 'a revised plan was queued')
+    settleJobs(h, reviseRepo.id)
+
+    // work/run on its own repository
+    const runRepo = plainRepo(h, 'repo1926-owner-run')
+    const runItem = h.store.createWorkItem({ id: 'work1926-owner-run', repoId: runRepo.id, userId: h.owner.id, title: 'run me', state: 'triaged' })
+    const run = await postForm(h.built, session, `/repos/${runRepo.id}/work/${runItem.id}/run`, {})
+    assert.equal(run.statusCode, 302)
+    assert.equal(flashOf(run)?.error, undefined, `owner /work/run was refused: ${flashOf(run)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(runRepo.id, 10).length, 1)
+    settleJobs(h, runRepo.id)
+
+    // work/scope on its own repository
+    const scopeRepo = plainRepo(h, 'repo1926-owner-scope')
+    const scopeItem = h.store.createWorkItem({ id: 'work1926-owner-scope', repoId: scopeRepo.id, userId: h.owner.id, title: 'scope me', state: 'triaged' })
+    const scope = await postForm(h.built, session, `/repos/${scopeRepo.id}/work/${scopeItem.id}/scope`, {})
+    assert.equal(scope.statusCode, 302)
+    assert.equal(flashOf(scope)?.error, undefined, `owner /work/scope was refused: ${flashOf(scope)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(scopeRepo.id, 10).filter((job) => job.kind === 'scope').length, 1)
+    settleJobs(h, scopeRepo.id)
+
+    // work/verify on its own repository
+    const verifyRepo = plainRepo(h, 'repo1926-owner-verify')
+    const verifyItem = h.store.createWorkItem({ id: 'work1926-owner-verify', repoId: verifyRepo.id, userId: h.owner.id, title: 'verify me', state: 'pr_ready', prUrl: 'https://github.com/HugoXK/repo1926-owner-verify/pull/3' })
+    const verify = await postForm(h.built, session, `/repos/${verifyRepo.id}/work/${verifyItem.id}/verify`, {})
+    assert.equal(verify.statusCode, 302)
+    assert.equal(flashOf(verify)?.error, undefined, `owner /work/verify was refused: ${flashOf(verify)?.error?.key ?? ''}`)
+    assert.equal(h.store.listJobsForRepo(verifyRepo.id, 10).filter((job) => job.kind === 'verify').length, 1)
+    settleJobs(h, verifyRepo.id)
+  } finally {
+    h.built.jobs.recheck = original
     await h.built.close()
   }
 })

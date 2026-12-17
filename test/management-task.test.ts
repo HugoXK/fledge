@@ -272,10 +272,9 @@ test('a console create scopes its receipt like a cancel, not with an empty tenan
   }
 })
 
-// The other half of #671: the resolver must not be read as a grant. A member
-// holding a task role still fails the owner-only re-check at completion, so the
-// tenant and capability work above cannot widen access on the way past.
-test('a granted member is refused for a console create even with a task role', async () => {
+// #1924: a granted maintainer member holds `job.create` in the member role, so
+// the completion re-check accepts them and the console create queues one job.
+test('a granted maintainer member is accepted for a console create', async () => {
   const config = testConfig()
   const store = new Store(':memory:')
   const owner = makeUser(store, { login: 'member-owner', status: 'approved' })
@@ -312,9 +311,8 @@ test('a granted member is refused for a console create even with a task role', a
       expectedRevision: 1,
       idempotencyKey: 'cmd_member_create',
     })
-    assert.equal(outcome.ok, false, 'a member is not accepted for a create')
-    if (!outcome.ok) assert.equal(outcome.code, 'authorization_revoked')
-    assert.equal(store.listJobsForRepo(repo.id, 10).length, 0, 'no job was queued for the member')
+    assert.equal(outcome.ok, true, `a maintainer member holds job.create: ${outcome.ok ? '' : outcome.code}`)
+    assert.equal(store.listJobsForRepo(repo.id, 10).length, 1, 'the create queued one job for the member')
   } finally {
     store.close()
   }

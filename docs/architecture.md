@@ -922,6 +922,23 @@ and a skipped check never read the same. The writer of that field is the drill's
   renders the simple UI while advanced routes stay blocked. An admin can open a
   read-only support view for a visible user and that user's jobs; it never
   mutates data or triggers work.
+- **Repository roles and job authorization**: the console reads the acting
+  member's role on the repository itself (`actorRoleForRepo`): the connection
+  owner is a maintainer, an active `repo_members` row with a real role is that
+  member's role, and the `system:identity` backfill row grants nothing; a
+  repository whose role was never chosen has no ambient role. A `review` job and
+  the maintainer-only plan, rule-change, execute and work-state actions require
+  `maintainer`; work-level actions (priority, relations, `/work`, work
+  run/scope/verify) accept `maintainer` or `developer`; a viewer is refused.
+  `enqueue` records the acting role in `jobs.actor_role`; dispatch and scheduled
+  retry release carry that record forward, while a manual retry or resume
+  resolves the acting member's role again, so a developer cannot restart a
+  maintainer-started review. Authorization therefore follows the member who
+  acted instead of `repo.repo_role`, which only declares Fledge's upstream
+  access. Work enqueued without an actor (the
+  scheduled review scan) stores NULL and falls back to `repo.repo_role`; a
+  repository whose `repo_role` is NULL still has no ambient role, so an
+  actor-less `review` dispatch is refused with `ROLE_REQUIRED`.
 - **Dispatch leases and queue mode**: every running job records `lease_owner`
   and `lease_until`; the terminal transition clears them. `Store.claimQueuedJob`
   atomically claims one queued row per repository, and `expiredLeaseJobs` is the
@@ -2218,7 +2235,10 @@ timeout, stalled) separately from permanent ones (quota, credential, stage
 evidence, workflow, review, path). A transient failure schedules at most two
 durable retries with 1 and 2 minute delays, stored under `retry_pending:` in
 settings; the scheduler releases a due retry only when the repository has no
-active job and its instance is ready. A `review` job gets a narrower policy of
+active job and its instance is ready. A due retry refused by queue admission
+(`QUEUE_FULL` or `QUEUE_LIMIT`) stays pending and is released on the next tick
+once the queue has room, rather than being dropped as a failed retry; only a
+refusal that is not temporary consumes the row and records `job.retry_dropped`. A `review` job gets a narrower policy of
 its own: only `bridge`, `model`, `timeout` and `stalled` are retried, at most
 once per failed review, with the same 1-minute cooldown and 30-minute cap and the
 same pull request and work item; a review that already recorded a

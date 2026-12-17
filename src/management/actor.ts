@@ -48,11 +48,13 @@ export function capabilitiesForRepo(store: Store, principalId: string, projectId
   const capabilities = new Set<Capability>()
   if (projectId === null || projectId === '') return capabilities
   const userId = userIdFromPrincipal(principalId)
+  if (userId === null) return capabilities
   const repo = store.getRepo(projectId)
-  // The execution-time recheck of #540 is still the legacy connection-owner
-  // check in this slice: member grants become an enforcement source in a later
-  // #541 slice, so a repository that changed hands stops the old owner here.
-  if (userId === null || repo === undefined || repo.user_id !== userId) return capabilities
+  if (repo === undefined) return capabilities
+  // #1924/#1925: the execution-time recheck reads the same actor-role and
+  // capability resolution as the route guard that accepted the command, so a
+  // member whose role authorized the write is not reported revoked at
+  // completion, while a change of hands still revokes the previous owner.
   return resolveUserActor(store, userId, { channel: 'system', projectId }).capabilities
 }
 

@@ -175,7 +175,7 @@ import { dshCookie, proxyWorkspaceHttp, proxyWorkspaceUpgrade } from './flybot/w
 import { managementActor } from './management/actor.js'
 import { ManagementService, type CommandOutcome, type ManagementCode } from './management/service.js'
 import type { JobKind } from './jobs/runner.js'
-import { identityPrincipalId, listEffectiveScopes, platformCapabilitiesForRole, resolveUserActor, type Capability } from './identity/authorization.js'
+import { actorRoleForRepo, identityPrincipalId, listEffectiveScopes, platformCapabilitiesForRole, resolveUserActor, type Capability } from './identity/authorization.js'
 
 export interface BuildOptions {
   config: Config
@@ -909,11 +909,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   const ownedRepo = (request: FastifyRequest, id: string, mutating = false, maintainOnly = false) => {
     const viewer = mutating ? approvedCsrfGuard(request) : requireApproved(request)
     const repo = store.getRepo(id)
-    const role = repo === undefined
-      ? null
-      : repo.user_id === viewer.user.id
-        ? 'maintainer'
-        : store.memberRoleFor(repo.id, viewer.user.id)
+    // #1924/#1926: the actor's role is the same resolution the management
+    // commands and the job enqueue use — owner maintainer, member row role —
+    // never the connection's `repo_role` and never a stale backfill row.
+    const role = repo === undefined ? null : actorRoleForRepo(store, viewer.user.id, repo)
     if (repo === undefined || role === null) throw httpError(404, '仓库不存在。', 'REPO_NOT_FOUND')
     if (mutating && role === 'viewer') {
       throw httpError(403, '只读成员不能修改这个仓库。', 'A viewer cannot change this repository.')
@@ -4254,11 +4253,11 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // closed P0..P3 set; the store moves a real change to the new level's tail and
   // leaves a running job running.
   app.post('/repos/:id/jobs/:jobId/priority', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== repo.id) throw httpError(404, '任务不存在。', 'JOB_NOT_FOUND')
     const back = `/repos/${repo.id}/jobs/${job.id}`
-    if (repo.repo_role !== 'maintainer' && repo.repo_role !== 'developer') {
+    if (role !== 'maintainer' && role !== 'developer') {
       return reply.redirect(`${back}?error=${encodeURIComponent('请先选择你的角色。')}`)
     }
     const t = translator(request.locale ?? 'zh')
@@ -4292,11 +4291,11 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // The route refuses a target outside this repository and hands the claim
   // standard to the service, so no title match can ever create one.
   app.post('/repos/:id/jobs/:jobId/relations', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== repo.id) throw httpError(404, '任务不存在。', 'JOB_NOT_FOUND')
     const back = `/repos/${repo.id}/jobs/${job.id}`
-    if (repo.repo_role !== 'maintainer' && repo.repo_role !== 'developer') {
+    if (role !== 'maintainer' && role !== 'developer') {
       return reply.redirect(`${back}?error=${encodeURIComponent('请先选择你的角色。')}`)
     }
     const t = translator(request.locale ?? 'zh')
@@ -4435,8 +4434,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/jobs/:jobId/ack-rule-change', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
-    if (repo.repo_role !== 'maintainer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('只有 maintainer 可以确认规则变更。')}`)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('只有 maintainer 可以确认规则变更。')}`)
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== repo.id) throw httpError(404, '任务不存在。', 'JOB_NOT_FOUND')
     const verification = parseVerification(job.verification_json)
@@ -4512,10 +4511,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/jobs/:jobId/approve-plan', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== repo.id || job.kind !== 'plan' || job.status !== 'succeeded') throw httpError(404, '计划任务不存在或尚未完成。', 'PLAN_NOT_READY')
-    if (repo.repo_role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以批准计划。')}`)
+    if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以批准计划。')}`)
     // #359: the deadline belongs to the plan, not to the work item's state. An
     // item that was reopened and is now `triaged` (or one that reached `merged`
     // without ever being approved) must not make a dead plan approvable again, so
@@ -4548,10 +4547,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/jobs/:jobId/reject-plan', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== repo.id || job.kind !== 'plan' || job.status !== 'succeeded') throw httpError(404, '计划任务不存在或尚未完成。', 'PLAN_NOT_READY')
-    if (repo.repo_role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以拒绝计划。')}`)
+    if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以拒绝计划。')}`)
     const body = form(request)
     const outcome = decidePlan(store, {
       job: planDecisionJob(job),
@@ -4573,10 +4572,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // work item, the way `/fledge plan` queues one. A decided plan is never edited
   // in place, so the revision cannot overwrite what a person already read.
   app.post('/repos/:id/jobs/:jobId/revise-plan', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== repo.id || job.kind !== 'plan' || job.status !== 'succeeded') throw httpError(404, '计划任务不存在或尚未完成。', 'PLAN_NOT_READY')
-    if (repo.repo_role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以要求修改计划。')}`)
+    if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以要求修改计划。')}`)
     if (job.work_item_id === null) return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('这个计划没有关联工作项，无法排队新计划；请用 /fledge plan 生成。')}`)
     const body = form(request)
     const reason = (body.reason ?? '').trim().slice(0, 500)
@@ -4616,10 +4615,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/jobs/:jobId/execute', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const job = store.getJob(String((request.params as Record<string, string>).jobId))
     if (job === undefined || job.repo_id !== repo.id || job.kind !== 'plan' || job.status !== 'succeeded') throw httpError(404, '计划任务不存在或尚未完成。', 'PLAN_NOT_READY')
-    if (repo.repo_role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以执行计划。')}`)
+    if (role !== 'maintainer') return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('只有 maintainer 可以执行计划。')}`)
     if (job.plan_approved_at === null) return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('计划尚未批准。')}`)
     const active = store.activeJobForRepo(repo.id)
     if (active !== undefined) return reply.redirect(`/repos/${repo.id}/jobs/${job.id}?error=${encodeURIComponent('这个仓库已有任务在运行。')}`)
@@ -4644,8 +4643,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/work', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
-    if (repo.repo_role !== 'maintainer' && repo.repo_role !== 'developer') {
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    if (role !== 'maintainer' && role !== 'developer') {
       return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('请先选择你的角色。')}#work`)
     }
     const body = form(request)
@@ -4670,7 +4669,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/work/:workItemId/state', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const item = store.getWorkItem(String((request.params as Record<string, string>).workItemId))
     if (item === undefined || item.repo_id !== repo.id) throw httpError(404, '工作项不存在。', 'WORK_ITEM_NOT_FOUND')
     const body = form(request)
@@ -4678,7 +4677,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     if (!isWorkItemState(state)) return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('工作项状态无效。')}#work`)
     const allowed = WORK_ITEM_TRANSITIONS[item.state as WorkItemState] ?? []
     if (!allowed.includes(state)) return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('不能从这个状态切换。')}#work`)
-    if (MAINTAINER_ONLY_STATES.has(state) && repo.repo_role !== 'maintainer') {
+    if (MAINTAINER_ONLY_STATES.has(state) && role !== 'maintainer') {
       return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('只有 maintainer 可以执行这个操作。')}#work`)
     }
     // #359: `closed_reason` describes one close, not the item's past. Leaving
@@ -4698,10 +4697,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/work/:workItemId/run', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const item = store.getWorkItem(String((request.params as Record<string, string>).workItemId))
     if (item === undefined || item.repo_id !== repo.id) throw httpError(404, '工作项不存在。', 'WORK_ITEM_NOT_FOUND')
-    if (repo.repo_role !== 'maintainer' && repo.repo_role !== 'developer') {
+    if (role !== 'maintainer' && role !== 'developer') {
       return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('请先选择你的角色。')}#work`)
     }
     if (item.state === 'merged' || item.state === 'closed') {
@@ -4775,10 +4774,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/work/:workItemId/scope', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const item = store.getWorkItem(String((request.params as Record<string, string>).workItemId))
     if (item === undefined || item.repo_id !== repo.id) throw httpError(404, '工作项不存在。', 'WORK_ITEM_NOT_FOUND')
-    if (repo.repo_role !== 'maintainer' && repo.repo_role !== 'developer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('请先选择你的角色。')}#work`)
+    if (role !== 'maintainer' && role !== 'developer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('请先选择你的角色。')}#work`)
     if (item.state === 'merged' || item.state === 'closed') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('这个工作项已经结束。')}#work`)
     const active = store.activeJobForRepo(repo.id)
     if (active !== undefined) return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('这个仓库已有任务在运行。')}#work`)
@@ -4794,11 +4793,11 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   })
 
   app.post('/repos/:id/work/:workItemId/verify', async (request, reply) => {
-    const { viewer, repo } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
+    const { viewer, repo, role } = ownedRepo(request, String((request.params as Record<string, string>).id), true)
     const item = store.getWorkItem(String((request.params as Record<string, string>).workItemId))
     if (item === undefined || item.repo_id !== repo.id) throw httpError(404, '工作项不存在。', 'WORK_ITEM_NOT_FOUND')
     if (item.pr_url === null) return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('这个工作项还没有 PR。')}#work`)
-    if (repo.repo_role !== 'maintainer' && repo.repo_role !== 'developer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('请先选择你的角色。')}#work`)
+    if (role !== 'maintainer' && role !== 'developer') return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('请先选择你的角色。')}#work`)
     const active = store.activeJobForRepo(repo.id)
     if (active !== undefined) return reply.redirect(`/repos/${repo.id}?error=${encodeURIComponent('这个仓库已有任务在运行。')}#work`)
     const goal = `Verify PR ${item.pr_url} with the Test role. Read the PR and branch, run the relevant tests, and report failing and passing evidence. Do not code, push or merge.`
@@ -7000,6 +6999,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // retry. Each verb reuses the service action the console already calls, so the
     // audit rows and the timeline events are the same ones.
     if (command === 'retry' || command === 'pause' || command === 'resume' || command === 'cancel') {
+      // Issue commands act as the connection owner, the identity this surface has
+      // always used. Resolving the commenter's Fledge user from the webhook
+      // payload would let user-provided data decide the role check (CodeQL
+      // js/user-controlled-bypass), so the actor stays the server-side owner.
       const linked = store.findWorkItemByIssueUrl(repo.id, issueUrl)
       if (linked === undefined) {
         await reply(`No work item is linked to this issue; nothing to ${command}.`)
@@ -7036,7 +7039,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
           await reply(`Job ${job.id} is ${job.status}; only a paused job can be resumed.`)
           return
         }
-        const result = await jobs.resumeJob(job.id)
+        const result = await jobs.resumeJob(job.id, repo.user_id)
         await reply(result.ok && result.job !== undefined ? `Resumed job ${job.id} as job ${result.job.id}.` : `Could not resume job ${job.id}: ${result.error ?? 'unknown error'}`)
         return
       }
