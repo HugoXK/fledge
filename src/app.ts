@@ -110,8 +110,7 @@ import { configureGithubBudget } from './lib/githubBudget.js'
 import { normalizeReviewInstruction } from './lib/followUpInstruction.js'
 import { parsePreviewQuery, previewSchedule, type PreviewResult } from './schedules/preview.js'
 import { intervalFieldText, scheduleConsole } from './schedules/console.js'
-import { nextTime } from './schedules/next.js'
-import { scheduleFromRow } from './schedules/tick.js'
+import { nextRunFor, type NextRunForInput } from './lib/nextRunFor.js'
 import { DAILY_RUNS_MAX, parseDailyRuns, utcDayEnd, utcDayStart } from './schedules/budget.js'
 import { Approvals } from './users/approval.js'
 import {
@@ -203,15 +202,15 @@ export interface BuiltApp {
   close: () => Promise<void>
 }
 
-// #940: one conversion from a saved schedule row to what the repository page and
-// the dashboard card render (#688 keeps them on one string). A paused row (#932)
-// keeps its expression and its repository stays enabled, so the row alone would
-// hand both surfaces an instant the worker skips and never makes up.
-function scheduledNextFor(row: ScheduleRow): ScheduledNext {
-  const schedule = scheduleFromRow(row)
-  if (schedule === null) return { kind: 'unreadable', at: null }
-  if (row.status === 'paused') return { kind: 'paused', at: null }
-  return { kind: schedule.kind, at: nextTime(schedule, Date.now()) }
+// #940/#1943: one conversion from a saved row to page/dashboard; nextRunFor owns the gates.
+function scheduledNextFor(input: NextRunForInput & { row: ScheduleRow }): ScheduledNext | undefined {
+  const next = nextRunFor(input)
+  const kind = input.row.kind === 'interval' ? 'interval' : 'cron'
+  if (next.state === 'paused') return { kind: 'paused', at: null }
+  if (next.state === 'unknown-unreadable') return { kind: 'unreadable', at: null }
+  if (next.state === 'unknown-closed') return { kind, at: null }
+  if (next.state === 'scheduled' || next.state === 'due') return { kind, at: next.at }
+  return undefined
 }
 
 // #1104: "this account can run on a model of its own" is read once and shared,
@@ -1643,16 +1642,19 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // interval rule the card used to apply to every repository.
     const nextRunFacts = allRepos.map((repo) => {
       const scheduleRow = store.scheduleForRepo(repo.id)
-      return {
-        repoId: repo.id,
+      const facts = {
         openWork: store.listOpenWorkItems(repo.id).length > 0,
         activeJob: store.activeJobForRepo(repo.id) !== undefined,
         instanceReady: store.getRepoInstance(repo.id)?.status === 'ready',
-        // #723: the worker only considers an enabled repository (`listAutoRepos`
-        // is `WHERE enabled = 1 AND auto_iterate = 1`), so a paused repository
-        // must not travel with a planner answer the card would treat as runnable.
-        ...(scheduleRow === undefined || repo.enabled !== 1 ? {} : { scheduledNext: scheduledNextFor(scheduleRow) }),
       }
+      // #723/#1943: only an enabled repo with every worker gate open carries a
+      // planner answer; the raw `instanceReady` fact stays for `repoRunState`.
+      const scheduledNext = scheduleRow === undefined || repo.enabled !== 1 ? undefined : scheduledNextFor({
+        repo, row: scheduleRow, ...facts,
+        instanceReady: config.flybot.instanceImage === '' ? true : facts.instanceReady,
+        workCooldownMinutes: config.runner.workCooldownMinutes,
+      })
+      return { repoId: repo.id, ...facts, ...(scheduledNext === undefined ? {} : { scheduledNext }) }
     })
     // #655: the home answers "what needs me now?" once per repository, so it
     // reads each repository's own newest runs instead of the paged table slice;
@@ -2527,6 +2529,14 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const planDeadlineCutoff = new Date(Date.now() - config.plan.expiryDays * 86_400_000).toISOString()
     const pendingPlan = store.pendingPlanJob(repo.id, planDeadlineCutoff)
     const workItems = store.listWorkItems(repo.id)
+    const activeJob = store.activeJobForRepo(repo.id) !== undefined
+    // #1943: a gated answer is undefined and falls back to `nextRun` (`data-next-source="interval"`).
+    const scheduledNext = scheduleRow === undefined || repo.enabled !== 1 ? undefined : scheduledNextFor({
+      repo, row: scheduleRow, activeJob,
+      openWork: workItems.some((item) => item.state !== 'merged' && item.state !== 'closed'),
+      instanceReady: config.flybot.instanceImage === '' ? true : instance?.status === 'ready',
+      workCooldownMinutes: config.runner.workCooldownMinutes,
+    })
     // #540: each create form carries its own key, because two different forms on
     // one page are different requests and one key for both would read as a
     // conflict. The revision is the project's, so a page rendered before another
@@ -2610,7 +2620,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         // #723: `enabled` answers before the row does, so a paused repository
         // keeps the `disabled` sentence the page already has instead of a
         // planner instant the worker will never run.
-        ...(scheduleRow === undefined || repo.enabled !== 1 ? {} : { scheduledNext: scheduledNextFor(scheduleRow) }),
+        ...(scheduledNext === undefined ? {} : { scheduledNext }),
         workflowFailures: store.listWorkflowFailuresForRepo(repo.id, 10),
         postmortems: store.listPostmortemsForRepo(repo.id, { openOnly: true }),
         recurrences: store.listPostmortemRecurrences(repo.id),
@@ -2623,7 +2633,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
         budgetScopes,
         questions,
         chiefMessages,
-        activeJob: store.activeJobForRepo(repo.id) !== undefined,
+        activeJob,
         jobsPage,
         jobsTotal,
         notice: request.flash?.notice?.text,

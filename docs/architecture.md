@@ -700,6 +700,11 @@ and a skipped check never read the same. The writer of that field is the drill's
   as `kind: 'paused'` with no instant (`scheduledNextFor`, `src/app.ts`), `nextRunFor`
   answers `paused`, and the page, the card and the digest print the paused sentence
   in place of the time — resuming is the only thing that brings an instant back.
+  The worker's gates apply to a saved row too (#1943): `scheduledNextFor` and the
+  digest both call `nextRunFor`, which answers `auto-off`, `not-ready` (honouring
+  the empty-image fallback) and `active-job` before the planner instant; a gated
+  row carries no `scheduledNext`, so both surfaces print the gate sentence and
+  never a future time, while `paused`/`unreadable`/closed still answer first.
   The dashboard route passes open work, the
   active job and instance readiness per repository because those live outside
   `RepoRow`; the surfaces therefore print one string, and

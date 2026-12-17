@@ -5319,3 +5319,36 @@ test('#1936 a QUEUE_LIMIT refusal keeps the retry pending until the user queue d
     store.close()
   }
 })
+
+// #1943: a saved schedule row whose worker gate is closed (instance not ready or
+// a job active) must be reported as that gate, not as the planner's instant.
+test('the digest names the closed worker gate for a saved schedule instead of its instant', async () => {
+  const base = testConfig()
+  for (const c of [
+    { gate: 'not-ready', image: 'image', line: /下次自动迭代：o\/digest-gate · FlyBot 实例未就绪，自动运行不会开始/ },
+    { gate: 'active-job', image: '', line: /下次自动迭代：o\/digest-gate · 当前任务结束后再排/ },
+  ] as const) {
+    const config = testConfig({ digest: { hour: 0, timeZone: 'Asia/Shanghai' }, flybot: { ...base.flybot, instanceImage: c.image } })
+    const store = new Store(':memory:')
+    const mailer = new MemoryMailer()
+    const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, mailer)
+    try {
+      const user = makeUser(store, { login: `digest-gate-${c.gate}`, status: 'approved' })
+      const repo = store.createRepo({ id: `repo_digest_gate_${c.gate}`, userId: user.id, owner: 'o', name: 'digest-gate', defaultBranch: 'main', tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: '', autoIterate: true, intervalMinutes: 1440 })
+      store.updateRepo(repo.id, { last_run_at: new Date(Date.now() - 10 * 60_000).toISOString() })
+      if (c.gate === 'active-job') {
+        store.createJob({ id: 'job_digest_gate_active', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb_digest_gate', platformTokenHash: '' })
+        store.updateJob('job_digest_gate_active', { status: 'running' })
+      }
+      const row = store.saveSchedule({ id: `sch_digest_gate_${c.gate}`, repoId: repo.id, kind: 'cron', expression: '0 9 * * 1-5', timezone: 'Asia/Shanghai' })
+      const promised = digestTime(nextTime(scheduleFromRow(row)!, Date.now())!)
+      await jobs.tick()
+      const digest = mailer.messages.find((message) => /今日摘要/.test(message.subject))
+      assert.ok(digest, 'the digest was sent')
+      assert.match(digest.text, c.line)
+      assert.doesNotMatch(digest.text, new RegExp(escapeRegExp(promised)), 'the planner instant is gone from the digest')
+    } finally {
+      store.close()
+    }
+  }
+})

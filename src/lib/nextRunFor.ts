@@ -68,6 +68,14 @@ export function nextRunFor(input: NextRunForInput): NextRunFor {
     if (schedule === null) return { at: null, state: 'unknown-unreadable' }
     const at = nextTime(schedule, now)
     if (at === null) return { at: null, state: 'unknown-closed' }
+    // #1943: the worker only scans auto-iteration repositories (`listAutoRepos`),
+    // skips a not-ready instance (`automationDispatchBlocker`), and skips a due
+    // occurrence while a job is active (`reason: 'active-job'`). These gates
+    // answer after the row's own paused/unreadable/closed semantics and before
+    // the planner instant, so no surface promises an instant that cannot happen.
+    if (input.repo.auto_iterate !== 1) return { at: null, state: 'auto-off' }
+    if (!input.instanceReady) return { at: null, state: 'not-ready' }
+    if (input.activeJob) return { at: null, state: 'active-job' }
     return { at, state: at <= now ? 'due' : 'scheduled' }
   }
   return intervalAnswer()
