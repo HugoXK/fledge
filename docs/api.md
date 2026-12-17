@@ -965,6 +965,14 @@ with a non-2xx (already finished, timed out, not dispatched, bad branch) leaves
 the stored value alone, so the job page keeps describing the accepted finish
 rather than the last request that reached the row.
 
+A top-level `branch`, when present on any callback, must be a valid branch name
+and cannot name a reserved branch: the job's `base_branch`, or the repository's
+`target_branch`, `upstream_default_branch` or `default_branch` when non-empty.
+A callback naming one answers `400 invalid branch` and writes nothing to the
+job, so a job whose base is `develop` can no longer report the repository
+default as its feature branch. When the repository row is absent only the
+base-branch and name checks apply.
+
 Review jobs use `kind=review` and return `reviewScore` (0–100) instead of a
 branch/PR:
 

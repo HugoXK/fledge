@@ -209,8 +209,21 @@ export async function applyCallback(ctx: CallbackContext, jobId: string, payload
     // callback must leave the verdict the accepted one established.
     const contextEcho = typeof payload.contextBundleHash === 'string' ? payload.contextBundleHash.slice(0, 100) : null
     const contextVerdict = verifyContextBundleEcho(job.context_bundle_json, job.context_bundle_hash, contextEcho)
-    if (branch !== undefined && (!isValidBranchName(branch) || branch === job.base_branch)) {
-      return { ok: false, status: 400, error: 'invalid branch' }
+    // #1949: the branch must also stay off the repository's reserved branches.
+    // A job whose base branch is not the repository default would otherwise
+    // accept `branch: 'main'` and write the default branch onto the job; the
+    // same repository dimension `followUp` already enforces.
+    if (branch !== undefined) {
+      const reserved = new Set<string>()
+      if (job.base_branch !== null && job.base_branch !== '') reserved.add(job.base_branch)
+      if (repoRow !== undefined) {
+        if (repoRow.target_branch !== '') reserved.add(repoRow.target_branch)
+        if (repoRow.upstream_default_branch !== '') reserved.add(repoRow.upstream_default_branch)
+        if (repoRow.default_branch !== '') reserved.add(repoRow.default_branch)
+      }
+      if (!isValidBranchName(branch) || reserved.has(branch)) {
+        return { ok: false, status: 400, error: 'invalid branch' }
+      }
     }
     // #1602: a follow-up entry carries a branch that nothing checked, so a name
     // that can never start a fix was queued and refused only later, after the
