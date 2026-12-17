@@ -774,7 +774,12 @@ job writes no row. `queueRoutedReview` is the sole caller of the row writer. A r
 queue because another job holds the repository is parked, not dropped: the
 decision records `review.routing_skipped` naming the holding job, the request
 waits under that iterate job, and the tick's release pass replays it once the
-repository is free. A bare push moves the head without writing a row, and the
+repository is free. A replay whose enqueue is refused (for example `QUEUE_FULL`)
+is retryable: the parked request waits for the next tick, no review job is
+created, and the unavailable routing row written for that refused review job is
+removed instead of remaining the newest decision for the pull request; only a
+queued review or a terminal no-op consumes the parked request (#1937). A bare
+push moves the head without writing a row, and the
 other paths that start a review job — the manual `POST /repos/:id/review`, the
 scheduled review scan, a plan occurrence, `resumeJob`, `retryJob` and
 `releaseDueRetries` — write none either, so none of them clears the refusal; a
