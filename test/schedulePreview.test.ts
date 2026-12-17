@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
-import { makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
+import { formBody, makeUser, MemoryMailer, sessionFor, testConfig } from './helpers.js'
 
 // #544, second slice: the planner is reachable by a person. These are the two
 // surfaces a maintainer touches — the JSON preview and the console page — and
@@ -12,8 +12,8 @@ async function fixture() {
   const store = new Store(':memory:')
   const built = await buildApp({ config: testConfig(), store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
   const user = makeUser(store, { login: 'schedule-owner', status: 'approved' })
-  const { cookie } = sessionFor(built, user)
-  return { built, cookie }
+  const session = sessionFor(built, user)
+  return { built, cookie: session.cookie, csrf: session.csrf, user }
 }
 
 function previewUrl(params: Record<string, string>): string {
@@ -530,6 +530,121 @@ test('the console keeps previewing an interval while its shared zone select stay
       headers: { cookie },
     })
     assert.equal(api.statusCode, 400)
+  } finally {
+    await built.close()
+  }
+})
+
+test('an impossible calendar date is refused instead of rolled forward', async () => {
+  const { parsePreviewQuery } = await import('../src/schedules/preview.js')
+  const base = { cron: '0 9 * * *', timezone: 'UTC' }
+  for (const startAt of ['2099-02-31T09:00:00+08:00', '2026-04-31T09:00:00Z', '2027-02-29T09:00:00Z']) {
+    const refused = parsePreviewQuery({ ...base, start_at: startAt }, 0)
+    assert.equal(refused.ok, false, `start_at ${startAt} is not a real date`)
+    if (!refused.ok) {
+      assert.match(refused.reason, /start_at/)
+      assert.match(refused.reason, /not a valid|不是有效/)
+    }
+  }
+  const badEnd = parsePreviewQuery({ ...base, end_at: '2026-04-31T09:00:00Z' }, 0)
+  assert.equal(badEnd.ok, false, 'end_at is held to the same calendar')
+  if (!badEnd.ok) assert.match(badEnd.reason, /end_at/)
+  const badFrom = parsePreviewQuery({ every: '1d', from: '2026-02-30T00:00:00Z' }, 0)
+  assert.equal(badFrom.ok, false, 'from is held to the same calendar')
+  if (!badFrom.ok) assert.match(badFrom.reason, /from/)
+
+  for (const instant of ['2028-02-29T09:00:00Z', '2000-02-29T09:00:00Z']) {
+    const accepted = parsePreviewQuery({ ...base, start_at: instant }, 0)
+    assert.equal(accepted.ok, true, `${instant} is a real leap day`)
+    if (accepted.ok) assert.equal(accepted.request.schedule.startAt, Date.parse(instant))
+  }
+  const acceptedEnd = parsePreviewQuery({ ...base, end_at: '2028-02-29T09:00:00Z' }, 0)
+  assert.equal(acceptedEnd.ok, true, 'a real end_at stays accepted')
+  const acceptedFrom = parsePreviewQuery({ every: '1d', from: '2000-02-29T00:00:00Z' }, 0)
+  assert.equal(acceptedFrom.ok, true, 'a real from stays accepted')
+})
+
+test('the JSON preview refuses an impossible start_at with a named field', async () => {
+  const { built, cookie } = await fixture()
+  try {
+    const response = await built.app.inject({
+      method: 'GET',
+      url: previewUrl({ cron: '0 9 * * *', timezone: 'UTC', start_at: '2099-02-31T09:00:00+08:00' }),
+      headers: { cookie },
+    })
+    assert.equal(response.statusCode, 400)
+    const { error } = response.json() as { error: string }
+    assert.match(error, /start_at/)
+    assert.match(error, /not a valid|不是有效/)
+  } finally {
+    await built.close()
+  }
+})
+
+test('the schedule form refuses an impossible start_at without writing', async () => {
+  const { built, cookie, csrf, user } = await fixture()
+  try {
+    const repo = built.store.createRepo({
+      id: 'repo_bad_instant', userId: user.id, owner: 'o', name: 'bad-instant',
+      defaultBranch: 'main', tokenEnc: 'x', permission: 'admin',
+      repoRole: 'developer', goal: 'fix bugs', autoIterate: true, intervalMinutes: 1440,
+    })
+    const response = await built.app.inject({
+      method: 'POST',
+      url: `/repos/${repo.id}/schedule`,
+      headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: formBody({ csrf, cron: '0 9 * * *', timezone: 'UTC', start_at: '2099-02-31T09:00:00+08:00' }),
+    })
+    assert.equal(response.statusCode, 302)
+    const location = String(response.headers.location)
+    assert.match(location, /refused=/)
+    assert.doesNotMatch(location, /saved=1/)
+    assert.equal(built.store.scheduleForRepo(repo.id), undefined, 'nothing is saved')
+    const audits = built.store.all<{ total: number }>("SELECT COUNT(*) AS total FROM audit_log WHERE action = 'schedule.saved'")[0]?.total ?? 0
+    assert.equal(audits, 0, 'no schedule.saved audit is appended')
+  } finally {
+    await built.close()
+  }
+})
+
+test('a preview occurrence beyond the Date range is refused, not thrown', async () => {
+  const { previewSchedule } = await import('../src/schedules/preview.js')
+  const { parseSchedule } = await import('../src/schedules/next.js')
+  const schedule = parseSchedule({ everyMs: 60_000 })
+  assert.equal(schedule.ok, true)
+  if (!schedule.ok) return
+  const result = previewSchedule({ schedule: schedule.schedule, from: 8_640_000_000_000_000, count: 1 })
+  assert.equal(result.ok, false, 'an occurrence beyond the representable range is a refusal, not a RangeError')
+  if (!result.ok) assert.match(result.reason, /time range|时间范围/)
+})
+
+test('the JSON preview returns a 400 for an occurrence beyond the Date range', async () => {
+  const { built, cookie } = await fixture()
+  try {
+    const response = await built.app.inject({
+      method: 'GET',
+      url: previewUrl({ every: '1m', from: '+275760-09-13T00:00:00Z', count: '1' }),
+      headers: { cookie },
+    })
+    assert.equal(response.statusCode, 400)
+    const body = response.json() as { error?: string }
+    assert.ok(typeof body.error === 'string' && body.error.length > 0, 'the refusal carries an error')
+  } finally {
+    await built.close()
+  }
+})
+
+test('the last two representable preview instants are still returned', async () => {
+  const { built, cookie } = await fixture()
+  try {
+    const response = await built.app.inject({
+      method: 'GET',
+      url: previewUrl({ every: '1m', from: '+275760-09-12T23:58:00Z', count: '2' }),
+      headers: { cookie },
+    })
+    assert.equal(response.statusCode, 200)
+    const body = response.json() as { times: Array<{ at: string }> }
+    assert.deepEqual(body.times.map((time) => time.at), ['+275760-09-12T23:59:00.000Z', '+275760-09-13T00:00:00.000Z'])
   } finally {
     await built.close()
   }

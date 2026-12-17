@@ -1968,7 +1968,13 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     // schedule a person saves, not a column only a migration could write. `skip`
     // is the default and an empty grace field means no bound, so a form that
     // predates these fields keeps the behaviour it had.
-    const misfire = body.misfire === 'once' ? 'once' : 'skip'
+    // #2005: only the two policies and the legacy omitted/empty field are
+    // accepted; anything else names the field and writes nothing.
+    const misfireField = body.misfire
+    if (misfireField !== undefined && misfireField !== '' && misfireField !== 'skip' && misfireField !== 'once') {
+      return reply.redirect(`${back}?refused=${encodeURIComponent(t('错过时的处理方式只能是跳过或补一次。', 'The misfire policy must be either skip or catch up once.'))}`)
+    }
+    const misfire = misfireField === 'once' ? 'once' : 'skip'
     const graceRaw = String(body.grace ?? '').trim()
     const graceMinutes = graceRaw === '' ? null : Number(graceRaw)
     // #1053: the sentence below says integer, so a fractional field is refused

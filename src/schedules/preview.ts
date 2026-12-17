@@ -17,6 +17,7 @@ import { nextOccurrence, parseSchedule, type Schedule, type WallTime } from './n
 const ENGLISH: Translate = (_zh, en) => en
 const MAX_COUNT = 20
 const DEFAULT_COUNT = 5
+const MAX_DATE_MS = 8_640_000_000_000_000
 const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }
 
 export interface PreviewTime {
@@ -89,6 +90,32 @@ function parseEvery(text: string, t: Translate): { ok: true; everyMs: number } |
   return { ok: true, everyMs: amount * (UNIT_MS[unit] ?? 0) }
 }
 
+// #2009: `Date.parse` rolls an impossible calendar date such as `2026-04-31`
+// into the next month. Read the wall fields back before accepting the instant.
+const INSTANT_FIELDS = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})$/
+
+function calendarInstantMatches(text: string): boolean {
+  const match = INSTANT_FIELDS.exec(text)
+  if (match === null) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = match[6] === undefined ? 0 : Number(match[6])
+  const milliseconds = Number((match[7] ?? '').slice(0, 3).padEnd(3, '0'))
+  const calendar = new Date(0)
+  calendar.setUTCFullYear(year, month - 1, day)
+  calendar.setUTCHours(hour, minute, second, milliseconds)
+  return calendar.getUTCFullYear() === year
+    && calendar.getUTCMonth() === month - 1
+    && calendar.getUTCDate() === day
+    && calendar.getUTCHours() === hour
+    && calendar.getUTCMinutes() === minute
+    && calendar.getUTCSeconds() === second
+    && calendar.getUTCMilliseconds() === milliseconds
+}
+
 // A date and time without an offset is ambiguous: `2026-11-16T09:00` means
 // different instants in Shanghai and New York. The form asks for an offset so the
 // preview never guesses which one the person meant.
@@ -104,7 +131,7 @@ function parseInstant(text: string, label: string, t: Translate): { ok: true; va
     ))
   }
   const value = Date.parse(text)
-  if (!Number.isFinite(value)) {
+  if (!Number.isFinite(value) || !calendarInstantMatches(text)) {
     return refuse(t(
       `${label} "${text}" 不是有效的时间点`,
       `${label} "${text}" is not a valid instant`,
@@ -354,6 +381,15 @@ export function previewSchedule(request: PreviewRequest, t: Translate = ENGLISH)
     const occurrence = nextOccurrence(schedule, cursor)
     if (occurrence.at === null) break
     const at = occurrence.at
+    // #2017: the planner can step one interval past the Date ceiling, but the
+    // preview can only show representable instants. Refuse before formatting so
+    // the route answers 400 instead of throwing `RangeError`.
+    if (!Number.isFinite(at) || Math.abs(at) > MAX_DATE_MS) {
+      return refuse(t(
+        '预览时刻超出可表示的时间范围',
+        'The preview instant is outside the representable time range',
+      ))
+    }
     const zone = schedule.kind === 'cron' ? schedule.timezone : null
     const wall = zone === null ? null : wallAt(zone, at)
     times.push({

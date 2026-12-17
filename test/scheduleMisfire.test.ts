@@ -243,3 +243,116 @@ test('the schedule console saves the misfire policy and its grace bound', async 
     await built.close()
   }
 })
+
+function scheduleSavedAudits(store: Store): number {
+  return store.all<{ total: number }>("SELECT COUNT(*) AS total FROM audit_log WHERE action = 'schedule.saved'")[0]?.total ?? 0
+}
+
+test('an unknown misfire policy is refused by the console and writes nothing', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'misfire-refuse', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_misfire_refuse', userId: user.id, owner: 'o', name: 'misfire-refuse',
+      defaultBranch: 'main', tokenEnc: 'x', permission: 'admin',
+      repoRole: 'developer', goal: 'fix bugs', autoIterate: true, intervalMinutes: 1440,
+    })
+    const session = sessionFor(built, user)
+    for (const misfire of ['bogus', 'ONCE', '1', 'true', ' once ']) {
+      const response = await built.app.inject({
+        method: 'POST',
+        url: `/repos/${repo.id}/schedule`,
+        headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+        payload: formBody({ csrf: session.csrf, every: '15m', misfire }),
+      })
+      assert.equal(response.statusCode, 302)
+      const location = String(response.headers.location)
+      assert.match(location, /refused=/, `${JSON.stringify(misfire)} is refused`)
+      assert.doesNotMatch(location, /saved=1/, `${JSON.stringify(misfire)} is not saved`)
+      assert.equal(store.scheduleForRepo(repo.id), undefined, `${JSON.stringify(misfire)} writes no schedule`)
+      assert.equal(scheduleSavedAudits(store), 0, `${JSON.stringify(misfire)} writes no audit`)
+    }
+  } finally {
+    await built.close()
+  }
+})
+
+test('a refused misfire leaves an existing schedule byte-identical', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'misfire-keep', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_misfire_keep', userId: user.id, owner: 'o', name: 'misfire-keep',
+      defaultBranch: 'main', tokenEnc: 'x', permission: 'admin',
+      repoRole: 'developer', goal: 'fix bugs', autoIterate: true, intervalMinutes: 1440,
+    })
+    const session = sessionFor(built, user)
+    const saved = await built.app.inject({
+      method: 'POST',
+      url: `/repos/${repo.id}/schedule`,
+      headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: formBody({ csrf: session.csrf, every: '15m', misfire: 'once', grace: '10' }),
+    })
+    assert.equal(saved.statusCode, 302)
+    assert.match(String(saved.headers.location), /saved=1/)
+    const before = store.scheduleForRepo(repo.id)
+    assert.ok(before !== undefined)
+    assert.equal(before.misfire, 'once')
+    const auditsBefore = scheduleSavedAudits(store)
+
+    for (const misfire of ['bogus', ' once ']) {
+      const response = await built.app.inject({
+        method: 'POST',
+        url: `/repos/${repo.id}/schedule`,
+        headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+        payload: formBody({ csrf: session.csrf, every: '15m', misfire }),
+      })
+      assert.equal(response.statusCode, 302)
+      assert.match(String(response.headers.location), /refused=/)
+      assert.doesNotMatch(String(response.headers.location), /saved=1/)
+      assert.deepEqual(store.scheduleForRepo(repo.id), before, 'the stored row is untouched')
+      assert.equal(scheduleSavedAudits(store), auditsBefore, 'no schedule.saved audit is appended')
+    }
+  } finally {
+    await built.close()
+  }
+})
+
+test('missing and empty misfire fields still default to skip while explicit policies save', async () => {
+  const config = testConfig()
+  const store = new Store(':memory:')
+  const built = await buildApp({ config, store, mailer: new MemoryMailer(), startScheduler: false })
+  try {
+    const user = makeUser(store, { login: 'misfire-defaults', status: 'approved' })
+    const repo = store.createRepo({
+      id: 'repo_misfire_defaults', userId: user.id, owner: 'o', name: 'misfire-defaults',
+      defaultBranch: 'main', tokenEnc: 'x', permission: 'admin',
+      repoRole: 'developer', goal: 'fix bugs', autoIterate: true, intervalMinutes: 1440,
+    })
+    const session = sessionFor(built, user)
+    const cases: Array<{ misfire: string | undefined; expected: 'skip' | 'once' }> = [
+      { misfire: undefined, expected: 'skip' },
+      { misfire: '', expected: 'skip' },
+      { misfire: 'skip', expected: 'skip' },
+      { misfire: 'once', expected: 'once' },
+    ]
+    for (const entry of cases) {
+      const response = await built.app.inject({
+        method: 'POST',
+        url: `/repos/${repo.id}/schedule`,
+        headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+        payload: formBody({ csrf: session.csrf, every: '15m', misfire: entry.misfire }),
+      })
+      assert.equal(response.statusCode, 302)
+      assert.match(String(response.headers.location), /saved=1/)
+      assert.equal(store.scheduleForRepo(repo.id)?.misfire, entry.expected, `${JSON.stringify(entry.misfire)} defaults or stores as ${entry.expected}`)
+    }
+    assert.equal(scheduleSavedAudits(store), cases.length)
+  } finally {
+    await built.close()
+  }
+})

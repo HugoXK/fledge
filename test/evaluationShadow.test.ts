@@ -399,3 +399,89 @@ test('a pull-request fixture with the same carried error keeps reporting the err
   assert.equal(run.report.tasks[0]?.success, false)
   assert.equal(run.report.tasks[0]?.failure, 'reported-error', 'the pull-request branch already worked and must not change')
 })
+
+test('duplicate version ids are refused before the host runs', async () => {
+  const base = createMockShadowHost()
+  let calls = 0
+  const host: ShadowHost = {
+    ...base,
+    run: (input) => {
+      calls += 1
+      return base.run(input)
+    },
+  }
+  const run = await runShadow(fixtureSet(), [{ id: 'v1' }, { id: 'v1' }], host)
+  assert.equal(run.ok, false)
+  if (run.ok) return
+  assert.equal(run.code, 'MALFORMED_VERSIONS')
+  assert.match(run.detail, /duplicate version id "v1"/)
+  assert.equal(calls, 0, 'a malformed version list must not start a host run')
+})
+
+test('a version id must be a non-empty string before any host call', async () => {
+  const malformed: ShadowVersion[][] = [
+    [{ id: '' }],
+    [{ id: '   ' }],
+    [{ id: 42 } as unknown as ShadowVersion],
+  ]
+  for (const versions of malformed) {
+    const base = createMockShadowHost()
+    let calls = 0
+    const run = await runShadow(fixtureSet(), versions, {
+      ...base,
+      run: (input) => {
+        calls += 1
+        return base.run(input)
+      },
+    })
+    assert.equal(run.ok, false)
+    if (!run.ok) assert.equal(run.code, 'MALFORMED_VERSIONS')
+    assert.equal(calls, 0, `${JSON.stringify(versions)} must not reach the host`)
+  }
+})
+
+test('no versions still fails closed as NO_VERSIONS', async () => {
+  const base = createMockShadowHost()
+  let calls = 0
+  const run = await runShadow(fixtureSet(), [], {
+    ...base,
+    run: (input) => {
+      calls += 1
+      return base.run(input)
+    },
+  })
+  assert.equal(run.ok, false)
+  if (!run.ok) assert.equal(run.code, 'NO_VERSIONS')
+  assert.equal(calls, 0)
+})
+
+test('distinct version ids keep the report shape and a single version still runs', async () => {
+  const set = fixtureSet()
+  const single = await runShadow(set, [{ id: 'v1' }], createMockShadowHost())
+  assert.equal(single.ok, true)
+  if (!single.ok) return
+  assert.equal(single.report.versions.length, 1)
+  assert.equal(single.report.tasks.length, set.fixtures.length)
+  assert.ok(single.report.tasks.every((task) => task.version === 'v1'))
+
+  const two = await runShadow(set, [{ id: 'playbook-a' }, { id: 'playbook-b' }], createMockShadowHost())
+  assert.equal(two.ok, true)
+  if (!two.ok) return
+  assert.equal(two.report.versions.length, 2)
+  assert.equal(two.report.tasks.length, set.fixtures.length * 2)
+  assert.equal(two.report.comparisons.length, 1)
+  assert.equal(two.report.comparisons[0]?.sharedTasks, set.fixtures.length)
+})
+
+test('the CLI exits nonzero with MALFORMED_VERSIONS for duplicate --versions ids', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'shadow-malformed-'))
+  try {
+    const recordPath = join(dir, 'attempts.json')
+    const reportPath = join(dir, 'report.json')
+    const record = shadowCli(['--shadow', fixturePath, '--record', recordPath, '--out', reportPath, '--versions', 'v1,v1'])
+    assert.notEqual(record.status, 0, 'duplicate version ids are a refusal, not a recorded run')
+    assert.match(String(record.stderr), /MALFORMED_VERSIONS/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

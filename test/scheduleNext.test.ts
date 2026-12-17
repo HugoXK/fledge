@@ -310,3 +310,41 @@ test('the expression is kept for display, so a console can show what it runs', (
   assert.equal(schedule.expression, '0 9 * * 1-5')
   assert.equal(schedule.timezone, 'Asia/Shanghai')
 })
+
+test('a day field that starts with a star keeps its step and still requires the other day field', () => {
+  // Vixie treats any field starting with `*` as the star side. The star side is
+  // not "always true": its step still applies, and the two day fields must both
+  // match instead of falling back to OR.
+  const bothStepAndWeekday = parse({ cron: '0 0 */2 * 1', timezone: 'UTC' })
+  assert.equal(
+    nextTime(bothStepAndWeekday, Date.parse('2026-01-01T00:00:00Z')),
+    Date.parse('2026-01-05T00:00:00Z'),
+    'the first odd day that is also a Monday',
+  )
+  assert.equal(
+    nextTime(bothStepAndWeekday, Date.parse('2026-01-05T00:00:00Z')),
+    Date.parse('2026-01-19T00:00:00Z'),
+    'the next odd day that is also a Monday',
+  )
+
+  const dayThirteenOnStepWeekday = parse({ cron: '0 0 13 * */2', timezone: 'UTC' })
+  assert.equal(
+    nextTime(dayThirteenOnStepWeekday, Date.parse('2026-06-01T00:00:00Z')),
+    Date.parse('2026-06-13T00:00:00Z'),
+    'the 13th that is also on an even weekday',
+  )
+
+  const onlyStep = parse({ cron: '0 0 */2 * *', timezone: 'UTC' })
+  assert.equal(nextTime(onlyStep, Date.parse('2026-01-01T00:00:00Z')), Date.parse('2026-01-03T00:00:00Z'))
+  assert.equal(nextTime(onlyStep, Date.parse('2026-01-03T00:00:00Z')), Date.parse('2026-01-05T00:00:00Z'))
+
+  const explicitRange = parse({ cron: '0 0 1-31/2 * 1', timezone: 'UTC' })
+  assert.equal(
+    nextTime(explicitRange, Date.parse('2026-01-01T00:00:00Z')),
+    Date.parse('2026-01-03T00:00:00Z'),
+    'an explicit range does not start with a star, so the two fields stay on OR',
+  )
+
+  const wildcardWithWeekday = parse({ cron: '0 0 * * 1', timezone: 'UTC' })
+  assert.equal(nextTime(wildcardWithWeekday, Date.parse('2026-01-01T00:00:00Z')), Date.parse('2026-01-05T00:00:00Z'))
+})
