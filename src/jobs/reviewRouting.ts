@@ -8,6 +8,7 @@
 import type { Config } from '../config.js'
 import type { RepoRow, Store } from '../db.js'
 import {
+  deleteReviewRouting,
   getReviewRoutingByJob,
   insertReviewRouting,
   markReviewRoutingUnavailable,
@@ -165,6 +166,20 @@ export interface QueueRoutedReviewInput {
   reader?: RoutingReader
 }
 
+/**
+ * #1937: what happened to the review a routed decision tried to queue.
+ * `queued` means a review job exists (or, on the unchanged read-failure path,
+ * the attempt was made); `parked` means the repository is still busy and the
+ * request waits for the next tick; `retryable` is a refused or thrown enqueue
+ * whose parked request must survive; `terminal` is a no-op that can never
+ * become a review.
+ */
+export type QueueRoutedReviewResult =
+  | { status: 'queued'; reviewJobId?: string }
+  | { status: 'parked' }
+  | { status: 'terminal' }
+  | { status: 'retryable'; reviewJobId: string; code?: string }
+
 function githubReader(input: QueueRoutedReviewInput): RoutingReader {
   const config = input.config
   const githubApp = input.githubApp
@@ -218,11 +233,11 @@ export function pendingRoutedReviewKey(repoId: string, jobId: string): string {
   return `pending_review_routing:${repoId}:${jobId}`.slice(0, 300)
 }
 
-export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<void> {
+export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<QueueRoutedReviewResult> {
   const job = input.store.getJob(input.jobId)
-  if (job === undefined || job.kind !== 'iterate' || job.pr_url === null) return
+  if (job === undefined || job.kind !== 'iterate' || job.pr_url === null) return { status: 'terminal' }
   const repo = input.store.getRepo(job.repo_id)
-  if (repo === undefined || repo.reviewer_enabled !== 1 || repo.can_review !== 1) return
+  if (repo === undefined || repo.reviewer_enabled !== 1 || repo.can_review !== 1) return { status: 'terminal' }
   const holder = input.store.activeJobForRepo(repo.id)
   if (holder !== undefined) {
     // #1864: this branch used to return with no row and no audit. The merge gate
@@ -235,7 +250,7 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     input.store.audit(job.user_id, 'review.routing_skipped', detail.slice(0, 600))
     input.store.setSetting(pendingRoutedReviewKey(repo.id, job.id), job.pr_url)
     log.warn('review routing skipped for an active job', { repo: repo.id, pr: job.pr_url, blockedBy: holder.id })
-    return
+    return { status: 'parked' }
   }
   const workItem = job.work_item_id === null ? {} : { workItemId: job.work_item_id }
   const reviewJobId = `job_${randomToken(10)}`
@@ -285,7 +300,7 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
       input.store.audit(job.user_id, 'review.routing_failed', `${job.id}: ${shown}`)
     }
     await input.enqueue(repo, workItem)
-    return
+    return { status: 'queued' }
   }
   if (packet.fallbackReason === 'routing-budget') {
     // #1395 Security ②: an over-budget decision is refused with its own token,
@@ -306,7 +321,7 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     const message = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
     log.error('review routing decision was not stored; review not queued', { repo: repo.id, error: message })
     input.store.audit(job.user_id, 'review.routing_failed', `${job.id}: ${message}`)
-    return
+    return { status: 'terminal' }
   }
   let result: EnqueueResult
   try {
@@ -319,14 +334,15 @@ export async function queueRoutedReview(input: QueueRoutedReviewInput): Promise<
     markReviewRoutingUnavailable(input.store, reviewJobId)
     input.store.audit(job.user_id, 'review.queue_failed', `${job.id}: ${message}`)
     log.warn('review routing row marked unavailable after the enqueue threw', { repo: repo.id, error: message })
-    return
+    return { status: 'retryable', reviewJobId }
   }
   if (result.ok) {
     input.store.audit(job.user_id, 'review.auto_queued', `${job.id} -> ${result.job?.id ?? ''}`)
-    return
+    return { status: 'queued', reviewJobId }
   }
   markReviewRoutingUnavailable(input.store, reviewJobId)
   log.warn('review routing row marked unavailable after a refused enqueue', { repo: repo.id, code: result.code ?? 'unknown' })
+  return { status: 'retryable', reviewJobId, code: result.code }
 }
 
 export interface ReleasePendingRoutedReviewsInput {
@@ -342,8 +358,11 @@ export interface ReleasePendingRoutedReviewsInput {
  * #1864: replay the routings a busy repository parked, once its active job is
  * gone. The pass keeps a row while the repository is still busy and drops one
  * whose repository or iterate job no longer exists (there is nothing left to
- * route). A row is removed only after `queueRoutedReview` returns, so a throw
- * keeps the request for the next tick instead of losing it.
+ * route). #1937: a row is removed only when the review was queued or can never
+ * be (terminal); a retryable refusal keeps the request for the next tick and
+ * removes the unavailable routing row written for the review job that never
+ * existed, so the merge gate cannot read that dead row as the newest decision.
+ * A throw keeps the request too.
  */
 export async function releasePendingRoutedReviews(input: ReleasePendingRoutedReviewsInput): Promise<void> {
   for (const row of input.store.listSettings('pending_review_routing:')) {
@@ -358,7 +377,12 @@ export async function releasePendingRoutedReviews(input: ReleasePendingRoutedRev
     }
     if (input.store.activeJobForRepo(repo.id) !== undefined) continue
     try {
-      await queueRoutedReview({ store: input.store, config: input.config, githubApp: input.githubApp, jobId, enqueue: input.enqueue, reader: input.reader })
+      const result = await queueRoutedReview({ store: input.store, config: input.config, githubApp: input.githubApp, jobId, enqueue: input.enqueue, reader: input.reader })
+      if (result.status === 'parked') continue
+      if (result.status === 'retryable') {
+        deleteReviewRouting(input.store, result.reviewJobId)
+        continue
+      }
       input.store.deleteSetting(row.key)
     } catch (error) {
       log.warn('parked review routing was not released', { repo: repo.id, error: String(error) })

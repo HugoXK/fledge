@@ -14,7 +14,7 @@ import {
   reviewRoutingLoad,
 } from '../src/db/reviewRouting.js'
 import { MAX_DECISION_SLOTS, MAX_RULES } from '../src/lib/codeowners.js'
-import { REVIEW_LOAD_LIMIT, buildReviewPacket, changedPathsFromListing, queueRoutedReview } from '../src/jobs/reviewRouting.js'
+import { REVIEW_LOAD_LIMIT, buildReviewPacket, changedPathsFromListing, queueRoutedReview, releasePendingRoutedReviews } from '../src/jobs/reviewRouting.js'
 import { encryptSecret } from '../src/lib/secrets.js'
 import { GithubApp } from '../src/repos/app.js'
 import { json, makeTerminalJob, makeUser, startFakeServer, testConfig } from './helpers.js'
@@ -218,7 +218,7 @@ test('the routing row exists before the review job is enqueued', async () => {
   try {
     let atEnqueue = undefined as ReturnType<typeof getReviewRoutingByJob>
     let queuedId: string | undefined
-    await queueRoutedReview({
+    const queued = await queueRoutedReview({
       store: fixture.store,
       jobId: fixture.jobId,
       reader: fixture.reader,
@@ -228,6 +228,7 @@ test('the routing row exists before the review job is enqueued', async () => {
         return { ok: true }
       },
     })
+    assert.equal(queued.status, 'queued')
     assert.ok(queuedId !== undefined)
     assert.ok(atEnqueue !== undefined, 'the row is written before the enqueue returns')
     assert.equal(atEnqueue.job_id, queuedId)
@@ -242,12 +243,14 @@ test('the routing row exists before the review job is enqueued', async () => {
 test('a refused enqueue keeps an unavailable decision so the merge gate cannot pass on absence', async () => {
   const fixture = routingFixture()
   try {
-    await queueRoutedReview({
+    const refused = await queueRoutedReview({
       store: fixture.store,
       jobId: fixture.jobId,
       reader: fixture.reader,
       enqueue: async () => ({ ok: false, error: 'busy', code: 'JOB_ACTIVE' }),
     })
+    assert.equal(refused.status, 'retryable')
+    if (refused.status === 'retryable') assert.equal(refused.code, 'JOB_ACTIVE')
     const row = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
     assert.ok(row !== undefined, 'the decision survives the refused enqueue as an unavailable one')
     assert.equal(row.fallback_reason, 'routing-unavailable')
@@ -332,7 +335,7 @@ test('#1864: a routing skipped for an active job is audited and parked, not drop
     const user = makeUser(fixture.store, { login: 'routing-skip-user', status: 'approved' })
     const holder = fixture.store.createJob({ id: 'job_routing_holder', repoId: fixture.repoId, userId: user.id, trigger: 'manual', goal: 'holder', callbackHash: 'holder', platformTokenHash: '', kind: 'iterate' })
     let enqueued = 0
-    await queueRoutedReview({
+    const parked = await queueRoutedReview({
       store: fixture.store,
       jobId: fixture.jobId,
       reader: fixture.reader,
@@ -341,6 +344,7 @@ test('#1864: a routing skipped for an active job is audited and parked, not drop
         return { ok: true }
       },
     })
+    assert.equal(parked.status, 'parked', 'a busy repository answers parked so a replay keeps the request')
     assert.equal(enqueued, 0, 'a busy repository queues nothing yet')
     assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'a skip is not a routing-unavailable row')
     const skipped = fixture.store.listAudit(50).filter((row) => row.action === 'review.routing_skipped')
@@ -350,6 +354,49 @@ test('#1864: a routing skipped for an active job is audited and parked, not drop
     assert.ok(detail.includes(fixture.prUrl), `the audit names the pull request: ${detail}`)
     assert.ok(detail.includes(holder.id), `the audit names the job that held the repository: ${detail}`)
     assert.equal(fixture.store.getSetting(`pending_review_routing:${fixture.repoId}:${fixture.jobId}`), fixture.prUrl, 'the request is parked for the next free pass')
+  } finally {
+    fixture.store.close()
+  }
+})
+
+// #1937: a parked routing replayed into a refused enqueue used to be deleted
+// unconditionally, so the pull request lost its promised review. A retryable
+// refusal keeps the parked request and removes the unavailable row written for
+// the review job that never existed; the next free pass queues the review from
+// the routed decision and consumes the parked row.
+test('#1937: a refused replay keeps the parked routing and the next pass queues the review', async () => {
+  const fixture = routingFixture()
+  try {
+    const key = `pending_review_routing:${fixture.repoId}:${fixture.jobId}`
+    fixture.store.setSetting(key, fixture.prUrl)
+    const repo = fixture.store.getRepo(fixture.repoId)
+    assert.ok(repo !== undefined)
+    let refuse = true
+    const enqueue: Parameters<typeof releasePendingRoutedReviews>[0]['enqueue'] = async (_repo, options) => {
+      if (refuse) return { ok: false, error: 'queue full', code: 'QUEUE_FULL' }
+      const job = fixture.store.createJob({
+        id: options.jobId ?? 'job_missing', repoId: fixture.repoId, userId: repo.user_id,
+        trigger: 'schedule', goal: 'review', callbackHash: 'h', platformTokenHash: '', kind: 'review',
+      })
+      return { ok: true, job }
+    }
+    await releasePendingRoutedReviews({ store: fixture.store, reader: fixture.reader, enqueue })
+    assert.equal(fixture.store.getSetting(key), fixture.prUrl, 'a refused replay keeps the parked request for the next tick')
+    const reviews = fixture.store.all<{ id: string }>("SELECT id FROM jobs WHERE kind = 'review'")
+    assert.equal(reviews.length, 0, 'no review job is created by a refused replay')
+    assert.equal(getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl), undefined, 'the refused replay leaves no permanent unavailable decision behind')
+
+    refuse = false
+    await releasePendingRoutedReviews({ store: fixture.store, reader: fixture.reader, enqueue })
+    assert.equal(fixture.store.getSetting(key), undefined, 'a successful replay consumes the parked request')
+    const row = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
+    assert.ok(row !== undefined, 'the next pass writes the routed decision')
+    assert.equal(row.fallback_reason, null)
+    assert.equal(row.reviewer, 'Auth-Owner')
+    assert.equal(row.decided_head_sha, TIP)
+    const review = fixture.store.getJob(row.job_id)
+    assert.ok(review !== undefined, 'the decision names the review job that now exists')
+    assert.equal(review.kind, 'review')
   } finally {
     fixture.store.close()
   }
@@ -636,7 +683,7 @@ test('a decision reads the located CODEOWNERS once, however many paths it judges
 test('an enqueue that throws leaves an unavailable decision, not an absence', async () => {
   const fixture = routingFixture()
   try {
-    await queueRoutedReview({
+    const refused = await queueRoutedReview({
       store: fixture.store,
       jobId: fixture.jobId,
       reader: fixture.reader,
@@ -644,6 +691,7 @@ test('an enqueue that throws leaves an unavailable decision, not an absence', as
         throw new Error('store is locked')
       },
     })
+    assert.equal(refused.status, 'retryable', 'a thrown enqueue is a retryable refusal')
     const row = getReviewRouting(fixture.store, fixture.repoId, fixture.prUrl)
     assert.ok(row !== undefined, 'a row survives so the gate cannot read a pass')
     assert.equal(row.fallback_reason, 'routing-unavailable')
