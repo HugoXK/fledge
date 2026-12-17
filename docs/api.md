@@ -1374,11 +1374,19 @@ a Contents body instead of returning `null` (a directory listing still maps to
 `compareCommits` (`GET /compare/{base}...{head}`) and `getBranchProtection` (the
 `contexts` of `GET /branches/{branch}/protection`) are part of the same
 contract: an unmappable body throws instead of mapping to an empty answer
-(#1901, #1887).
+(#1901, #1887). The same contract covers identity, installations, releases and
+the gate writes: `getViewer` refuses a `/user` body without a non-empty string
+`login` and positive integer `id` (#2037); `listInstallations` and
+`getInstallation` refuse an installation entry without its id, account and
+repository selection (#2036); `mapRelease` refuses a release payload without a
+legal `id`, `tag_name`, `html_url` and boolean `draft`/`prerelease` (#2038); and
+`mergePullRequest`, `createBranch` and `putFile` refuse an unreadable 2xx write
+answer instead of reporting a refused merge or a fabricated branch/file
+(#2043, #2044).
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
-`could not be mapped` throw site in `src/repos/github.ts` and
-`src/repos/listEntries.ts` (21 sites total), `'http'`
+`could not be mapped` throw site in `src/repos/github.ts`,
+`src/repos/listEntries.ts` and `src/repos/payloads.ts` (28 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
