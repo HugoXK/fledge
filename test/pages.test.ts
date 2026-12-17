@@ -3663,11 +3663,11 @@ test('#1990: approval and App-install links follow the API host', () => {
   const user = makeUser(new Store(':memory:'), { login: 'alice', status: 'pending' })
   const ghe = testConfig({ github: { ...testConfig().github, apiBase: 'https://ghe.example/api/v3' }, githubApp: { ...testConfig().githubApp, slug: 'fledge-app' } })
   const page = approvalPage({ config: ghe, locale: 'en', user, action: 'approve', token: 'tok' })
-  assert.match(page, /href="https:\/\/ghe\.example\/alice"/)
-  assert.doesNotMatch(page, /https:\/\/github\.com\/alice/)
+  assert.ok(page.includes('href="https://ghe.example/alice"'))
+  assert.ok(!page.includes('https://github.com/alice'))
   const app = appReposPage({ config: ghe, locale: 'en', viewer: { user, csrfToken: 'csrf' }, installations: [] })
-  assert.match(app, /https:\/\/ghe\.example\/apps\/fledge-app\/installations\/new/)
-  assert.match(approvalPage({ config: testConfig({ github: { ...testConfig().github, apiBase: 'not a url' } }), locale: 'en', user, action: 'approve', token: 't' }), /href="https:\/\/github\.com\/alice"/)
+  assert.ok(app.includes('https://ghe.example/apps/fledge-app/installations/new'))
+  assert.ok(approvalPage({ config: testConfig({ github: { ...testConfig().github, apiBase: 'not a url' } }), locale: 'en', user, action: 'approve', token: 't' }).includes('href="https://github.com/alice"'))
 })
 
 test('#1991: a GHE work-item issue link is accepted against the repository origin', async () => {
