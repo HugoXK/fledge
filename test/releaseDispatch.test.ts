@@ -65,7 +65,7 @@ function fakeFetch(overrides: { ci?: string; pulls?: unknown[]; merges?: Merge[]
     // themselves.
     if (url.includes('/repos/o/r/compare/v0.4.0...')) {
       const messages = (overrides.merges ?? DEFAULT_MERGES).map((merge) => merge.title)
-      return json({ total_commits: messages.length, commits: messages.map((message) => ({ commit: { message } })) })
+      return json({ total_commits: messages.length, commits: messages.map((message, index) => ({ sha: (index + 1).toString(16).padStart(40, '0'), commit: { message } })) })
     }
     if (url.includes('/repos/o/r/pulls?state=closed')) return json(pageOf(url, overrides.merges ?? DEFAULT_MERGES))
     if (url.includes('/repos/o/r/contents/package.json')) return json({ encoding: 'base64', content: base64(overrides.packageContent ?? JSON.stringify({ version: '0.4.0' })) })

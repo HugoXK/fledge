@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { GithubError } from '../src/repos/github.js'
 import { json, startFakeServer, testConfig } from './helpers.js'
 
 // #1888: `compareReleaseRange` is the release-notes read. A 200 body that cannot
@@ -117,6 +118,92 @@ test('#1888: an unreadable range never reaches the release notes as "nothing cha
       () => collectReleaseNotes(client, { owner: OWNER, name: NAME, previousTag: BASE, targetSha: HEAD }),
       /could not be mapped/,
       'the notes were written from a range that was never read',
+    )
+  } finally {
+    await server.close()
+  }
+})
+
+test('#2053: a compare entry that cannot be mapped is refused instead of dropped', async () => {
+  const entries: unknown[] = [
+    null,
+    'x',
+    { commit: { message: 'no sha' } },
+    { sha: '', commit: { message: 'empty' } },
+    { sha: 123, commit: { message: 'number' } },
+    { sha: HEAD, commit: { message: 123 } },
+    { sha: HEAD, commit: { message: null } },
+    { sha: HEAD, commit: 'not an object' },
+  ]
+  for (const entry of entries) {
+    const { client, close } = await clientFor({ status: 'ahead', ahead_by: 2, total_commits: 2, commits: [entry] })
+    try {
+      await assert.rejects(
+        () => client.compareReleaseRange(OWNER, NAME, BASE, HEAD),
+        (error: unknown) => error instanceof GithubError
+          && error.status === 500
+          && error.reason === 'unmappable'
+          && /could not be mapped/.test(error.message),
+        `entry ${JSON.stringify(entry)} was mapped instead of refused`,
+      )
+    } finally {
+      await close()
+    }
+  }
+})
+
+test('#2053: legal entries without commit metadata still map to an empty title', async () => {
+  const commits = [
+    { sha: 'b'.repeat(40) },
+    { sha: 'c'.repeat(40), commit: null },
+    { sha: 'd'.repeat(40), commit: {} },
+  ]
+  const { client, close } = await clientFor({ status: 'ahead', ahead_by: 3, total_commits: 3, commits })
+  try {
+    const range = await client.compareReleaseRange(OWNER, NAME, BASE, HEAD)
+    assert.deepEqual(range.commits.map((commit) => commit.sha), ['b'.repeat(40), 'c'.repeat(40), 'd'.repeat(40)])
+    assert.deepEqual(range.commits.map((commit) => commit.title), ['', '', ''])
+    assert.deepEqual(range.commits.map((commit) => commit.url), [
+      `https://github.com/${OWNER}/${NAME}/commit/${'b'.repeat(40)}`,
+      `https://github.com/${OWNER}/${NAME}/commit/${'c'.repeat(40)}`,
+      `https://github.com/${OWNER}/${NAME}/commit/${'d'.repeat(40)}`,
+    ])
+  } finally {
+    await close()
+  }
+})
+
+test('#2053: release notes refuse a compare entry without a sha instead of reporting a partial range', async () => {
+  const { collectReleaseNotes } = await import('../src/releases/notes.js')
+  const { GithubClient } = await import('../src/repos/github.js')
+  const server = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url.startsWith(`/repos/${OWNER}/${NAME}/compare/`)) {
+      return json(response, 200, {
+        status: 'ahead',
+        ahead_by: 2,
+        total_commits: 2,
+        commits: [
+          { sha: 'b'.repeat(40), html_url: `https://github.com/${OWNER}/${NAME}/commit/${'b'.repeat(40)}`, commit: { message: 'feat: one' } },
+          { commit: { message: 'no sha' } },
+        ],
+      })
+    }
+    if (url.startsWith(`/repos/${OWNER}/${NAME}/commits/`)) {
+      return json(response, 200, { sha: 'e'.repeat(40), commit: { committer: { date: '2026-10-01T00:00:00Z' } } })
+    }
+    if (url.startsWith(`/repos/${OWNER}/${NAME}/pulls?`)) return json(response, 200, [])
+    return json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const client = new GithubClient('gh-token', server.url)
+    await assert.rejects(
+      () => collectReleaseNotes(client, { owner: OWNER, name: NAME, previousTag: BASE, targetSha: HEAD }),
+      (error: unknown) => error instanceof GithubError
+        && error.status === 500
+        && error.reason === 'unmappable'
+        && /could not be mapped/.test(error.message),
+      'a compare entry without a sha was written as a partial release range',
     )
   } finally {
     await server.close()
