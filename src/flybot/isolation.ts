@@ -52,26 +52,68 @@ function checkedMountSource(dataDir: string): string {
 // the container-level check, which needs a daemon.
 const DATA_MOUNT = '/data'
 
+// Docker accepts both `--flag value` and `--flag=value`; every boundary option is
+// checked in both spellings. Long-form mounts are refused outright because the
+// builder only ever emits the single short `-v` data mount.
+function hasOption(args: string[], name: string): boolean {
+  return args.some((argument) => argument === name || argument.startsWith(`${name}=`))
+}
+
+function dropsAllCapabilities(args: string[]): boolean {
+  return args.some((argument, index) => argument === '--cap-drop=ALL' || (argument === '--cap-drop' && args[index + 1] === 'ALL'))
+}
+
+function optionValue(args: string[], index: number, name: string): string | undefined {
+  const argument = args[index] ?? ''
+  if (argument === name) return args[index + 1] ?? ''
+  if (argument.startsWith(`${name}=`)) return argument.slice(name.length + 1)
+  return undefined
+}
+
 export function assertContainerBoundary(args: string[], dataDir: string): string[] {
   if (!args.includes('--read-only')) {
     throw new Error('FlyBot container arguments must start from a read-only root')
   }
-  if (!args.includes('--cap-drop') || args[args.indexOf('--cap-drop') + 1] !== 'ALL') {
+  if (!dropsAllCapabilities(args)) {
     throw new Error('FlyBot container arguments must drop every capability')
   }
-  if (!args.includes('--user')) throw new Error('FlyBot container arguments must name an unprivileged user')
+  if (!hasOption(args, '--user')) throw new Error('FlyBot container arguments must name an unprivileged user')
   const binds: string[] = []
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? ''
-    if (argument === '--cap-add') throw new Error('FlyBot container arguments must not add a capability')
-    if (argument === '--user') {
-      const user = (args[index + 1] ?? '').split(':')[0]
-      if (user === '' || user === '0' || user === 'root') {
-        throw new Error(`FlyBot container must run as an unprivileged user, got "${user}"`)
+    if (
+      argument === '--volume' ||
+      argument.startsWith('--volume=') ||
+      argument === '--mount' ||
+      argument.startsWith('--mount=') ||
+      argument.startsWith('-v=')
+    ) {
+      throw new Error(`FlyBot container arguments must not add a bind, got "${argument}"`)
+    }
+    if (argument === '--privileged' || argument.startsWith('--privileged=')) {
+      throw new Error(`FlyBot container arguments must not use privileged mode, got "${argument}"`)
+    }
+    if (argument === '--device' || argument.startsWith('--device=')) {
+      throw new Error(`FlyBot container arguments must not add a device, got "${argument}"`)
+    }
+    if (argument === '--cap-add' || argument.startsWith('--cap-add=')) {
+      throw new Error(`FlyBot container arguments must not add a capability, got "${argument}"`)
+    }
+    const user = optionValue(args, index, '--user')
+    if (user !== undefined) {
+      const name = user.split(':')[0] ?? ''
+      if (name === '' || name === '0' || name === 'root') {
+        throw new Error(`FlyBot container must run as an unprivileged user, got "${name}"`)
       }
     }
-    if (argument === '--security-opt' && args[index + 1] !== 'no-new-privileges') {
-      throw new Error(`FlyBot container must keep no-new-privileges, got "${args[index + 1] ?? ''}"`)
+    const securityOpt = optionValue(args, index, '--security-opt')
+    if (securityOpt !== undefined && securityOpt !== 'no-new-privileges') {
+      throw new Error(`FlyBot container must keep no-new-privileges, got "${securityOpt}"`)
+    }
+    const capabilityDrop = optionValue(args, index, '--cap-drop')
+    if (capabilityDrop !== undefined && capabilityDrop !== 'ALL') {
+      const spelled = argument === '--cap-drop' ? `${argument} ${capabilityDrop}` : argument
+      throw new Error(`FlyBot container arguments must drop every capability, got "${spelled}"`)
     }
     if (argument === '-v') binds.push(args[index + 1] ?? '')
   }

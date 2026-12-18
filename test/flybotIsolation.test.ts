@@ -178,6 +178,56 @@ test('the builder keeps no-new-privileges, not a disabled variant', () => {
   )
 })
 
+test('the guard refuses extra boundary options in long and equals spellings', () => {
+  const args = unitArgs()
+  const refused: Array<[string, string[], RegExp]> = [
+    ['--volume', ['--volume', '/etc:/host'], /must not add a bind/],
+    ['--volume=', ['--volume=/etc:/host'], /must not add a bind/],
+    ['--mount', ['--mount', 'type=bind,source=/,target=/host'], /must not add a bind/],
+    ['--mount=', ['--mount=type=bind,source=/,target=/host'], /must not add a bind/],
+    ['-v=', ['-v=/etc:/host'], /must not add a bind/],
+    ['--privileged', ['--privileged'], /must not use privileged mode/],
+    ['--privileged=', ['--privileged=true'], /must not use privileged mode/],
+    ['--device', ['--device', '/dev/kmsg'], /must not add a device/],
+    ['--device=', ['--device=/dev/kmsg'], /must not add a device/],
+    ['--cap-add=', ['--cap-add=SYS_ADMIN'], /must not add a capability/],
+    ['--cap-drop=', ['--cap-drop=NET_RAW'], /must drop every capability/],
+    ['--security-opt=', ['--security-opt=seccomp=unconfined'], /must keep no-new-privileges/],
+    ['--security-opt=no-new-privileges=false', ['--security-opt=no-new-privileges=false'], /must keep no-new-privileges/],
+    ['--user=root', ['--user=root'], /unprivileged user/],
+    ['--user=0', ['--user=0'], /unprivileged user/],
+    ['--user=0:0', ['--user=0:0'], /unprivileged user/],
+    ['--user=', ['--user='], /unprivileged user/],
+    ['--user 0', ['--user', '0'], /unprivileged user/],
+    ['--user 0:0', ['--user', '0:0'], /unprivileged user/],
+    ['--user (empty)', ['--user', ''], /unprivileged user/],
+  ]
+  for (const [label, flags, message] of refused) {
+    assert.throws(
+      () => assertContainerBoundary(withFlags(args, ...flags), UNIT_DATA_DIR),
+      message,
+      label,
+    )
+  }
+})
+
+test('the guard accepts the legal equals spellings of the boundary options', () => {
+  const args = unitArgs()
+  assert.equal(assertContainerBoundary(args, UNIT_DATA_DIR), args)
+  assert.equal(
+    args.some((argument) => /^--(volume|mount|privileged|device)(?:=|$)/.test(argument)),
+    false,
+    'the builder must not emit an extra bind, privilege or device option',
+  )
+  const equalsOnly = withFlags(
+    withoutPair(withoutPair(withoutPair(args, '--cap-drop'), '--user'), '--security-opt'),
+    '--cap-drop=ALL',
+    '--user=1000:1000',
+    '--security-opt=no-new-privileges',
+  )
+  assert.doesNotThrow(() => assertContainerBoundary(equalsOnly, UNIT_DATA_DIR))
+})
+
 test('the builder mounts exactly the repository data directory at /data', () => {
   const args = unitArgs()
   assert.equal(flag(args, '-v'), `${UNIT_DATA_DIR}:/data`, 'the data directory is the only host path mounted')
