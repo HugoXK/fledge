@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { buildApp } from '../src/app.js'
 import type { Config } from '../src/config.js'
 import { Store } from '../src/db.js'
+import { tokenAttributes } from '../src/gateway/modelSpan.js'
 import { flushOtel } from '../src/lib/otel.js'
 import { randomToken, sha256Hex } from '../src/lib/secrets.js'
 import { MockRunner } from '../src/jobs/mock.js'
@@ -219,4 +220,74 @@ test('a throwing upstream ends the span ERROR and keeps the existing HTTP failur
     assert.ok(model !== undefined)
     assert.equal(model.status.code, 2, 'an unreachable upstream is an ERROR span')
   })
+})
+
+test('negative and fractional usage counts are omitted while a known cost stays known', async () => {
+  await withGateway(async (request, response) => {
+    await readBody(request)
+    json(response, 200, { id: 'bad-usage', choices: [], usage: { prompt_tokens: -3, completion_tokens: 1.5 } }, { 'x-litellm-response-cost': '0.0002' })
+  }, async (context) => {
+    const response = await chat(context, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.statusCode, 200)
+
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined)
+    const attrs = attributes(model)
+    assert.equal(attrs['fledge.cost.known'], true)
+    assert.equal(Object.hasOwn(attrs, 'gen_ai.usage.input_tokens'), false, 'a negative count is not a token count')
+    assert.equal(Object.hasOwn(attrs, 'gen_ai.usage.output_tokens'), false, 'a fractional count is not a token count')
+  })
+})
+
+test('a JSON overflow usage count is omitted instead of exporting a null double', async () => {
+  await withGateway(async (request, response) => {
+    await readBody(request)
+    const text = '{"id":"x","choices":[],"usage":{"prompt_tokens":1e400,"completion_tokens":2}}'
+    response.writeHead(200, { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)), 'x-litellm-response-cost': '0.0002' })
+    response.end(text)
+  }, async (context) => {
+    const response = await chat(context, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.statusCode, 200)
+
+    const model = context.spans.find((span) => span.name.startsWith('chat '))
+    assert.ok(model !== undefined)
+    const attrs = attributes(model)
+    assert.equal(attrs['gen_ai.usage.output_tokens'], 2, 'the valid sibling count is still recorded')
+    assert.equal(Object.hasOwn(attrs, 'gen_ai.usage.input_tokens'), false, 'the overflow count is omitted')
+    const nullDoubles = model.attributes.filter((entry) => entry.key.startsWith('gen_ai.usage.') && entry.value.doubleValue === null)
+    assert.deepEqual(nullDoubles, [], 'no gen_ai.usage attribute serialises as a null double')
+  })
+})
+
+// #2064: every malformed number is the same class, and the two counts are
+// independent. A valid sibling must survive while only the bad key is omitted.
+test('tokenAttributes keeps only non-negative safe integers and missing counts stay absent', () => {
+  const invalid: Array<[string, number]> = [
+    ['negative', -3],
+    ['fractional', 1.5],
+    ['positive infinity', Number.POSITIVE_INFINITY],
+    ['negative infinity', Number.NEGATIVE_INFINITY],
+    ['NaN', Number.NaN],
+    ['above MAX_SAFE_INTEGER', Number.MAX_SAFE_INTEGER + 1],
+  ]
+  for (const [label, bad] of invalid) {
+    assert.deepEqual(
+      tokenAttributes({ prompt_tokens: bad, completion_tokens: 3 }),
+      { 'gen_ai.usage.output_tokens': 3 },
+      `${label} prompt is omitted while the valid completion stays`,
+    )
+    assert.deepEqual(
+      tokenAttributes({ prompt_tokens: 7, completion_tokens: bad }),
+      { 'gen_ai.usage.input_tokens': 7 },
+      `${label} completion is omitted while the valid prompt stays`,
+    )
+  }
+  assert.deepEqual(tokenAttributes({ prompt_tokens: 7, completion_tokens: 3 }), {
+    'gen_ai.usage.input_tokens': 7,
+    'gen_ai.usage.output_tokens': 3,
+  })
+  assert.deepEqual(tokenAttributes({ completion_tokens: 3 }), { 'gen_ai.usage.output_tokens': 3 }, 'a missing prompt stays absent')
+  assert.deepEqual(tokenAttributes({ prompt_tokens: 7 }), { 'gen_ai.usage.input_tokens': 7 }, 'a missing completion stays absent')
+  assert.deepEqual(tokenAttributes({ prompt_tokens: '7', completion_tokens: 3 }), { 'gen_ai.usage.output_tokens': 3 }, 'a non-number is omitted')
+  assert.deepEqual(tokenAttributes(null), {})
 })
