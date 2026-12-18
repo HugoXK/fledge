@@ -1383,11 +1383,21 @@ a Contents body instead of returning `null` (a directory listing still maps to
 `compareCommits` (`GET /compare/{base}...{head}`) and `getBranchProtection` (the
 `contexts` of `GET /branches/{branch}/protection`) are part of the same
 contract: an unmappable body throws instead of mapping to an empty answer
-(#1901, #1887).
+(#1901, #1887). The same rule covers the repository payload mappers in
+`src/repos/payloads.ts`: `mapRepo` refuses a repository body whose `owner.login`
+or `name`/`full_name`/`default_branch`/`html_url` is not a non-empty string
+(`getRepo` and `createFork`, #2050); `createPullRequest` refuses a `POST /pulls`
+body without a positive safe-integer `number`, non-empty strings, valid
+`head`/`base` and boolean `draft`/`merged` (#2039); `getRepoFile` refuses an
+unreadable 2xx object instead of returning `null` while a directory array keeps
+its `null` and 404 meaning (#2042); `createAnnotatedTag` requires a non-empty
+string `sha`, and `createTagRef` requires a `ref` equal to the requested ref
+and rethrows its `unmappable` refusal instead of returning `{ ok: false }`
+(#2045); and `issueIsClosed` accepts only `state: 'open' | 'closed'` (#2046).
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
-`could not be mapped` throw site in `src/repos/github.ts` and
-`src/repos/listEntries.ts` (28 sites total), `'http'`
+`could not be mapped` throw site in `src/repos/github.ts`,
+`src/repos/listEntries.ts` and `src/repos/payloads.ts` (34 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`

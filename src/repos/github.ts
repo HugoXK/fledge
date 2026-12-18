@@ -7,7 +7,7 @@ import { sha256Hex } from '../lib/secrets.js'
 import { GithubError } from './githubError.js'
 import { incompleteTagList, pullUrlOf, requireCheckRunEntry, requireDirectoryEntry, requireInstallationEntry, requireMergedPullRequestEntry, requireMergedPullRequestSinceEntry, requireOpenPullRequestEntry, requirePullRequestFileEntry, requireRecentCommitEntry, requireReviewEntry, requireTagEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
-import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
+import { mapAnnotatedTagSha, mapIssueClosed, mapRelease, mapRepo, mapRepoFileContent, mapWorkflowRun, requireCreatedPullRequestPayload, requireCreatedTagRef, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 export { GithubError } from './githubError.js'
 
@@ -450,10 +450,14 @@ export class GithubClient implements SourceProvider {
     name: string,
     input: { title: string; head: string; base: string; body: string },
   ): Promise<PullRequestInfo> {
-    const pr = await this.request<{ number: number; html_url: string; title: string; state: string; head: { ref: string; sha: string }; base: { ref: string }; mergeable?: boolean | null; mergeable_state?: string; draft?: boolean; merged?: boolean; changed_files?: number; body?: string | null }>(
-      'POST',
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls`,
-      input,
+    const pr = requireCreatedPullRequestPayload(
+      await this.request<unknown>(
+        'POST',
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls`,
+        input,
+      ),
+      owner,
+      name,
     )
     return {
       number: pr.number,
@@ -806,11 +810,8 @@ export class GithubClient implements SourceProvider {
   // decides it, so `already-fixed` is only answered for a closed issue. One read,
   // made only after a merged candidate matched.
   async issueIsClosed(owner: string, name: string, issueNumber: number): Promise<boolean> {
-    const issue = await this.request<{ state?: string }>(
-      'GET',
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${issueNumber}`,
-    )
-    return String(issue?.state ?? '') === 'closed'
+    const issue = await this.request<unknown>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${issueNumber}`)
+    return mapIssueClosed(issue, issueNumber)
   }
 
   // #174: `already-fixed` needs the pull requests that already landed. Same read
@@ -1121,11 +1122,8 @@ export class GithubClient implements SourceProvider {
 
   async getRepoFile(owner: string, name: string, path: string, ref: string): Promise<string | null> {
     try {
-      const file = await this.request<{ content?: string }>(
-        'GET',
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`,
-      )
-      return file.content === undefined ? null : Buffer.from(file.content, 'base64').toString('utf8')
+      const file = await this.request<unknown>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`)
+      return mapRepoFileContent(file, path, ref)
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
       throw error
@@ -1133,20 +1131,22 @@ export class GithubClient implements SourceProvider {
   }
 
   async createAnnotatedTag(owner: string, name: string, input: { tag: string; message: string; target: string }): Promise<{ sha: string }> {
-    const tag = await this.request<{ sha: string }>('POST', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/tags`, {
+    const tag = await this.request<unknown>('POST', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/tags`, {
       tag: input.tag,
       message: input.message,
       object: input.target,
       type: 'commit',
     })
-    return { sha: tag.sha }
+    return { sha: mapAnnotatedTagSha(tag, input.tag) }
   }
 
   async createTagRef(owner: string, name: string, input: { ref: string; sha: string }): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
     try {
-      await this.request('POST', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/refs`, { ref: input.ref, sha: input.sha })
+      const created = await this.request<unknown>('POST', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/refs`, { ref: input.ref, sha: input.sha })
+      requireCreatedTagRef(created, input.ref)
       return { ok: true }
     } catch (error) {
+      if (error instanceof GithubError && error.reason === 'unmappable') throw error
       if (error instanceof GithubError) return { ok: false, status: error.status, message: error.message }
       throw error
     }
