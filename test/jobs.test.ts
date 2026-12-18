@@ -1217,7 +1217,7 @@ test('auto-merge is skipped when branch protection is unavailable', async () => 
     }
     if (method === 'PUT' && url === '/repos/o/r/pulls/4/merge') {
       merges.push('merge')
-      json(response, 200, { merged: true })
+      json(response, 200, { merged: true, sha: 'merged4' })
       return
     }
     if (method === 'POST' && url === '/repos/o/r/issues/4/comments') {
@@ -1273,7 +1273,7 @@ test('auto-merge is refused when the branch protection read cannot be mapped', a
     }
     if (method === 'PUT' && url === '/repos/o/r/pulls/5/merge') {
       merges.push('merge')
-      json(response, 200, { merged: true })
+      json(response, 200, { merged: true, sha: 'merged5' })
       return
     }
     if (method === 'POST' && url === '/repos/o/r/issues/5/comments') {
@@ -1294,6 +1294,75 @@ test('auto-merge is refused when the branch protection read cannot be mapped', a
     store.updateJob('job_auto_merge_protection_mapping', { status: 'running', branch: 'fledge/fix', started_at: new Date().toISOString() })
     await jobs.handleCallback('job_auto_merge_protection_mapping', secret, { status: 'succeeded', prUrl: 'https://github.com/o/r/pull/5', summary: 'done' })
     assert.equal(merges.length, 0, 'an unreadable protection body must refuse the merge, not satisfy it')
+  } finally {
+    store.close()
+    await github.close()
+  }
+})
+
+test('an unmappable merge response is a transport failure, not a refused merge', async () => {
+  const merges: string[] = []
+  const github = await startFakeServer((request, response) => {
+    const method = request.method ?? 'GET'
+    const url = request.url ?? ''
+    if (method === 'GET' && url === '/repos/o/r/pulls/8') {
+      json(response, 200, {
+        number: 8,
+        html_url: 'https://github.com/o/r/pull/8',
+        title: 'fix',
+        state: 'open',
+        head: { ref: 'fledge/fix', sha: 'abc' },
+        base: { ref: 'main' },
+        mergeable: true,
+        mergeable_state: 'clean',
+        draft: false,
+        merged: false,
+      })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/commits/abc/check-runs?per_page=100') {
+      json(response, 200, { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }] })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/commits/abc/status') {
+      json(response, 200, { state: 'success', statuses: [] })
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/pulls/8/reviews?per_page=100') {
+      json(response, 200, [])
+      return
+    }
+    if (method === 'GET' && url === '/repos/o/r/branches/main/protection') {
+      json(response, 200, { required_status_checks: { contexts: ['ci'] }, required_pull_request_reviews: { required_approving_review_count: 0 } })
+      return
+    }
+    if (method === 'PUT' && url === '/repos/o/r/pulls/8/merge') {
+      merges.push('merge')
+      json(response, 200, {})
+      return
+    }
+    json(response, 404, { message: 'Not Found' })
+  })
+  const base = testConfig()
+  const config = testConfig({ github: { ...base.github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'noop', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'merge-unmappable-user', status: 'approved' })
+    const repo = store.createRepo({ id: 'repo_merge_unmappable', userId: user.id, owner: 'o', name: 'r', defaultBranch: 'main', tokenEnc: encryptSecret('gh-token', config.tokenEncryptionKey), permission: 'admin', repoRole: 'maintainer', autoMerge: true, upstreamHtmlUrl: 'https://github.com/o/r', forkHtmlUrl: 'https://github.com/o/r', goal: '', autoIterate: false, intervalMinutes: 1440 })
+    store.updateRepo(repo.id, { role_checked_at: new Date().toISOString() })
+    store.createJob({ id: 'job_merge_unmappable', repoId: repo.id, userId: user.id, trigger: 'manual', goal: 'g', callbackHash: 'cb', platformTokenHash: '', kind: 'iterate', baseBranch: 'main' })
+    store.updateJob('job_merge_unmappable', { status: 'succeeded', branch: 'fledge/fix', pr_url: 'https://github.com/o/r/pull/8' })
+
+    const result = await jobs.manualMerge(store.getRepo(repo.id)!, store.getJob('job_merge_unmappable')!)
+    assert.equal(merges.length, 1)
+    assert.equal(result.ok, false)
+    assert.equal(result.gate, 'transport')
+    assert.notEqual(result.message, 'GitHub 拒绝了合并。')
+    assert.match(result.message ?? '', /could not be mapped/)
+    const actions = store.listAudit().map((entry) => entry.action)
+    assert.ok(actions.includes('job.merge_failed'), 'the unreadable answer goes through the transport failure path')
+    assert.equal(actions.includes('job.merge_skipped'), false, 'it must not be recorded as GitHub refusing the merge')
   } finally {
     store.close()
     await github.close()
