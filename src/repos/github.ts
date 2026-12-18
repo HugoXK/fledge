@@ -5,7 +5,7 @@ import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js
 import type { MergedPullRequest } from '../lib/duplicates.js'
 import { sha256Hex } from '../lib/secrets.js'
 import { GithubError } from './githubError.js'
-import { incompleteTagList, pullUrlOf, requireOpenPullRequestEntry, requireRecentCommitEntry, requireTagEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
+import { incompleteTagList, pullUrlOf, requireCheckRunEntry, requireDirectoryEntry, requireInstallationEntry, requireMergedPullRequestEntry, requireMergedPullRequestSinceEntry, requireOpenPullRequestEntry, requirePullRequestFileEntry, requireRecentCommitEntry, requireReviewEntry, requireTagEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
 import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
@@ -306,12 +306,14 @@ export class GithubClient implements SourceProvider {
   }
 
   async listUserInstallations(): Promise<Array<{ id: number }>> {
+    let pageNumber = 0
     const { items, complete, refusedNext } = await collectPages<{ id: number }>('/user/installations?per_page=100', this.apiBase, async (path) => {
       const page = await this.requestWithHeaders<unknown>('GET', path)
+      pageNumber += 1
       // #1756 shape on the installation walk: a 2xx page that is not the array
       // the client maps is a failed read, not an empty page the walk steps past.
       if (!Array.isArray(page.data)) throw new GithubError(500, 'the user installation list page could not be mapped; ownership cannot be answered from a short read', 'unmappable')
-      return { items: page.data as Array<{ id: number }>, link: page.link }
+      return { items: (page.data as unknown[]).map((entry) => requireInstallationEntry(entry, pageNumber)), link: page.link }
     })
     // #1753/#1759: a spent cap and a refused next page both truncate this list,
     // and the ownership check in `src/app.ts` must not answer from either.
@@ -426,16 +428,16 @@ export class GithubClient implements SourceProvider {
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
       )
       if (!Array.isArray(data)) throw new GithubError(500, `directory ${path} could not be mapped; refusing to read it as an empty directory`, 'unmappable')
-      return data.flatMap((entry) => {
-        if (typeof entry.name !== 'string' || typeof entry.type !== 'string') return []
-        return [{
+      return data.map((value) => {
+        const entry = requireDirectoryEntry(value, path)
+        return {
           name: entry.name,
           type: entry.type,
           path: typeof entry.path === 'string' ? entry.path : `${path}/${entry.name}`,
           // The release-readiness view needs the blob sha: an edited fragment is
           // still pending work even when its filename is already released.
           sha: typeof entry.sha === 'string' ? entry.sha : '',
-        }]
+        }
       })
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
@@ -581,14 +583,16 @@ export class GithubClient implements SourceProvider {
   }
 
   async listCheckRuns(owner: string, name: string, ref: string): Promise<CheckRunInfo[]> {
+    let pageNumber = 0
     return this.collectMergeInput<CheckRunInfo>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`,
       'check run',
       async (path) => {
         const page = await this.requestWithHeaders<{ check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> }>('GET', path)
+        pageNumber += 1
         return {
           data: Array.isArray(page.data.check_runs)
-            ? page.data.check_runs.map((run) => ({ name: run.name ?? 'check', status: run.status ?? 'unknown', conclusion: run.conclusion ?? null }))
+            ? page.data.check_runs.map((run) => { const entry = requireCheckRunEntry(run, pageNumber); return { name: entry.name, status: entry.status, conclusion: typeof entry.conclusion === 'string' ? entry.conclusion : null } })
             : null,
           link: page.link,
         }
@@ -741,14 +745,16 @@ export class GithubClient implements SourceProvider {
   }
 
   async listReviews(owner: string, name: string, number: number): Promise<ReviewInfo[]> {
+    let pageNumber = 0
     return this.collectMergeInput<ReviewInfo>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/reviews?per_page=100`,
       'review',
       async (path) => {
         const page = await this.requestWithHeaders<Array<{ state?: string; user?: { login?: string }; submitted_at?: string }>>('GET', path)
+        pageNumber += 1
         return {
           data: Array.isArray(page.data)
-            ? page.data.map((review) => ({ state: review.state ?? 'COMMENTED', user: review.user?.login ?? '', submittedAt: review.submitted_at ?? '' }))
+            ? page.data.map((review) => { const entry = requireReviewEntry(review, pageNumber); return { state: entry.state, user: typeof entry.user?.login === 'string' ? entry.user.login : '', submittedAt: typeof entry.submitted_at === 'string' ? entry.submitted_at : '' } })
             : null,
           link: page.link,
         }
@@ -827,8 +833,8 @@ export class GithubClient implements SourceProvider {
       if (!Array.isArray(page.data)) throw new GithubError(500, `merged pull request history page ${pages} could not be mapped; the duplicate preflight cannot read an unreadable page as the end of the history`, 'unmappable')
       const batch = page.data
       if (batch.length === 0) break
-      for (const pull of batch) {
-        if (typeof pull.number !== 'number') continue
+      for (const value of batch) {
+        const pull = requireMergedPullRequestEntry(value, pages)
         if (typeof pull.merged_at !== 'string' || pull.merged_at === '') continue
         pulls.push({
           number: pull.number,
@@ -868,13 +874,13 @@ export class GithubClient implements SourceProvider {
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/files?per_page=100&page=${page}`,
       )
       if (!Array.isArray(batch)) throw new GithubError(500, `pull request file list page ${page} could not be mapped; an unreadable page is not a complete change`, 'unmappable')
-      for (const file of batch) {
-        if (typeof file.filename !== 'string' || file.filename === '') continue
+      for (const value of batch) {
+        const file = requirePullRequestFileEntry(value, page)
         files.push({
           filename: file.filename,
           status: file.status ?? 'modified',
-          additions: Number(file.additions ?? 0),
-          deletions: Number(file.deletions ?? 0),
+          additions: file.additions ?? 0,
+          deletions: file.deletions ?? 0,
           // The patch is what an independent reviewer reads; the path guard only
           // needs the name, so it ignores this field.
           ...(typeof file.patch === 'string' && file.patch !== '' ? { patch: file.patch } : {}),
@@ -1080,10 +1086,10 @@ export class GithubClient implements SourceProvider {
       if (!Array.isArray(batch)) throw new GithubError(500, `merged pull request list page ${page} could not be mapped; refusing to report a short window as complete`, 'unmappable')
       if (batch.length === 0) { complete = true; break }
       let oldestUpdated = Number.POSITIVE_INFINITY
-      for (const pull of batch) {
+      for (const value of batch) {
+        const pull = requireMergedPullRequestSinceEntry(value, page)
         const updated = typeof pull.updated_at === 'string' ? Date.parse(pull.updated_at) : Number.NaN
         if (!Number.isNaN(updated) && updated < oldestUpdated) oldestUpdated = updated
-        if (typeof pull.number !== 'number') continue
         if (typeof pull.merged_at !== 'string' || pull.merged_at === '') continue
         if (!(Date.parse(pull.merged_at) >= sinceMs)) continue
         pulls.push({

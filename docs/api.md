@@ -1364,7 +1364,16 @@ most ten pages of 100; a tenth full
 page is refused as `tag list is incomplete after 10 pages`, because completeness
 cannot be proved without an eleventh request. Empty arrays and entries with legal
 ids but missing optional fields still map, so these refusals do not turn valid
-short lists into errors.
+short lists into errors. The #2030–#2033 and #2035 bundle extends that entry rule
+to the remaining walks: `listUserInstallations` requires a plain object with a
+positive safe integer `id`; `listReviews` requires a non-empty string `state` and,
+when present, an object `user` and a string or null `submitted_at`; `listCheckRuns`
+requires non-empty string `name` and `status` and a string or null `conclusion`;
+`listMergedPullRequests` and `listMergedPullRequestsSince` require a positive
+safe integer `number` before skipping a closed-but-unmerged pull; `listPullRequestFiles`
+requires a non-empty `filename`, a non-empty `status` when present, non-negative
+safe integer `additions`/`deletions` when present and a string `patch` when
+present; and `listDirectory` requires non-empty string `name` and `type`.
 
 The error class is the module's existing one, so the callers'
 existing catches turn each case into a named refusal rather than an unhandled
@@ -1378,7 +1387,7 @@ contract: an unmappable body throws instead of mapping to an empty answer
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
 `could not be mapped` throw site in `src/repos/github.ts` and
-`src/repos/listEntries.ts` (21 sites total), `'http'`
+`src/repos/listEntries.ts` (28 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
