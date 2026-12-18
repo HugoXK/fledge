@@ -67,15 +67,45 @@ export function parkedReviewAuthor(requests: ParkedFollowUpRequest[]): ReviewAut
   return undefined
 }
 
+function isReviewAuthor(value: unknown): value is ReviewAuthor {
+  return value === 'human' || value === 'bot' || value === 'reviewer'
+}
+
+// #2083: the parked row is untrusted JSON from an earlier process. A request is
+// admitted only when its documented fields have the documented shapes, so a
+// malformed row cannot inject a non-string reason or object instruction into
+// the next job's goal.
+function parkedEntry(value: unknown): ParkedFollowUpRequest | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const entry = value as Record<string, unknown>
+  if (typeof entry.reason !== 'string' || entry.reason === '') return null
+  if (entry.instruction !== undefined && typeof entry.instruction !== 'string') return null
+  if (entry.trigger !== undefined && (typeof entry.trigger !== 'object' || entry.trigger === null || Array.isArray(entry.trigger))) return null
+  if (entry.reviewAuthor !== undefined && !isReviewAuthor(entry.reviewAuthor)) return null
+  return {
+    reason: entry.reason,
+    ...(entry.instruction === undefined ? {} : { instruction: entry.instruction }),
+    ...(entry.trigger === undefined ? {} : { trigger: entry.trigger as FollowUpTrigger }),
+    ...(entry.reviewAuthor === undefined ? {} : { reviewAuthor: entry.reviewAuthor }),
+  }
+}
+
 export function mergeParkedFollowUp(existingJson: string | undefined, input: FollowUpRequest): string {
   const requests: ParkedFollowUpRequest[] = []
   if (existingJson !== undefined) {
     try {
-      const parsed = JSON.parse(existingJson) as Partial<ParkedFollowUpRequest> & { requests?: ParkedFollowUpRequest[] }
-      if (Array.isArray(parsed.requests)) {
-        for (const request of parsed.requests) requests.push({ reason: request.reason, ...(request.instruction === undefined ? {} : { instruction: request.instruction }), ...(request.trigger === undefined ? {} : { trigger: request.trigger }), ...(request.reviewAuthor === undefined ? {} : { reviewAuthor: request.reviewAuthor }) })
-      } else if (typeof parsed.reason === 'string') {
-        requests.push({ reason: parsed.reason, ...(parsed.instruction === undefined ? {} : { instruction: parsed.instruction }), ...(parsed.trigger === undefined ? {} : { trigger: parsed.trigger }), ...(parsed.reviewAuthor === undefined ? {} : { reviewAuthor: parsed.reviewAuthor }) })
+      const parsed: unknown = JSON.parse(existingJson)
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>
+        if (Array.isArray(record.requests)) {
+          for (const raw of record.requests) {
+            const entry = parkedEntry(raw)
+            if (entry !== null) requests.push(entry)
+          }
+        } else {
+          const legacy = parkedEntry(record)
+          if (legacy !== null) requests.push(legacy)
+        }
       }
     } catch {
       // A corrupt parked row is replaced by the request in hand: losing the

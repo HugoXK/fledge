@@ -183,13 +183,17 @@ export function carryOverHeaderText(report: CarryOverReport): string {
 //: then says the observation was not recorded rather than inventing one.
 export function parseCarryOverReport(value: string | null): CarryOverReport | null {
   if (!value) return null
+  const isCount = (count: unknown): count is number => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
   try {
     const parsed = JSON.parse(value) as Partial<CarryOverReport>
-    if (typeof parsed.used !== 'number' || typeof parsed.dropped !== 'number' || typeof parsed.reads !== 'number') return null
+    if (!isCount(parsed.used) || !isCount(parsed.dropped) || !isCount(parsed.reads)) return null
+    if (parsed.unverified !== undefined && !isCount(parsed.unverified)) return null
+    if (parsed.unlinked !== undefined && !isCount(parsed.unlinked)) return null
     const observations = Array.isArray(parsed.observations) ? parsed.observations : []
     const kept = observations.filter((entry): entry is CarryOverObservation =>
       typeof entry?.link === 'string'
-      && ['open', 'closed', 'merged', 'unverified'].includes(entry.state))
+      && ['open', 'closed', 'merged', 'unverified'].includes(entry.state)
+      && (entry.observedAt === null || typeof entry.observedAt === 'string'))
     const droppedLinks = Array.isArray(parsed.droppedLinks)
       ? parsed.droppedLinks.filter((entry): entry is string => typeof entry === 'string')
       : []
@@ -245,13 +249,15 @@ export interface CarryOverLinkRef {
 //: this slice cannot verify, and the reader reports it unverified rather than
 //: guessing which repository a bare number belongs to.
 export function parseCarryOverLink(link: string): CarryOverLinkRef | null {
-  const match = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)(?:[/?#]\S*)?$/.exec(link)
+  const match = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/(issues|pull)\/([1-9]\d*)(?:[/?#]\S*)?$/.exec(link)
   if (match === null) return null
   // A trailing path segment that climbs out of the artifact (`/issues/42/../..`)
   // names a different resource than the one it appears to. It is not a link this
   // slice reads; the line is carried unverified instead.
   if (/(?:^|[/?#])\.\.(?:[/?#]|$)/.test(link)) return null
-  return { owner: match[1]!, name: match[2]!, kind: match[3] === 'pull' ? 'pull' : 'issue', number: Number(match[4]) }
+  const number = Number(match[4])
+  if (!Number.isSafeInteger(number) || number < 1) return null
+  return { owner: match[1]!, name: match[2]!, kind: match[3] === 'pull' ? 'pull' : 'issue', number }
 }
 
 export async function buildCarryOver(input: {
@@ -411,8 +417,14 @@ function unlinkedText(link: string | null): string {
 function parseDigest(value: string | null): RunDigest | null {
   if (!value) return null
   try {
-    const parsed = JSON.parse(value) as Partial<RunDigest>
-    return parsed.schema_version === 1 ? (parsed as RunDigest) : null
+    const parsed: unknown = JSON.parse(value)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const digest = parsed as Record<string, unknown>
+    if (digest.schema_version !== 1) return null
+    if (typeof digest.summary !== 'string') return null
+    if (digest.issue_url !== null && typeof digest.issue_url !== 'string') return null
+    if (digest.pr_url !== null && typeof digest.pr_url !== 'string') return null
+    return digest as unknown as RunDigest
   } catch {
     return null
   }

@@ -130,10 +130,10 @@ test('a returned context joins the trace, and one that does not parse is dropped
     () => ({
       status: 202,
       headers: { 'content-type': 'application/json', traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` },
-      body: '{"ok":true}',
+      body: '{"ok":true,"accepted":true}',
     }),
-    () => ({ status: 202, headers: { 'content-type': 'application/json', traceparent: 'not a traceparent' }, body: '{"ok":true}' }),
-    () => ({ status: 202, headers: { 'content-type': 'application/json', traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` }, body: '{"ok":true}' }),
+    () => ({ status: 202, headers: { 'content-type': 'application/json', traceparent: 'not a traceparent' }, body: '{"ok":true,"accepted":true}' }),
+    () => ({ status: 202, headers: { 'content-type': 'application/json', traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` }, body: '{"ok":true,"accepted":true}' }),
   ]
   let index = 0
   const bridge = await startFakeServer((request, response) => {

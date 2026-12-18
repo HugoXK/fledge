@@ -88,3 +88,108 @@ test('#1624 AC 4: the parked key never carries a head that is not a 40-hex commi
   assert.equal(isCommitSha('A'.repeat(40)), false, 'GitHub reports lowercase; an uppercase copy is a different key')
   assert.equal(isCommitSha('a'.repeat(40) + '\n'), false)
 })
+
+// #2083: the parked row is untrusted JSON from an earlier process. Each entry
+// is validated before it joins the incoming request, so a garbage row can never
+// put a non-string reason or an object instruction into the job goal.
+test('#2083 a parked request entry is validated before it is merged back in', () => {
+  const onlyIncoming = JSON.parse(mergeParkedFollowUp(JSON.stringify({ requests: ['oops'] }), request())) as {
+    reason: string
+    requests: unknown[]
+  }
+  assert.equal(onlyIncoming.reason, 'review requested changes')
+  assert.ok(!onlyIncoming.reason.includes(', '))
+  assert.equal(onlyIncoming.requests.length, 1)
+
+  const dropped = JSON.parse(mergeParkedFollowUp(
+    JSON.stringify({ requests: [{ reason: 123, instruction: { x: 1 } }] }),
+    request(),
+  )) as { reason: string; instruction?: string; requests: unknown[] }
+  assert.equal(dropped.reason, 'review requested changes')
+  assert.equal(dropped.instruction, 'fix the failing test')
+  assert.ok(!JSON.stringify(dropped).includes('123,'))
+  assert.ok(!JSON.stringify(dropped).includes('[object Object]'))
+  assert.equal(dropped.requests.length, 1)
+
+  const mixed = JSON.parse(mergeParkedFollowUp(
+    JSON.stringify({ requests: [{ reason: 'first' }, 'oops', { reason: 'third' }] }),
+    request(),
+  )) as { reason: string; requests: unknown[] }
+  assert.equal(mixed.reason, 'first, third, review requested changes')
+  assert.equal(mixed.requests.length, 3)
+})
+
+test('#2083 entries with an invalid reason, instruction, trigger or reviewAuthor are dropped', () => {
+  const bad: unknown[] = [
+    { reason: '' },
+    { reason: 42 },
+    { reason: 'ok', instruction: 42 },
+    { reason: 'ok', instruction: {} },
+    { reason: 'ok', trigger: null },
+    { reason: 'ok', trigger: [] },
+    { reason: 'ok', trigger: 'review' },
+    { reason: 'ok', reviewAuthor: 'root' },
+    { reason: 'ok', reviewAuthor: 1 },
+    null,
+    42,
+  ]
+  for (const entry of bad) {
+    const merged = JSON.parse(mergeParkedFollowUp(
+      JSON.stringify({ requests: [entry, { reason: 'kept', instruction: 'fix lint' }] }),
+      request(),
+    )) as { reason: string; requests: Array<{ reason: string }> }
+    assert.equal(merged.reason, 'kept, review requested changes', JSON.stringify(entry))
+    assert.deepEqual(merged.requests.map((item) => item.reason), ['kept', 'review requested changes'], JSON.stringify(entry))
+  }
+})
+
+test('#2083 valid parked entries keep their instruction, trigger and reviewAuthor', () => {
+  for (const author of ['human', 'bot', 'reviewer'] as const) {
+    const merged = JSON.parse(mergeParkedFollowUp(
+      JSON.stringify({
+        requests: [{
+          reason: 'first',
+          instruction: 'fix lint',
+          trigger: { kind: 'review', commentId: '9' },
+          reviewAuthor: author,
+        }],
+      }),
+      request({ trigger: { kind: 'review', commentId: '1001' } }),
+    )) as { reason: string; instruction?: string; reviewAuthor?: string; requests: Array<Record<string, unknown>> }
+    assert.equal(merged.reason, 'first, review requested changes')
+    assert.equal(merged.instruction, 'fix lint — also: fix the failing test')
+    assert.equal(merged.reviewAuthor, author)
+    assert.equal(merged.requests.length, 2)
+    assert.deepEqual(merged.requests[0], {
+      reason: 'first',
+      instruction: 'fix lint',
+      trigger: { kind: 'review', commentId: '9' },
+      reviewAuthor: author,
+    })
+  }
+})
+
+test('#2083 a legacy single-object parked row is validated like a list entry', () => {
+  const valid = JSON.parse(mergeParkedFollowUp(
+    JSON.stringify({ reason: 'first', instruction: 'fix lint', trigger: { kind: 'review', commentId: '9' }, reviewAuthor: 'bot' }),
+    request(),
+  )) as { reason: string; instruction?: string; reviewAuthor?: string; requests: unknown[] }
+  assert.equal(valid.reason, 'first, review requested changes')
+  assert.equal(valid.instruction, 'fix lint — also: fix the failing test')
+  assert.equal(valid.reviewAuthor, 'bot')
+  assert.equal(valid.requests.length, 2)
+
+  const invalid = JSON.parse(mergeParkedFollowUp(
+    JSON.stringify({ reason: 'first', instruction: 42, trigger: [], reviewAuthor: 'root' }),
+    request(),
+  )) as { reason: string; reviewAuthor?: string; requests: unknown[] }
+  assert.equal(invalid.reason, 'review requested changes')
+  assert.equal(invalid.requests.length, 1)
+  assert.equal(invalid.reviewAuthor, undefined)
+
+  const deduped = JSON.parse(mergeParkedFollowUp(
+    JSON.stringify({ requests: [{ reason: 'review requested changes', instruction: 'fix the failing test', trigger: { kind: 'review', commentId: '1001' } }] }),
+    request(),
+  )) as { requests: unknown[] }
+  assert.equal(deduped.requests.length, 1)
+})

@@ -306,6 +306,32 @@ export class FlyBotRunner implements Runner {
       // Keep that text: it is the only provider signal Fledge ever receives.
       throw new Error(`FlyBot bridge ${response.status}: ${bridgeFailureText(text).slice(0, 400)}`)
     }
+    // A 2xx only means a proxy or the bridge answered. The bridge contract
+    // records a handoff as a JSON object carrying `accepted: true`; an HTML
+    // login page, an empty or truncated body, or the bridge's explicit
+    // `ignored` refusal must not mark the job running.
+    let accepted: unknown
+    try {
+      accepted = JSON.parse(text)
+    } catch {
+      endSpan(span, 'ERROR', `bridge ${response.status} did not accept`, { status: response.status })
+      throw new Error(`FlyBot bridge ${response.status} did not accept the job: the response body was not JSON`)
+    }
+    const acceptedObject = typeof accepted === 'object' && accepted !== null && !Array.isArray(accepted)
+      ? accepted as Record<string, unknown>
+      : null
+    if (acceptedObject === null) {
+      endSpan(span, 'ERROR', `bridge ${response.status} did not accept`, { status: response.status })
+      throw new Error(`FlyBot bridge ${response.status} did not accept the job: the response was not a JSON object`)
+    }
+    if (acceptedObject.ignored === true) {
+      endSpan(span, 'ERROR', `bridge ${response.status} ignored the job`, { status: response.status })
+      throw new Error(`FlyBot bridge ${response.status} did not accept the job: the bridge marked it ignored`)
+    }
+    if (acceptedObject.accepted !== true) {
+      endSpan(span, 'ERROR', `bridge ${response.status} did not accept`, { status: response.status })
+      throw new Error(`FlyBot bridge ${response.status} did not accept the job: the response has no accepted: true`)
+    }
     endSpan(span, 'OK', undefined, { status: response.status, ...(bridgeSpan === null ? {} : { 'fledge.bridge.span_id': bridgeSpan.spanId }) })
     context.log.info('job handed to FlyBot bridge', { kind: context.kind, status: response.status, ...(bridgeSpan === null ? {} : { trace: bridgeSpan.traceId }) })
     return { status: 'running' }
