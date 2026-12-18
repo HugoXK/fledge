@@ -3,11 +3,10 @@ import { incCounter, observeHistogram } from '../lib/metrics.js'
 import { endSpan, startSpan } from '../lib/otel.js'
 import { acquireGithubBudget, noteGithubRateLimit } from '../lib/githubBudget.js'
 import type { MergedPullRequest } from '../lib/duplicates.js'
-import { sha256Hex } from '../lib/secrets.js'
 import { GithubError } from './githubError.js'
 import { incompleteTagList, pullUrlOf, requireCheckRunEntry, requireDirectoryEntry, requireInstallationEntry, requireMergedPullRequestEntry, requireMergedPullRequestSinceEntry, requireOpenPullRequestEntry, requirePullRequestFileEntry, requireRecentCommitEntry, requireReviewEntry, requireTagEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
-import { mapAnnotatedTagSha, mapIssueClosed, mapRelease, mapRepo, mapRepoFileContent, mapWorkflowRun, requireCreatedPullRequestPayload, requireCreatedTagRef, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
+import { mapAnnotatedTagSha, mapBranchProtection, mapCommitMeta, mapCompareReleaseRange, mapContentAtRef, mapIssueClosed, mapRelease, mapRepo, mapRepoFileContent, mapWorkflowRun, requireCreatedPullRequestPayload, requireCreatedTagRef, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 export { GithubError } from './githubError.js'
 
@@ -274,8 +273,20 @@ export class GithubClient implements SourceProvider {
       observeHistogram('fledge_github_request_seconds', (Date.now() - startedAt) / 1000, { method }, 'GitHub request duration')
       const text = await response.text()
       if (response.ok) {
+        let data: T
+        if (text === '') {
+          data = {} as T
+        } else {
+          try {
+            data = JSON.parse(text) as T
+          } catch {
+            const message = 'GitHub response body could not be parsed as JSON; refusing to map an unreadable 2xx response'
+            endSpan(span, 'ERROR', message, { status: response.status })
+            throw new GithubError(500, message, 'unmappable')
+          }
+        }
         endSpan(span, 'OK', undefined, { status: response.status })
-        return { data: (text === '' ? {} : JSON.parse(text)) as T, link: response.headers.get('link') }
+        return { data, link: response.headers.get('link') }
       }
       let message = text.slice(0, 300)
       try {
@@ -388,27 +399,8 @@ export class GithubClient implements SourceProvider {
   ): Promise<{ type: string; sha: string; size: number; content: string } | null> {
     const encodedPath = path.split('/').map(encodeURIComponent).join('/')
     try {
-      const data = await this.request<{
-        type?: string
-        sha?: string
-        size?: number
-        content?: string
-        encoding?: string
-      }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`)
-      if (Array.isArray(data)) return null // a directory listing holds no file to read
-      if (typeof data.type !== 'string') throw new GithubError(500, `file ${path} at ${ref} could not be read; refusing to read an unmappable body as a missing file`, 'unmappable')
-      if (data.type !== 'file') {
-        return { type: data.type, sha: typeof data.sha === 'string' ? data.sha : '', size: Number(data.size ?? 0), content: '' }
-      }
-      const content = typeof data.content === 'string' && data.encoding === 'base64'
-        ? Buffer.from(data.content, 'base64').toString('utf8')
-        : typeof data.content === 'string' ? data.content : ''
-      return {
-        type: 'file',
-        sha: typeof data.sha === 'string' ? data.sha : sha256Hex(content),
-        size: Number(data.size ?? Buffer.byteLength(content)),
-        content,
-      }
+      const data = await this.request<unknown>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`)
+      return mapContentAtRef(data, path, ref)
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
       throw error
@@ -916,17 +908,8 @@ export class GithubClient implements SourceProvider {
 
   async getBranchProtection(owner: string, name: string, branch: string): Promise<{ protected: boolean; requiredChecks: string[]; requiredApprovals: number } | null> {
     try {
-      const result = await this.request<{
-        required_status_checks?: { contexts?: string[] } | null
-        required_pull_request_reviews?: { required_approving_review_count?: number } | null
-      }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}/protection`)
-      // #1887: "protected with nothing required" is a legal answer, so an unmappable 2xx passed for it and skipped both merge-gate sub-gates.
-      const unmappable = new GithubError(500, `branch protection for ${branch} could not be mapped; refusing to read it as no required checks`, 'unmappable')
-      if (typeof result !== 'object' || result === null || Array.isArray(result)) throw unmappable
-      const statusChecks = result.required_status_checks
-      const approvals = result.required_pull_request_reviews?.required_approving_review_count
-      if (!['required_status_checks', 'required_pull_request_reviews', 'enforce_admins', 'restrictions', 'required_linear_history'].some((key) => key in result) || (statusChecks != null && !Array.isArray(statusChecks.contexts)) || (approvals != null && !(Number.isInteger(approvals) && approvals >= 0))) throw unmappable
-      return { protected: true, requiredChecks: Array.isArray(statusChecks?.contexts) ? statusChecks.contexts : [], requiredApprovals: approvals ?? 0 }
+      const result = await this.request<unknown>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}/protection`)
+      return mapBranchProtection(result, branch)
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return { protected: false, requiredChecks: [], requiredApprovals: 0 }
       if (error instanceof GithubError && error.status === 403) return null
@@ -982,34 +965,11 @@ export class GithubClient implements SourceProvider {
     base: string,
     head: string,
   ): Promise<{ status: string; aheadBy: number; totalCommits: number; commits: Array<{ sha: string; title: string; url: string }> }> {
-    const result = await this.request<{
-      status?: string
-      ahead_by?: number
-      total_commits: number
-      commits: Array<{ sha?: string; html_url?: string; commit?: { message?: string } }>
-    }>(
+    const result = await this.request<unknown>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     )
-    if (!Array.isArray(result.commits) || !Number.isFinite(result.total_commits)) throw new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to describe a release from an unreadable range`, 'unmappable')
-    const commits: Array<{ sha: string; title: string; url: string }> = []
-    for (const entry of result.commits) {
-      if (typeof entry.sha !== 'string') continue
-      // The first line is the title: everything after the blank line is the
-      // commit body and does not belong in a release-note bullet.
-      const title = (entry.commit?.message ?? '').split('\n')[0]?.trim() ?? ''
-      commits.push({
-        sha: entry.sha,
-        title,
-        url: typeof entry.html_url === 'string' ? entry.html_url : `https://github.com/${owner}/${name}/commit/${entry.sha}`,
-      })
-    }
-    return {
-      status: result.status ?? 'unknown',
-      aheadBy: result.ahead_by ?? 0,
-      totalCommits: result.total_commits,
-      commits,
-    }
+    return mapCompareReleaseRange(result, owner, name, base, head)
   }
 
   // A release target is a SHA a maintainer types by hand, so existence is a
@@ -1030,13 +990,11 @@ export class GithubClient implements SourceProvider {
   // throwing, because the page reports what it could not read.
   async getCommitMeta(owner: string, name: string, ref: string): Promise<{ sha: string; committedAt: string } | null> {
     try {
-      const data = await this.request<{ sha?: string; commit?: { committer?: { date?: string } } }>(
+      const data = await this.request<unknown>(
         'GET',
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${encodeURIComponent(ref)}`,
       )
-      const committedAt = data.commit?.committer?.date
-      if (typeof data.sha !== 'string' || typeof committedAt !== 'string') return null
-      return { sha: data.sha, committedAt }
+      return mapCommitMeta(data, ref)
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
       throw error

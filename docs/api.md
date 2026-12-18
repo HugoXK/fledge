@@ -511,19 +511,20 @@ response: a target that carries its own authority (`//host/…`) or is an absolu
 URL is refused before the request is built, and a path that climbs above the API
 base's own path is refused too.
 
-The branch-protection read follows the same rule (#1887). `required_status_checks:
-null` is GitHub's "protected, no required checks" and still maps to an empty
-requirement list, but a 2xx that is not an object, that names no protection key at
-all, that names `required_status_checks` without an array of `contexts`, or that
-states `required_approving_review_count` as anything but a non-negative integer,
-is an unmappable read and throws a `GithubError`. Reading it as `{protected: true,
-requiredChecks: [], requiredApprovals: 0}` skipped both sub-gates the pre-merge
-check applies, so a malformed body merged where the branch required checks and
-approvals; an approvals count mapped with `Number(...)` became `NaN`, and
-`NaN > 0` is false, so a body the client could not read still read as "no
-approvals required". A body that carries `checks: [...]` and no `contexts` is
-refused rather than mapped from `checks[].context`: GitHub always sends
-`contexts`, so refusing it fails closed instead of merging on a guess.
+The branch-protection read follows the same rule (#1887, #2060).
+`required_status_checks: null` and `required_pull_request_reviews: null` are
+GitHub's "protected, no required checks/approvals" and still map to an empty
+requirement list and zero approvals. A 2xx is an unmappable read that throws a
+`GithubError` when it is not an object, names no protection key at all, carries a
+non-null `required_status_checks` that is not a plain object or whose `contexts`
+is not an array of non-empty strings, or carries a non-null
+`required_pull_request_reviews` that is not a plain object or whose
+`required_approving_review_count` is absent or anything but a non-negative
+integer. Reading `{}` or a missing count as `0` skipped the approvals sub-gate,
+and returning `['ci-ok', 42, '']` as `requiredChecks` broke the `string[]`
+contract the merge gate matches. A body that carries `checks: [...]` and no
+`contexts` is refused rather than mapped from `checks[].context`: GitHub always
+sends `contexts`, so refusing it fails closed instead of merging on a guess.
 
 Five walks refuse a page whose payload is not the array the client maps: the two
 reads that feed the merge gate (check runs and reviews, #1756), the two
@@ -1328,7 +1329,12 @@ whose job is older than the repository's newest twenty is still found.
 The reads this section names in `src/repos/github.ts` treat a 2xx whose body is
 not the shape they map as a failed read, not as an empty answer: an empty page,
 an empty directory and "no commit status" are answers a caller cannot tell from a
-short read. `getBranch` (`GET /branches/{branch}`) refuses a body that names no
+short read. The shared transport refuses a non-empty 2xx body that is not JSON
+with `GithubError(500, 'GitHub response body could not be parsed as JSON;
+refusing to map an unreadable 2xx response', 'unmappable')` instead of letting a
+native `SyntaxError` escape (#2054); an empty 200 still maps to `{}`, and non-2xx
+handling and retry behavior are unchanged. `getBranch` (`GET /branches/{branch}`)
+refuses a body that names no
 commit instead of letting a raw `TypeError` escape (#1871); `listDirectory`
 (`GET /contents/{path}`) refuses a body that is not a listing instead of
 returning `[]`, while `404` still means "not found" (#1870); `getCombinedStatus`
@@ -1379,7 +1385,11 @@ The error class is the module's existing one, so the callers'
 existing catches turn each case into a named refusal rather than an unhandled
 crash. `getContentAtRef` (`GET /contents/{path}`) refuses a 2xx object that is not
 a Contents body instead of returning `null` (a directory listing still maps to
-`null`, since the path holds no file); `404` still means "not found" (#1889).
+`null`, since the path holds no file); `404` still means "not found" (#1889). A
+`file` body whose `content` is not a string, whose non-absent `encoding` is not
+`base64`, or whose present `sha` is not a non-empty string or present `size` is
+not a non-negative safe integer is refused as unmappable instead of read as an
+empty file (#2052).
 `compareCommits` (`GET /compare/{base}...{head}`) and `getBranchProtection` (the
 `contexts` of `GET /branches/{branch}/protection`) are part of the same
 contract: an unmappable body throws instead of mapping to an empty answer
@@ -1397,7 +1407,7 @@ and rethrows its `unmappable` refusal instead of returning `{ ok: false }`
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
 `could not be mapped` throw site in `src/repos/github.ts`,
-`src/repos/listEntries.ts` and `src/repos/payloads.ts` (34 sites total), `'http'`
+`src/repos/listEntries.ts` and `src/repos/payloads.ts` (37 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
@@ -1434,9 +1444,10 @@ the page. A 422 from `createAnnotatedTag` is the `target_missing` refusal rather
 than an exception. No call here updates or deletes a ref.
 
 The readiness view adds two more reads and one additive field. `getCommitMeta`
-(`GET /commits/{ref}`) returns one commit's SHA and committer date, and `null` on
-404, so a tag that stopped resolving becomes a named "could not read" instead of
-an exception. `listMergedPullRequestsSince` pages `GET /pulls?state=closed` in
+(`GET /commits/{ref}`) returns one commit's SHA and committer date, and `null`
+only on 404, so a tag that stopped resolving becomes a named "could not read"
+instead of an exception; a malformed 2xx commit payload is refused as unmappable
+rather than read as a missing commit (#2051). `listMergedPullRequestsSince` pages `GET /pulls?state=closed` in
 `updated_at` order, keeps only entries merged at or after one instant and carries
 their labels, refuses a page it cannot map, and reports
 `complete: false` only when the page cap was reached while every row seen was
@@ -1512,7 +1523,11 @@ or a pull-request walk that hit its page cap, marks the notes partial and the bo
 says so instead of describing a smaller release. A compare body that carries no
 `commits` array, or no finite `total_commits`, is a failed read rather than an
 empty range (#1888): the fallback to `commits.length` made "the range was read
-whole" true by construction, so it is refused and no draft is written from it.
+whole" true by construction, so it is refused and no draft is written from it. A
+commit entry that is not a plain object with a non-empty string `sha`, or whose
+non-null `commit` is not an object or whose present `commit.message` is not a
+string, is refused rather than dropped (#2053), so a short mapped range cannot be
+written as the whole release.
 The range is read only at the moment a draft is about to be written: a running,
 failed or already-released run costs no compare, and a failed read keeps the
 placeholder body rather than losing the Release. The exact sources are stored in

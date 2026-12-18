@@ -1,7 +1,8 @@
 // GitHub REST payload shapes and their mapping onto the client's return types.
 // Kept apart from the transport so an endpoint's mapping can be read on its own.
-import type { GithubReleaseInfo, RepoInfo, WorkflowRunInfo } from './github.js'
+import { sha256Hex } from '../lib/secrets.js'
 import { GithubError } from './githubError.js'
+import type { GithubReleaseInfo, RepoInfo, WorkflowRunInfo } from './github.js'
 
 function plainRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
@@ -186,4 +187,134 @@ export function mapRelease(release: ReleasePayload): GithubReleaseInfo {
     htmlUrl: String(release.html_url ?? ''),
     targetCommitish: typeof release.target_commitish === 'string' ? release.target_commitish : null,
   }
+}
+
+// #2052: a contents read answers with a file, a directory listing or a 404.
+// Anything else is a refusal; reading an unreadable body as an empty file hides
+// a missing rule or source from the caller.
+export function mapContentAtRef(
+  data: unknown,
+  path: string,
+  ref: string,
+): { type: string; sha: string; size: number; content: string } | null {
+  if (Array.isArray(data)) return null
+  if (data === null || typeof data !== 'object' || typeof (data as { type?: unknown }).type !== 'string') {
+    throw new GithubError(500, `file ${path} at ${ref} could not be read; refusing to read an unmappable body as a missing file`, 'unmappable')
+  }
+  const record = data as { type: string; sha?: unknown; size?: unknown; content?: unknown; encoding?: unknown }
+  if (record.type !== 'file') {
+    return { type: record.type, sha: typeof record.sha === 'string' ? record.sha : '', size: Number(record.size ?? 0), content: '' }
+  }
+  const unreadable = (): GithubError => new GithubError(500, `file ${path} at ${ref} could not be mapped; refusing to read an unreadable file body as an empty file`, 'unmappable')
+  const rawContent = record.content
+  if (typeof rawContent !== 'string') throw unreadable()
+  const encoding = record.encoding
+  if (encoding !== undefined && encoding !== 'base64') throw unreadable()
+  const content = encoding === 'base64' ? Buffer.from(rawContent, 'base64').toString('utf8') : rawContent
+  const rawSha = record.sha
+  if (rawSha !== undefined && (typeof rawSha !== 'string' || rawSha === '')) throw unreadable()
+  const rawSize = record.size
+  if (rawSize !== undefined && (typeof rawSize !== 'number' || !Number.isSafeInteger(rawSize) || rawSize < 0)) throw unreadable()
+  return {
+    type: 'file',
+    sha: rawSha === undefined ? sha256Hex(content) : rawSha,
+    size: rawSize === undefined ? Buffer.byteLength(content) : rawSize,
+    content,
+  }
+}
+
+// #1887 and #2060: "protected with nothing required" is a legal answer, and an
+// unreadable sub-gate must not silently become "no approvals" or "no checks".
+export function mapBranchProtection(
+  result: unknown,
+  branch: string,
+): { protected: true; requiredChecks: string[]; requiredApprovals: number } {
+  const unmappable = new GithubError(500, `branch protection for ${branch} could not be mapped; refusing to read it as no required checks`, 'unmappable')
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) throw unmappable
+  const record = result as Record<string, unknown>
+  const known = ['required_status_checks', 'required_pull_request_reviews', 'enforce_admins', 'restrictions', 'required_linear_history']
+  if (!known.some((key) => key in record)) throw unmappable
+  const statusChecks = record.required_status_checks
+  let requiredChecks: string[] = []
+  if (statusChecks !== undefined && statusChecks !== null) {
+    if (typeof statusChecks !== 'object' || Array.isArray(statusChecks)) throw unmappable
+    const contexts = (statusChecks as { contexts?: unknown }).contexts
+    if (!Array.isArray(contexts) || !contexts.every((context) => typeof context === 'string' && context !== '')) throw unmappable
+    requiredChecks = contexts
+  }
+  const reviews = record.required_pull_request_reviews
+  let requiredApprovals = 0
+  if (reviews !== undefined && reviews !== null) {
+    if (typeof reviews !== 'object' || Array.isArray(reviews)) throw unmappable
+    const count = (reviews as { required_approving_review_count?: unknown }).required_approving_review_count
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) throw unmappable
+    requiredApprovals = count
+  }
+  return { protected: true, requiredChecks, requiredApprovals }
+}
+
+// #2053: a compare range is only as complete as its commit list. Refuse a
+// malformed entry rather than dropping it and reporting a shorter range.
+export function mapCompareReleaseRange(
+  result: unknown,
+  owner: string,
+  name: string,
+  base: string,
+  head: string,
+): { status: string; aheadBy: number; totalCommits: number; commits: Array<{ sha: string; title: string; url: string }> } {
+  const unreadable = (): GithubError => new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to describe a release from an unreadable range`, 'unmappable')
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) throw unreadable()
+  const record = result as { status?: string; ahead_by?: number; total_commits?: unknown; commits?: unknown }
+  const totalCommits = record.total_commits
+  if (!Array.isArray(record.commits) || typeof totalCommits !== 'number' || !Number.isFinite(totalCommits)) throw unreadable()
+  const unreadableEntry = (): GithubError => new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to describe a release from an unreadable commit list`, 'unmappable')
+  const commits: Array<{ sha: string; title: string; url: string }> = []
+  for (const entry of record.commits) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) throw unreadableEntry()
+    const commitRecord = entry as { sha?: unknown; html_url?: unknown; commit?: unknown }
+    const sha = commitRecord.sha
+    if (typeof sha !== 'string' || sha === '') throw unreadableEntry()
+    let title = ''
+    const commit = commitRecord.commit
+    if (commit !== undefined && commit !== null) {
+      if (typeof commit !== 'object' || Array.isArray(commit)) throw unreadableEntry()
+      const message = (commit as { message?: unknown }).message
+      if (message !== undefined) {
+        if (typeof message !== 'string') throw unreadableEntry()
+        title = message.split('\n')[0]?.trim() ?? ''
+      }
+    }
+    commits.push({
+      sha,
+      title,
+      url: typeof commitRecord.html_url === 'string' ? commitRecord.html_url : `https://github.com/${owner}/${name}/commit/${sha}`,
+    })
+  }
+  return {
+    status: record.status ?? 'unknown',
+    aheadBy: record.ahead_by ?? 0,
+    totalCommits,
+    commits,
+  }
+}
+
+// #2051: only a 404 means the commit is gone. A malformed commit 2xx is a
+// refusal, not a missing commit.
+export function mapCommitMeta(data: unknown, ref: string): { sha: string; committedAt: string } {
+  const unreadable = (): GithubError => new GithubError(500, `commit ${ref} could not be mapped; refusing to read an unreadable commit as missing`, 'unmappable')
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) throw unreadable()
+  const record = data as { sha?: unknown; commit?: unknown }
+  const sha = record.sha
+  const commit = record.commit
+  if (
+    typeof sha !== 'string'
+    || sha === ''
+    || commit === null
+    || commit === undefined
+    || typeof commit !== 'object'
+    || Array.isArray(commit)
+  ) throw unreadable()
+  const committedAt = (commit as { committer?: { date?: unknown } | null }).committer?.date
+  if (typeof committedAt !== 'string' || committedAt === '' || !Number.isFinite(Date.parse(committedAt))) throw unreadable()
+  return { sha, committedAt }
 }
