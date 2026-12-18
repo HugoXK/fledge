@@ -368,16 +368,19 @@ test('#1993: listOpenPullRequests keeps an empty list, and a two-entry page in o
   }
 })
 
-test('#1889: all 21 could-not-be-mapped constructions carry reason unmappable', async () => {
+test('#1889: all 28 could-not-be-mapped constructions carry reason unmappable', async () => {
   const { readFile } = await import('node:fs/promises')
   const source = await readFile(new URL('../src/repos/github.ts', import.meta.url), 'utf8')
-  // The five-card bundle moved the entry-level refusals into a helper to keep
-  // github.ts inside the architecture ratchet. On the unbroken tip the helper
-  // does not exist, so the old 15 sites are all the scan can see.
+  // #2018 moved the entry-level list refusals into a helper to keep github.ts
+  // inside the architecture ratchet (15 + 5 sites). #2029 added the tag-list
+  // entry refusal, and this repos bundle adds seven more: viewer identity, the
+  // two installation entry points in listEntries.ts, and the release, merge,
+  // branch and file mappers in payloads.ts. A new refusal must keep its reason
+  // tag.
   const helpers = await readFile(new URL('../src/repos/listEntries.ts', import.meta.url), 'utf8').catch(() => '')
-  const lines = `${source}\n${helpers}`.split('\n').filter((line) => line.includes('could not be mapped'))
-  // #2029 adds the tag-list per-entry refusal as the twenty-first site.
-  assert.equal(lines.length, 21, 'the five-card repos bundle adds five sites to the #1889 contract; #2029 adds the tag entry refusal')
+  const payloads = await readFile(new URL('../src/repos/payloads.ts', import.meta.url), 'utf8')
+  const lines = `${source}\n${helpers}\n${payloads}`.split('\n').filter((line) => line.includes('could not be mapped'))
+  assert.equal(lines.length, 28, 'the repos entry-point guards and #2029 add seven sites to the #1889 contract')
   for (const line of lines) {
     assert.match(line, /['"]unmappable['"]/, `unmappable throw without the reason tag: ${line.trim()}`)
   }

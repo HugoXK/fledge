@@ -7,7 +7,7 @@ import { sha256Hex } from '../lib/secrets.js'
 import { GithubError } from './githubError.js'
 import { incompleteTagList, pullUrlOf, requireOpenPullRequestEntry, requireRecentCommitEntry, requireTagEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
-import { mapRelease, mapRepo, mapWorkflowRun, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
+import { mapCreatedBranchPayload, mapMergePullRequestPayload, mapRelease, mapRepo, mapWorkflowRun, mapWrittenFilePayload, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 export { GithubError } from './githubError.js'
 
@@ -301,8 +301,15 @@ export class GithubClient implements SourceProvider {
   }
 
   async getViewer(): Promise<ViewerInfo> {
-    const user = await this.request<{ login: string; id: number }>('GET', '/user')
-    return { login: user.login, id: user.id }
+    const user = await this.request<unknown>('GET', '/user')
+    // #2037: `login` feeds the ownership comparison and every repo path, `id`
+    // the subsequent API calls; a body that cannot name both is a failed read.
+    const record = user !== null && typeof user === 'object' && !Array.isArray(user) ? user as Record<string, unknown> : null
+    if (record === null || typeof record.login !== 'string' || record.login === '' ||
+      typeof record.id !== 'number' || !Number.isInteger(record.id) || record.id <= 0 || record.id > Number.MAX_SAFE_INTEGER) {
+      throw new GithubError(500, 'GitHub viewer identity could not be mapped; refusing to compare or act on an unnamed account', 'unmappable')
+    }
+    return { login: record.login, id: record.id }
   }
 
   async listUserInstallations(): Promise<Array<{ id: number }>> {
@@ -475,15 +482,12 @@ export class GithubClient implements SourceProvider {
   // SHA they build on. A branch is created from an explicit commit, never from a
   // branch name: the plan's base SHA is the thing the human reviewed.
   async createBranch(owner: string, name: string, branch: string, sha: string): Promise<{ ref: string; sha: string }> {
-    const data = await this.request<{ ref?: string; object?: { sha?: string } }>(
+    const data = await this.request<unknown>(
       'POST',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/refs`,
       { ref: `refs/heads/${branch}`, sha },
     )
-    return {
-      ref: typeof data.ref === 'string' ? data.ref : `refs/heads/${branch}`,
-      sha: typeof data.object?.sha === 'string' ? data.object.sha : sha,
-    }
+    return mapCreatedBranchPayload(data, branch)
   }
 
   async putFile(
@@ -500,16 +504,12 @@ export class GithubClient implements SourceProvider {
     // Updating an existing file must name the blob it replaces; creating one
     // must not, or GitHub refuses the write.
     if (input.sha !== undefined && input.sha !== '') body.sha = input.sha
-    const data = await this.request<{ content?: { path?: string; sha?: string }; commit?: { sha?: string } }>(
+    const data = await this.request<unknown>(
       'PUT',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${encodedPath}`,
       body,
     )
-    return {
-      path: typeof data.content?.path === 'string' ? data.content.path : input.path,
-      sha: typeof data.content?.sha === 'string' ? data.content.sha : '',
-      commitSha: typeof data.commit?.sha === 'string' ? data.commit.sha : '',
-    }
+    return mapWrittenFilePayload(data, input.path, input.branch)
   }
 
   async getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo> {
@@ -928,12 +928,12 @@ export class GithubClient implements SourceProvider {
   }
 
   async mergePullRequest(owner: string, name: string, number: number, input: { sha: string; mergeMethod?: 'merge' | 'squash' | 'rebase' }): Promise<{ merged: boolean; sha?: string; message?: string }> {
-    const result = await this.request<{ merged?: boolean; sha?: string; message?: string }>(
+    const result = await this.request<unknown>(
       'PUT',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/merge`,
       { sha: input.sha, merge_method: input.mergeMethod ?? 'squash' },
     )
-    return { merged: result.merged === true, ...(result.sha === undefined ? {} : { sha: result.sha }), ...(result.message === undefined ? {} : { message: result.message }) }
+    return mapMergePullRequestPayload(result, number)
   }
 
   async comment(owner: string, name: string, number: number, body: string): Promise<void> {

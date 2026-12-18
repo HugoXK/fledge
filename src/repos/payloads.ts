@@ -1,5 +1,6 @@
 // GitHub REST payload shapes and their mapping onto the client's return types.
 // Kept apart from the transport so an endpoint's mapping can be read on its own.
+import { GithubError } from './githubError.js'
 import type { GithubReleaseInfo, RepoInfo, WorkflowRunInfo } from './github.js'
 
 export interface GithubRepoPayload {
@@ -78,14 +79,82 @@ export function mapWorkflowRun(run: WorkflowRunPayload): WorkflowRunInfo {
   }
 }
 
+// #2038: `mapRelease` coerced missing fields into `0`, `''` and `false`, so an
+// empty 200 read as an existing Release. Every required field must be present
+// and the right type; `name` and `target_commitish` stay nullable (and may be
+// absent, which maps to null like before).
 export function mapRelease(release: ReleasePayload): GithubReleaseInfo {
-  return {
-    id: Number(release.id ?? 0),
-    tagName: String(release.tag_name ?? ''),
-    name: typeof release.name === 'string' ? release.name : null,
-    draft: release.draft === true,
-    prerelease: release.prerelease === true,
-    htmlUrl: String(release.html_url ?? ''),
-    targetCommitish: typeof release.target_commitish === 'string' ? release.target_commitish : null,
+  const raw: unknown = release
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw unmappableRelease()
+  const fields = raw as Record<string, unknown>
+  const { id, tag_name: tagName, name, draft, prerelease, html_url: htmlUrl, target_commitish: targetCommitish } = fields
+  if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0 || id > Number.MAX_SAFE_INTEGER ||
+    typeof tagName !== 'string' || tagName === '' ||
+    typeof htmlUrl !== 'string' || htmlUrl === '' ||
+    typeof draft !== 'boolean' || typeof prerelease !== 'boolean' ||
+    (name !== undefined && name !== null && typeof name !== 'string') ||
+    (targetCommitish !== undefined && targetCommitish !== null && typeof targetCommitish !== 'string')) {
+    throw unmappableRelease()
   }
+  return {
+    id,
+    tagName,
+    name: typeof name === 'string' ? name : null,
+    draft,
+    prerelease,
+    htmlUrl,
+    targetCommitish: typeof targetCommitish === 'string' ? targetCommitish : null,
+  }
+}
+
+function unmappableRelease(): GithubError {
+  return new GithubError(500, 'release could not be mapped; refusing to treat an unmappable body as a release', 'unmappable')
+}
+
+// #2043: `PUT /pulls/{n}/merge` always carries a boolean `merged`; a merge that
+// reported success must also name the merged commit, and any `sha`/`message`
+// present must be a string. An unreadable 2xx is not "GitHub refused".
+export function mapMergePullRequestPayload(payload: unknown, number: number): { merged: boolean; sha?: string; message?: string } {
+  const unmappable = new GithubError(500, `pull request ${number} merge could not be mapped; refusing to read an unreadable answer as a refused merge`, 'unmappable')
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) throw unmappable
+  const answer = payload as { merged?: unknown; sha?: unknown; message?: unknown }
+  if (typeof answer.merged !== 'boolean') throw unmappable
+  if (answer.sha !== undefined && (typeof answer.sha !== 'string' || answer.sha === '')) throw unmappable
+  if (answer.merged && answer.sha === undefined) throw unmappable
+  if (answer.message !== undefined && typeof answer.message !== 'string') throw unmappable
+  return {
+    merged: answer.merged,
+    ...(answer.sha === undefined ? {} : { sha: answer.sha }),
+    ...(answer.message === undefined ? {} : { message: answer.message }),
+  }
+}
+
+// #2044: the gate writer maps the exact branch ref and file path GitHub answers
+// with; a body that cannot prove the branch or file was written is refused.
+export function mapCreatedBranchPayload(payload: unknown, branch: string): { ref: string; sha: string } {
+  const unmappable = new GithubError(500, `branch ${branch} could not be mapped; refusing to report an unreadable body as a created branch`, 'unmappable')
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) throw unmappable
+  const result = payload as { ref?: unknown; object?: unknown }
+  const object = result.object
+  if (typeof result.ref !== 'string' || result.ref !== `refs/heads/${branch}` || typeof object !== 'object' || object === null || Array.isArray(object)) throw unmappable
+  const objectSha = (object as { sha?: unknown }).sha
+  if (typeof objectSha !== 'string' || objectSha === '') throw unmappable
+  return { ref: result.ref, sha: objectSha }
+}
+
+export function mapWrittenFilePayload(payload: unknown, path: string, branch: string): { path: string; sha: string; commitSha: string } {
+  const unmappable = new GithubError(500, `writing ${path} on ${branch} could not be mapped; refusing to report an unreadable body as a written file`, 'unmappable')
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) throw unmappable
+  const result = payload as { content?: unknown; commit?: unknown }
+  const content = result.content
+  const commit = result.commit
+  if (
+    typeof content !== 'object' || content === null || Array.isArray(content) ||
+    typeof commit !== 'object' || commit === null || Array.isArray(commit)
+  ) throw unmappable
+  const contentPath = (content as { path?: unknown }).path
+  const contentSha = (content as { sha?: unknown }).sha
+  const commitSha = (commit as { sha?: unknown }).sha
+  if (typeof contentPath !== 'string' || contentPath !== path || typeof contentSha !== 'string' || contentSha === '' || typeof commitSha !== 'string' || commitSha === '') throw unmappable
+  return { path: contentPath, sha: contentSha, commitSha }
 }

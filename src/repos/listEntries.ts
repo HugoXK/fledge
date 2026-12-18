@@ -22,12 +22,53 @@ export interface OpenPullRequestEntry {
   base?: { ref?: string }
 }
 
+export interface AppInstallationEntry {
+  id: number
+  account: { login: string; type: string }
+  repository_selection: string
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return isPositiveInteger(value) && value <= Number.MAX_SAFE_INTEGER
+}
+
+// #2036: an installation entry feeds the selector's account filter and its
+// ownership comparison; a malformed row must refuse the page, not throw a raw
+// TypeError or enter the flow with missing fields.
+function isMappableInstallation(value: unknown): value is AppInstallationEntry {
+  if (!isRecord(value)) return false
+  const account = value.account
+  return isPositiveSafeInteger(value.id) &&
+    isRecord(account) &&
+    isNonEmptyString(account.login) &&
+    isNonEmptyString(account.type) &&
+    isNonEmptyString(value.repository_selection)
+}
+
+export function requireAppInstallationEntry(value: unknown, page: number): AppInstallationEntry {
+  if (!isMappableInstallation(value)) {
+    throw new GithubError(500, `GitHub App installation list page ${page} could not be mapped; refusing to use an unmappable installation`, 'unmappable')
+  }
+  return value
+}
+
+export function requireAppInstallation(value: unknown, id: number): AppInstallationEntry {
+  if (!isMappableInstallation(value)) {
+    throw new GithubError(500, `GitHub App installation ${id} could not be mapped; refusing to use an unmappable installation`, 'unmappable')
+  }
+  return value
 }
 
 export function requireWorkflowJobEntry(value: unknown, runId: number, page: number): WorkflowJobEntry {
