@@ -59,7 +59,11 @@ export function costUsdFromUsage(usage: unknown, pricePerTokenUsd: number): numb
 export function headerCost(headers: Record<string, string | string[] | undefined>): number | null {
   const raw = headers['x-litellm-response-cost']
   const value = Array.isArray(raw) ? raw[0] : raw
-  if (value === undefined || value === '') return null
-  const n = Number(value)
+  if (value === undefined) return null
+  const text = value.trim()
+  // Decimal only: Number() would also read blank strings, hex, octal and binary
+  // as a cost. A response-cost header is a currency amount, not a JS literal.
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null
+  const n = Number(text)
   return Number.isFinite(n) && n >= 0 ? n : null
 }

@@ -34,7 +34,11 @@ threshold changes the checklist advice only; it never changes quota accounting.
 
 1. `x-litellm-response-cost` response header, when present. This is the
    gateway's actual charge and includes retries/discounts; it is recorded in
-   **USD** because that header is denominated in USD.
+   **USD** because that header is denominated in USD. It is read only as a plain
+   finite, non-negative decimal amount (`0.2`, `2e-06`): blank, negative,
+   non-finite, hex/octal/binary or otherwise malformed values are ignored, and the
+   call falls through to the price table (or unknown cost) instead of being billed
+   at a JS `Number()` reading.
 2. Otherwise the model's own price entry, multiplied by its token counts. Each
    entry carries input, output and cached-input prices per token:
 
@@ -90,6 +94,12 @@ branch (#1721): one `cost_known = 0` row whose `meta` names `body_truncated`, it
 audit entry and its job event, one ERROR `chat` span, and a `502` with
 `provider_error` to the client — never the socket's own `ECONNRESET` text.
 
+A refused (non-2xx) call whose error body breaks mid-read is still that upstream
+refusal: the gateway keeps the partial prefix for the retry/fallback decision,
+preserves the upstream status (or tries the next selected model), records the
+attempt on the job's model run, and ends the model span ERROR instead of letting
+the socket's `ECONNRESET` text become the response.
+
 A non-stream provider answer larger than `MAX_RESPONSE_BYTES` (20 MiB, the same
 ceiling as the request body) is refused as an attempt, not forwarded (#1875). A
 declared `content-length` past the limit is refused before the body is read, and
@@ -121,10 +131,11 @@ costs nothing, and the fallback to the next selected model is priced on its own
 answer. The retirement itself is recorded on the provider model
 (`provider_models.retired_at`, #852), not in the ledger.
 
-For streaming requests Fledge adds `stream_options.include_usage = true` and
-parses each SSE `data:` line. It keeps the last `usage` object, including nested
-`completion_tokens_details` / `prompt_tokens_details`, and meters after the
-stream ends. A request that is already in flight is allowed to finish; the
+For streaming requests Fledge adds `stream_options.include_usage = true` — keeping
+only the caller's plain-object fields and ignoring an array or other non-object
+value — and parses each SSE `data:` line. It keeps the last `usage` object,
+including nested `completion_tokens_details` / `prompt_tokens_details`, and meters
+after the stream ends. A request that is already in flight is allowed to finish; the
 **next** request sees the updated balance.
 
 A stream is forwarded with backpressure (#1876): when the client's socket buffer
