@@ -922,6 +922,17 @@ describes — `test/secretsDoc.test.ts` fails when it does.
 - The callback consumes the state exactly once.
 - The OAuth token is used only to read the GitHub profile; repository access uses
   the user's fine-grained token.
+- The OAuth token exchange and profile reads refuse unreadable or malformed 2xx
+  responses instead of producing a bad token or a half profile: a non-JSON token
+  or GitHub body is refused with a controlled parse error (`could not be parsed`,
+  never a raw `SyntaxError` or a response fragment); a token payload without a
+  non-empty string `access_token` — or with non-string `scope`/`error` fields — is
+  refused with `could not be mapped`; `/user` must map to a positive safe-integer
+  `id`, a non-empty `login`, and string-or-null `name`/`email`/`avatar_url`, so
+  login fails with 401/400 instead of crashing or storing wrong field types; and
+  malformed `/user/emails` payloads are dropped as a best-effort lookup, keeping
+  the fallback email, so only an entry with a non-empty string `email` and strict
+  boolean `primary`/`verified` can supply the profile email.
 
 ### Token login
 
