@@ -1413,6 +1413,14 @@ its `null` and 404 meaning (#2042); `createAnnotatedTag` requires a non-empty
 string `sha`, and `createTagRef` requires a `ref` equal to the requested ref
 and rethrows its `unmappable` refusal instead of returning `{ ok: false }`
 (#2045); and `issueIsClosed` accepts only `state: 'open' | 'closed'` (#2046).
+The same contract covers identity, installations, releases and the gate writes:
+`getViewer` refuses a `/user` body without a non-empty string `login` and
+positive integer `id` (#2037); `listInstallations` and `getInstallation` refuse
+an installation entry without its id, account and repository selection (#2036);
+`mapRelease` refuses a release payload without a legal `id`, `tag_name`,
+`html_url` and boolean `draft`/`prerelease` (#2038); and `mergePullRequest`,
+`createBranch` and `putFile` refuse an unreadable 2xx write answer instead of
+reporting a refused merge or a fabricated branch/file (#2043, #2044).
 
 Four more reads refuse a 2xx body they cannot map instead of answering a smaller
 one (#1878–#1882). `installationRepos` throws `could not be mapped` when a
@@ -1432,7 +1440,7 @@ integer, so `temporalDelta` records the delta as partial rather than complete.
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
 `could not be mapped` throw site in `src/repos/github.ts`,
-`src/repos/listEntries.ts` and `src/repos/payloads.ts` (39 sites total), `'http'`
+`src/repos/listEntries.ts` and `src/repos/payloads.ts` (46 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
