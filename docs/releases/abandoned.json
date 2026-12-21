@@ -20,6 +20,15 @@
       "reason": "the release gate failed in test/coverageDiff.test.ts (665-668, 673): the fixture inherited GITHUB_EVENT_NAME=workflow_dispatch, so the CLI correctly refused to conclude without a pull request and the fixture expected pull-request output. Fixed by 279f682d (#1468).",
       "supersededBy": "v0.6.1",
       "recordedAt": "2026-12-04"
+    },
+    {
+      "tag": "v0.7.0",
+      "tagObject": "e4892be2752755ee20fb1fe5903d5f1ea2e3d656",
+      "commit": "373ceba712a0a0ebc6691c0b451838b9bdb62831",
+      "mergePullRequest": 1848,
+      "mergedAt": "2026-12-15T14:51:11Z",
+      "reason": "the release gate failed on the tagged tree: release run 50776626565 failed `npm run check` at head 373ceba712a0, test `a release that cannot rewrite a README status line writes nothing` (test/releaseStatusWriter.test.ts:178), with the first error `scripts/version.mjs check is red after the refusal: version: release tag v0.7.0 does not match package.json 1.2.2`. The tree predates #2125's RELEASE_TAG/GITHUB_REF_NAME pin; the tag is immutable, so this publish cannot succeed. The next release from main carries #2125. `supersededBy` is added when that release is published.",
+      "recordedAt": "2026-12-21"
     }
   ]
 }
