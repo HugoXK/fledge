@@ -4,6 +4,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ServerResponse } from 'node:http'
 import { GithubClient, GithubError, prepareRepo } from '../src/repos/github.js'
 import { GithubApp } from '../src/repos/app.js'
 import { json, readBody, startFakeServer, testConfig } from './helpers.js'
@@ -623,6 +624,131 @@ test('#1731 the app installation list follows the same Link walk', async () => {
     assert.deepEqual(paths, ['/app/installations?per_page=100', '/app/installations?per_page=100&page=2'], 'the same walker, two requests')
   } finally {
     await github.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// #2036: an entry in the App installation list that cannot be mapped is a
+// failed read, not an entry to skip or a raw TypeError; the page number is in
+// the refusal so a multi-page walk names where the bad entry came from.
+test('#2036 an App installation entry that cannot be mapped is refused with its page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-app-entry-'))
+  const keyPath = join(dir, 'app.pem')
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  writeFileSync(keyPath, privateKey)
+  const valid = { id: 7, account: { login: 'HugoXK', type: 'User' }, repository_selection: 'all' }
+  const appFor = (apiBase: string) => {
+    const config = testConfig()
+    return new GithubApp(testConfig({
+      github: { ...config.github, apiBase },
+      githubApp: { id: '1', slug: 'fledge-platform', privateKeyPath: keyPath, webhookSecret: 'secret', useUserToken: false },
+    }))
+  }
+  const rateLimit = (response: ServerResponse) => {
+    response.writeHead(200, { 'content-type': 'application/json', date: new Date().toUTCString() }).end('{}')
+  }
+  const rejectsOnPage = (error: unknown, page: number) =>
+    error instanceof GithubError && error.status === 500 && error.reason === 'unmappable' &&
+    new RegExp(`installation list page ${String(page)} could not be mapped; refusing to use an unmappable installation`).test(error.message)
+  const malformed: Array<[string, unknown]> = [
+    ['null entry', [null]],
+    ['null account', [{ ...valid, account: null }]],
+    ['account without type', [{ ...valid, account: { login: 'HugoXK' } }]],
+    ['string id', [{ ...valid, id: '7' }]],
+    ['missing repository_selection', [{ ...valid, repository_selection: undefined }]],
+  ]
+  try {
+    for (const [label, page] of malformed) {
+      const server = await startFakeServer((request, response) => {
+        if ((request.url ?? '') === '/rate_limit') {
+          rateLimit(response)
+          return
+        }
+        json(response, 200, page)
+      })
+      try {
+        await assert.rejects(() => appFor(server.url).listInstallations(), (error: unknown) => rejectsOnPage(error, 1), label)
+      } finally {
+        await server.close()
+      }
+    }
+
+    let base = ''
+    const second = await startFakeServer((request, response) => {
+      const url = request.url ?? ''
+      if (url === '/rate_limit') {
+        rateLimit(response)
+        return
+      }
+      if (url === '/app/installations?per_page=100') {
+        json(response, 200, appInstallationPage(1, 100), { link: `<${base}/app/installations?per_page=100&page=2>; rel="next"` })
+        return
+      }
+      if (url === '/app/installations?per_page=100&page=2') {
+        json(response, 200, [null])
+        return
+      }
+      json(response, 404, { message: 'Not Found' })
+    })
+    base = second.url
+    try {
+      await assert.rejects(() => appFor(second.url).listInstallations(), (error: unknown) => rejectsOnPage(error, 2), 'a malformed entry on page 2 names page 2')
+    } finally {
+      await second.close()
+    }
+
+    const rejectsOnGet = (error: unknown) =>
+      error instanceof GithubError && error.status === 500 && error.reason === 'unmappable' &&
+      /installation 7 could not be mapped; refusing to use an unmappable installation/.test(error.message)
+    const malformedGet: Array<[string, unknown]> = [
+      ['empty object', {}],
+      ['missing account', { ...valid, account: undefined }],
+      ['string id', { ...valid, id: '7' }],
+      ['null body', null],
+    ]
+    for (const [label, payload] of malformedGet) {
+      const server = await startFakeServer((request, response) => {
+        if ((request.url ?? '') === '/rate_limit') {
+          rateLimit(response)
+          return
+        }
+        json(response, 200, payload)
+      })
+      try {
+        await assert.rejects(() => appFor(server.url).getInstallation(7), rejectsOnGet, label)
+      } finally {
+        await server.close()
+      }
+    }
+
+    const legal = await startFakeServer((request, response) => {
+      const url = request.url ?? ''
+      if (url === '/rate_limit') {
+        rateLimit(response)
+        return
+      }
+      if (url === '/app/installations/7') {
+        json(response, 200, valid)
+        return
+      }
+      if (url === '/app/installations/8') {
+        json(response, 404, { message: 'Not Found' })
+        return
+      }
+      json(response, 404, { message: 'Not Found' })
+    })
+    try {
+      const app = appFor(legal.url)
+      assert.deepEqual(await app.getInstallation(7), { id: 7, account: { login: 'HugoXK', type: 'User' }, repositorySelection: 'all' }, 'a well-formed installation still maps')
+      assert.equal(await app.getInstallation(8), null, '404 is still an absent installation')
+    } finally {
+      await legal.close()
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
