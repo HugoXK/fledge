@@ -8,6 +8,7 @@ import type { RepoInstanceRow, RepoRow, Store } from '../db.js'
 import { log } from '../lib/log.js'
 import { decryptSecret, encryptSecret, randomToken, sha256Hex } from '../lib/secrets.js'
 import { nowIso } from '../lib/time.js'
+import { nonNegativeInteger, validTimestamp } from '../lib/teamStats.js'
 import { deleteWorkspace, failDelete, planTeardown, refuseTeardown, type RemoveTree } from './teardown.js'
 import { PLAYBOOK_VERSION, TEAM_ROLES, playbookFingerprint, playbookFor, teamLabelFor } from './playbook.js'
 import { PLAYBOOK_BUNDLE_SOURCE, attestSkillBundle, playbookBundle } from '../lib/skillBundle.js'
@@ -17,6 +18,7 @@ import { readZipText } from '../lib/zip.js'
 import { parseChiefTranscript, type ChiefMessage } from '../lib/chiefTranscript.js'
 
 const execFileAsync = promisify(execFile)
+const callCount = (value: unknown): number => (nonNegativeInteger(value) ? value : 0)
 
 export interface RepoTeam {
   chief: string
@@ -807,19 +809,20 @@ server.listen(3081, '0.0.0.0')
     const roleBySession = new Map(roleMap.map(([role, label, sessionId]) => [sessionId, { role, label }]))
     const lastEnded = (sessionId: string): Record<string, unknown> | undefined => ended
       .filter((entry) => entry !== null && typeof entry === 'object')
-      .filter((entry) => entry.sessionId === sessionId)
-      .sort((a, b) => Number(b.at ?? 0) - Number(a.at ?? 0))[0]
+      .filter((entry) => entry.sessionId === sessionId && validTimestamp(entry.at))
+      .sort((a, b) => (validTimestamp(b.at) ? b.at : 0) - (validTimestamp(a.at) ? a.at : 0))[0]
     const timeline: TeamTimelineEntry[] = []
     for (const entry of ended) {
       if (entry === null || typeof entry !== 'object') continue
+      if (!validTimestamp(entry.at)) continue
       const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId : ''
       const role = roleBySession.get(sessionId)
       if (role === undefined) continue
       timeline.push({
         role: role.role,
         label: role.label,
-        at: Number(entry.at ?? 0),
-        calls: Number(entry.calls ?? 0),
+        at: entry.at,
+        calls: callCount(entry.calls),
         kind: 'ended',
         activity: 'ended',
         tool: '',
@@ -828,12 +831,12 @@ server.listen(3081, '0.0.0.0')
     }
     for (const [role, label, sessionId] of roleMap) {
       const current = work?.[sessionId]
-      if (current === null || typeof current !== 'object' || typeof current.since !== 'number') continue
+      if (current === null || typeof current !== 'object' || !validTimestamp(current.since)) continue
       timeline.push({
         role,
         label,
         at: current.since,
-        calls: Number(current.calls ?? 0),
+        calls: callCount(current.calls),
         kind: 'active',
         activity: typeof activity[sessionId] === 'string' ? String(activity[sessionId]) : 'idle',
         tool: typeof current.tool === 'string' ? current.tool.slice(0, 160) : '',
@@ -846,17 +849,19 @@ server.listen(3081, '0.0.0.0')
         const bot = bots.find((entry) => entry !== null && typeof entry === 'object' && entry.sessionId === sessionId)
         const current = work?.[sessionId]
         const endedEntry = lastEnded(sessionId)
+        const currentSince = current !== undefined && current !== null && typeof current === 'object' && validTimestamp(current.since) ? current.since : null
+        const endedAt = endedEntry !== undefined && validTimestamp(endedEntry.at) ? endedEntry.at : null
         return {
           role,
           label,
           sessionId,
           name: typeof bot?.name === 'string' ? bot.name : label,
           activity: typeof activity[sessionId] === 'string' ? String(activity[sessionId]) : 'idle',
-          calls: Number(current?.calls ?? 0),
-          since: typeof current?.since === 'number' ? Number(current.since) : null,
+          calls: callCount(current?.calls),
+          since: currentSince,
           tool: typeof current?.tool === 'string' ? current.tool.slice(0, 160) : '',
           step: typeof current?.step === 'string' ? current.step.slice(0, 300) : '',
-          lastActivityAt: typeof current?.since === 'number' ? Number(current.since) : endedEntry === undefined ? null : Number(endedEntry.at ?? 0),
+          lastActivityAt: currentSince ?? endedAt,
           disabled: role === 'reviewer' && repo?.reviewer_enabled !== 1,
         }
       }),

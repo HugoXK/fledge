@@ -40,6 +40,7 @@ import type { AdherenceRecord, AdherenceStatus, ClauseStatus, ClauseResult } fro
 import { WORK_ITEM_STATES, WORK_ITEM_TRANSITIONS, workItemStateLabel, type WorkItemState } from '../lib/workItems.js'
 import { PAT_EXPIRY_CHOICES } from '../lib/tokens.js'
 import { ATTRIBUTION_FIELDS, attributionGroundFor } from '../lib/attribution.js'
+import { nonNegativeInteger, parseJobTeamStats, validTimestamp } from '../lib/teamStats.js'
 import type { AttributionGround, AttributionGroundState, AttributionKey } from '../lib/attribution.js'
 import { followUpLinks, summariseDeliveries, type DeliveryOutcomeRow } from '../lib/deliveryOutcome.js'
 import { parseEvidenceJson } from '../lib/evidence.js'
@@ -359,25 +360,6 @@ function jobSummary(locale: Locale, t: Translate, job: JobRow): string {
     return '—'
   }
   return `${raw}${cost}`
-}
-
-function jobTeamStats(job: JobRow): Array<{ role: string; label: string; calls: number; activity: string; tool: string; step: string; lastActivityAt: number | null }> | null {
-  if (job.team_stats_json === null) return null
-  try {
-    const parsed = JSON.parse(job.team_stats_json) as Array<Record<string, unknown>>
-    if (!Array.isArray(parsed)) return null
-    return parsed.filter((entry) => typeof entry.role === 'string').map((entry) => ({
-      role: String(entry.role),
-      label: typeof entry.label === 'string' ? entry.label : String(entry.role),
-      calls: typeof entry.calls === 'number' ? entry.calls : 0,
-      activity: typeof entry.activity === 'string' ? entry.activity : 'idle',
-      tool: typeof entry.tool === 'string' ? entry.tool : '',
-      step: typeof entry.step === 'string' ? entry.step : '',
-      lastActivityAt: typeof entry.lastActivityAt === 'number' ? entry.lastActivityAt : null,
-    }))
-  } catch {
-    return null
-  }
 }
 
 // #368: what the job claimed and what the instance observed are two facts, and the
@@ -2565,7 +2547,9 @@ function teamTimeline(t: Translate, timeline: Array<{ role: string; label: strin
     const what = entry.kind === 'active'
       ? `${activityLabel(t, entry.activity)}${entry.tool === '' ? '' : ` · ${entry.tool}${entry.step === '' ? '' : ` · ${entry.step}`}`}`
       : t('刚结束', 'ended')
-    return `<div class="list-row"><div class="list-main"><strong>${escapeHtml(teamRoleLabel(t, entry.role))}</strong><small>${escapeHtml(what)} · ${entry.calls} ${escapeHtml(t('次调用', 'calls'))} · ${escapeHtml(humanTimeShort(new Date(entry.at).toISOString()))}</small></div></div>`
+    const at = validTimestamp(entry.at) ? humanTimeShort(new Date(entry.at).toISOString()) : '—'
+    const calls = nonNegativeInteger(entry.calls) ? entry.calls : 0
+    return `<div class="list-row"><div class="list-main"><strong>${escapeHtml(teamRoleLabel(t, entry.role))}</strong><small>${escapeHtml(what)} · ${calls} ${escapeHtml(t('次调用', 'calls'))} · ${escapeHtml(at)}</small></div></div>`
   }).join('')}</div>`
 }
 
@@ -4159,7 +4143,7 @@ export function jobPage(input: {
 
   const cost = jobCostText(t, job, events, config)
   const riskLabel = evidence?.risk === 'low' ? t('低', 'Low') : evidence?.risk === 'high' ? t('高', 'High') : evidence?.risk === 'medium' ? t('中', 'Medium') : '—'
-  const teamStats = jobTeamStats(job)
+  const teamStats = parseJobTeamStats(job.team_stats_json)
   const teamRows = teamStats === null
     ? `<p class="muted">${escapeHtml(t('还没有团队调用统计。', 'No team call stats yet.'))}</p>`
     : `<div class="table-scroll"><table><thead><tr><th>${escapeHtml(t('角色', 'Role'))}</th><th>${escapeHtml(t('调用', 'Calls'))}</th><th>${escapeHtml(t('当前/最后工具', 'Current/last tool'))}</th><th>${escapeHtml(t('最后活动', 'Last activity'))}</th></tr></thead><tbody>${teamStats.map((entry) => `<tr><td>${escapeHtml(teamRoleLabel(t, entry.role) === entry.role ? entry.label : teamRoleLabel(t, entry.role))}</td><td>${entry.calls}</td><td>${escapeHtml([entry.tool, entry.step].filter(Boolean).join(' · ') || '—')}</td><td>${escapeHtml(entry.lastActivityAt === null ? '—' : humanTimeShort(new Date(entry.lastActivityAt).toISOString()))}</td></tr>`).join('')}</tbody></table></div>`
@@ -5316,17 +5300,26 @@ export function adminTrialsPage(input: {
     if (typeof detail.operator === 'string' && detail.operator !== '') parts.push(detail.operator)
     if (typeof detail.rows === 'object' && detail.rows !== null) {
       const total = Object.values(detail.rows as Record<string, unknown>)
-        .filter((n): n is number => typeof n === 'number')
+        .filter((n): n is number => nonNegativeInteger(n))
         .reduce((sum, n) => sum + n, 0)
       parts.push(t(`${total} 行`, `${total} rows`))
     }
-    const spend = detail.spend as { buckets?: unknown; unknownRequests?: unknown } | undefined
+    const spend = detail.spend !== null && typeof detail.spend === 'object'
+      ? detail.spend as { buckets?: unknown; unknownRequests?: unknown }
+      : undefined
     if (spend !== undefined && Array.isArray(spend.buckets)) {
-      const buckets = (spend.buckets as Array<{ currency?: unknown; amount?: unknown; requests?: unknown }>)
-        .map((bucket) => `${String(bucket.currency ?? '')} ${Number(bucket.amount ?? 0).toFixed(4)} (${String(bucket.requests ?? 0)})`)
+      const buckets = (spend.buckets as unknown[])
+        .flatMap((bucket) => {
+          if (bucket === null || typeof bucket !== 'object' || Array.isArray(bucket)) return []
+          const entry = bucket as { currency?: unknown; amount?: unknown; requests?: unknown }
+          if (typeof entry.currency !== 'string') return []
+          if (typeof entry.amount !== 'number' || !Number.isFinite(entry.amount) || entry.amount < 0) return []
+          if (!nonNegativeInteger(entry.requests)) return []
+          return [`${entry.currency} ${entry.amount.toFixed(4)} (${entry.requests})`]
+        })
         .join(', ')
       if (buckets !== '') parts.push(buckets)
-      if (typeof spend.unknownRequests === 'number' && spend.unknownRequests > 0) {
+      if (nonNegativeInteger(spend.unknownRequests) && spend.unknownRequests > 0) {
         parts.push(t(`${spend.unknownRequests} 条未计价`, `${spend.unknownRequests} unpriced`))
       }
     }
