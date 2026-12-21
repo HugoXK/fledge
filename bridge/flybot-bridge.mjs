@@ -33,15 +33,41 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { redactText } from '../scripts/lib/redact-shapes.mjs'
 
-const PORT = Number(process.env.BRIDGE_PORT ?? 8787)
+// #2075: numeric env values were implicit Number() coercions, so a typo
+// disabled a body cap or crashed listen() with a RangeError. Only plain
+// decimal integers are accepted, and the startup error names the variable.
+function invalidEnv(name, raw, min, max) {
+  const range = max === Number.MAX_SAFE_INTEGER ? `>= ${min}` : `between ${min} and ${max}`
+  console.error(`${name} must be a decimal integer ${range} (got ${JSON.stringify(raw)})`)
+  process.exit(1)
+}
+
+function envInteger(name, fallback, min, max = Number.MAX_SAFE_INTEGER) {
+  const raw = process.env[name]
+  if (raw === undefined) return fallback
+  if (!/^[0-9]+$/.test(raw)) invalidEnv(name, raw, min, max)
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < min || value > max) invalidEnv(name, raw, min, max)
+  return value
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value !== ''
+}
+
+const PORT = envInteger('BRIDGE_PORT', 8787, 1, 65535)
 const HOST = process.env.BRIDGE_HOST ?? '127.0.0.1'
 const TOKEN = process.env.BRIDGE_TOKEN ?? ''
 const SESSION_ID = process.env.FLYBOT_CHAT_SESSION_ID ?? ''
 const REVIEW_SESSION_ID = process.env.FLYBOT_REVIEW_SESSION_ID ?? SESSION_ID
 const WEB = (process.env.FLYBOT_WEB ?? 'http://127.0.0.1:3080').replace(/\/$/, '')
 const LOG = process.env.FLYBOT_LOG ?? '/home/xuke/work/dsh-web.log'
-const MAX_PROMPT = Number(process.env.MAX_PROMPT_BYTES ?? 32768)
-const MAX_PROXY_BODY = Number(process.env.MAX_PROXY_BODY ?? 64 * 1024 * 1024)
+const MAX_PROMPT = envInteger('MAX_PROMPT_BYTES', 32768, 1)
+const MAX_PROXY_BODY = envInteger('MAX_PROXY_BODY', 64 * 1024 * 1024, 1)
 const GATEWAY_ORIGIN = (process.env.FLEDGE_GATEWAY_ORIGIN ?? '').replace(/\/$/, '')
 const GATEWAY_TOKEN = process.env.FLEDGE_GATEWAY_TOKEN ?? ''
 
@@ -54,8 +80,15 @@ let activeJobId = ''
 function currentGatewayToken() {
   return activeJobToken !== '' && Date.now() < activeJobUntil ? activeJobToken : GATEWAY_TOKEN
 }
+
+function clearActiveJob() {
+  activeJobToken = ''
+  activeJobUntil = 0
+  activeJobId = ''
+}
+
 const MODEL_PROXY_BIND = process.env.MODEL_PROXY_BIND ?? '127.0.0.1'
-const MODEL_PROXY_PORT = Number(process.env.MODEL_PROXY_PORT ?? 0)
+const MODEL_PROXY_PORT = envInteger('MODEL_PROXY_PORT', 0, 0, 65535)
 const MODEL_PROXY_KEY = process.env.MODEL_PROXY_KEY ?? ''
 
 if (TOKEN.length < 16) {
@@ -140,7 +173,15 @@ async function dshApi(endpoint, payload) {
   })
   const body = await response.text()
   if (!response.ok) throw new Error(`DSH /api/bot ${response.status}: ${body.slice(0, 300)}`)
-  return body === '' ? {} : JSON.parse(body)
+  if (body === '') return {}
+  let parsed
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    throw new Error('DSH /api/bot returned a non-JSON 200 response')
+  }
+  if (!isPlainObject(parsed)) throw new Error('DSH /api/bot returned a non-object 200 response')
+  return parsed
 }
 
 // #260: the DSH answer to the send is the only place Fledge can learn that the
@@ -175,13 +216,52 @@ async function sendToBot(text, sessionId) {
     } catch {}
     throw new Error(`DSH /api/bot ${response.status}: ${detail.slice(0, 300)}`)
   }
-  let parsed = null
+  // #2078: an empty 2xx body keeps the pre-existing acceptance semantics.
+  // Any non-empty 2xx answer must be a JSON object; an HTML page or a JSON
+  // scalar is an upstream failure, never a forwarded job.
+  if (body.trim() === '') return body
+  let parsed
   try {
-    parsed = body === '' ? null : JSON.parse(body)
-  } catch {}
+    parsed = JSON.parse(body)
+  } catch {
+    throw new Error('DSH /api/bot returned a non-JSON 200 response')
+  }
+  if (!isPlainObject(parsed)) throw new Error('DSH /api/bot returned a non-object 200 response')
   const refusal = refusalText(parsed)
   if (refusal !== '') throw new Error(`DSH refused the job: ${refusal}`)
   return body
+}
+
+// #2076: buildText dereferences skills and skillBundles entries, so a bad shape
+// used to throw inside the dispatch catch (reported as a DSH failure) or drop a
+// non-array list. Refuse the request before token binding and before any log.
+function validateSkillsAndBundles(job) {
+  if (job.skills !== undefined) {
+    if (!Array.isArray(job.skills)) return 'skills must be an array'
+    for (let index = 0; index < job.skills.length; index += 1) {
+      const skill = job.skills[index]
+      const at = `skills[${index}]`
+      if (!isPlainObject(skill)) return `${at} must be an object`
+      for (const field of ['name', 'description', 'path']) {
+        if (!isNonEmptyString(skill[field])) return `${at}.${field} must be a non-empty string`
+      }
+      if (typeof skill.bytes !== 'number' || !Number.isFinite(skill.bytes) || skill.bytes < 0) {
+        return `${at}.bytes must be a finite non-negative number`
+      }
+    }
+  }
+  if (job.skillBundles !== undefined) {
+    if (!Array.isArray(job.skillBundles)) return 'skillBundles must be an array'
+    for (let index = 0; index < job.skillBundles.length; index += 1) {
+      const bundle = job.skillBundles[index]
+      const at = `skillBundles[${index}]`
+      if (!isPlainObject(bundle)) return `${at} must be an object`
+      for (const field of ['name', 'source', 'state', 'contentHash']) {
+        if (!isNonEmptyString(bundle[field])) return `${at}.${field} must be a non-empty string`
+      }
+    }
+  }
+  return null
 }
 
 // #1931: MAX_PROMPT_BYTES is a UTF-8 byte budget for the outgoing prompt, not
@@ -403,6 +483,7 @@ const server = http.createServer(async (request, response) => {
     } catch (error) {
       return bodyRefusal(response, error)
     }
+    if (!isPlainObject(body)) return json(response, 400, { error: 'body must be a JSON object' })
     if (typeof body.endpoint !== 'string') return json(response, 400, { error: 'endpoint required' })
     try {
       return json(response, 200, await dshApi(body.endpoint, body.payload ?? {}))
@@ -419,12 +500,11 @@ const server = http.createServer(async (request, response) => {
     } catch (error) {
       return bodyRefusal(response, error)
     }
+    if (!isPlainObject(body)) return json(response, 400, { error: 'body must be a JSON object' })
     if (typeof body.jobId === 'string' && activeJobId !== '' && body.jobId !== activeJobId) {
       return json(response, 200, { ok: true, ignored: true })
     }
-    activeJobToken = ''
-    activeJobUntil = 0
-    activeJobId = ''
+    clearActiveJob()
     logEvent('model-token-cleared', { jobId: typeof body.jobId === 'string' ? body.jobId : null })
     return json(response, 200, { ok: true })
   }
@@ -435,10 +515,14 @@ const server = http.createServer(async (request, response) => {
   } catch (error) {
     return bodyRefusal(response, error)
   }
+  if (!isPlainObject(job)) return json(response, 400, { error: 'body must be a JSON object' })
   if (typeof job.jobId !== 'string' || typeof job.credentialUrl !== 'string' || typeof job.callbackUrl !== 'string') {
     return json(response, 400, { error: 'jobId, credentialUrl and callbackUrl are required' })
   }
+  const invalidLists = validateSkillsAndBundles(job)
+  if (invalidLists !== null) return json(response, 400, { error: invalidLists })
   const inboundTrace = parseTraceparent(request.headers.traceparent)
+  let boundJob = false
   try {
     const sessionId = typeof job.sessionId === 'string' && job.sessionId !== ''
       ? job.sessionId
@@ -448,6 +532,7 @@ const server = http.createServer(async (request, response) => {
       activeJobToken = job.platform.token
       activeJobUntil = Date.now() + ((Number(job.timeoutMinutes) || 90) + 60) * 60_000
       activeJobId = job.jobId
+      boundJob = true
       logEvent('model-token-bound', { jobId: job.jobId })
     }
     await sendToBot(text, sessionId)
@@ -458,6 +543,7 @@ const server = http.createServer(async (request, response) => {
       logEvent('job-refused', { jobId: job.jobId, error: 'prompt too large', ...(inboundTrace === null ? {} : { trace: inboundTrace.traceId }) })
       return json(response, 413, { error: 'prompt too large' })
     }
+    if (boundJob) clearActiveJob()
     const detail = redact(String(error instanceof Error ? error.message : error)).slice(0, 300)
     logEvent('job-failed', { jobId: job.jobId, error: detail, ...(inboundTrace === null ? {} : { trace: inboundTrace.traceId }) })
     return json(response, 502, { error: 'DSH did not accept the job', detail })

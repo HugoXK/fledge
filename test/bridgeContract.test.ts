@@ -3,9 +3,10 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import test from 'node:test'
 
-import { BRIDGE_SESSION_ID, BRIDGE_TOKEN, startBridge, startFakeServer, writeDshLog } from './helpers.js'
+import { BRIDGE_SESSION_ID, BRIDGE_TOKEN, freePort, startBridge, startFakeServer, writeDshLog } from './helpers.js'
 
 // #391: the bridge is a second process and nothing pinned its own HTTP surface.
 // test/providerRefusal.test.ts proves the DSH refusal is relayed; this suite
@@ -18,7 +19,7 @@ import { BRIDGE_SESSION_ID, BRIDGE_TOKEN, startBridge, startFakeServer, writeDsh
 // silently never run.
 
 type DshCall = { endpoint: unknown; payload: Record<string, unknown> }
-type DshReply = { status: number; body: unknown }
+type DshReply = { status: number; body?: unknown; text?: string; headers?: Record<string, string> }
 
 async function fakeDsh(
   reply: (call: DshCall) => DshReply = () => ({ status: 200, body: { ok: true } }),
@@ -35,9 +36,13 @@ async function fakeDsh(
       const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as DshCall
       calls.push(parsed)
       const answer = reply(parsed)
-      const text = JSON.stringify(answer.body)
+      const text = answer.text ?? JSON.stringify(answer.body)
       response
-        .writeHead(answer.status, { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) })
+        .writeHead(answer.status, {
+          'content-type': 'application/json',
+          ...answer.headers,
+          'content-length': String(Buffer.byteLength(text)),
+        })
         .end(text)
     })
   })
@@ -103,6 +108,118 @@ async function logEvent(stdout: () => string, event: string, deadlineMs = 2_000)
     if (Date.now() >= until) throw new Error(`no ${event} line in the bridge log: ${stdout().slice(-400)}`)
     await new Promise((resolve) => setTimeout(resolve, 25))
   }
+}
+
+async function startupFailure(env: Record<string, string>): Promise<{ code: number | null; stderr: string }> {
+  const port = await freePort()
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-bridge-startup-'))
+  const logPath = join(dir, 'dsh-web.log')
+  writeDshLog(logPath, 'startup-token')
+  const child = spawn(process.execPath, [join(process.cwd(), 'bridge/flybot-bridge.mjs')], {
+    env: {
+      ...process.env,
+      BRIDGE_PORT: String(port),
+      BRIDGE_HOST: '127.0.0.1',
+      BRIDGE_TOKEN,
+      FLYBOT_CHAT_SESSION_ID: BRIDGE_SESSION_ID,
+      FLYBOT_WEB: 'http://127.0.0.1:1',
+      FLYBOT_LOG: logPath,
+      MODEL_PROXY_PORT: '0',
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let stderr = ''
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString('utf8')
+  })
+  try {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) return { code: child.exitCode, stderr }
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/healthz`)
+        if (response.ok) {
+          throw new Error(`the bridge started despite invalid env: ${stderr.slice(-400)}`)
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith('the bridge started despite')) throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw new Error(`the bridge neither started nor exited: ${stderr.slice(-400)}`)
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
+}
+
+async function withProxyBridge(
+  body: (context: {
+    port: number
+    proxyPort: number
+    calls: DshCall[]
+    gatewayAuth: string[]
+    stdout: () => string
+    gatewayToken: string
+    proxyKey: string
+  }) => Promise<void>,
+  reply: (call: DshCall) => DshReply,
+): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'fledge-bridge-proxy-'))
+  const logPath = join(dir, 'dsh-web.log')
+  writeDshLog(logPath, 'proxy-token')
+  const dsh = await fakeDsh(reply)
+  const gatewayAuth: string[] = []
+  const gateway = await startFakeServer((request, response) => {
+    gatewayAuth.push(String(request.headers.authorization ?? ''))
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}')
+    })
+  })
+  const proxyPort = await freePort()
+  const gatewayToken = ['gateway', 'static', 'token', '0123456789'].join('-')
+  const proxyKey = ['model', 'proxy', 'key', '9876543210'].join('-')
+  let child: ChildProcess | undefined
+  try {
+    const bridge = await startBridge({
+      web: dsh.url,
+      log: logPath,
+      env: {
+        MODEL_PROXY_PORT: String(proxyPort),
+        FLEDGE_GATEWAY_ORIGIN: gateway.url,
+        FLEDGE_GATEWAY_TOKEN: gatewayToken,
+        MODEL_PROXY_KEY: proxyKey,
+      },
+    })
+    child = bridge.child
+    const deadline = Date.now() + 10_000
+    let ready = false
+    while (Date.now() < deadline) {
+      try {
+        const health = await fetch(`http://127.0.0.1:${proxyPort}/healthz`)
+        if (health.ok) {
+          ready = true
+          break
+        }
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.ok(ready, 'the model proxy answered /healthz')
+    await body({ port: bridge.port, proxyPort, calls: dsh.calls, gatewayAuth, stdout: bridge.stdout, gatewayToken, proxyKey })
+  } finally {
+    child?.kill('SIGKILL')
+    await dsh.close()
+    await gateway.close()
+  }
+}
+
+function postProxy(proxyPort: number, proxyKey: string): Promise<Response> {
+  return fetch(`http://127.0.0.1:${proxyPort}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${proxyKey}` },
+    body: JSON.stringify({ model: 'a-model', messages: [] }),
+  })
 }
 
 function runJob(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -561,5 +678,257 @@ test('#1931 a multibyte prompt over the byte budget is refused or fits the byte 
     },
     undefined,
     { MAX_PROMPT_BYTES: '8000' },
+  )
+})
+
+// #2074: null parsed from a valid JSON body makes the handler dereference null
+// outside any catch; the rejected promise terminates the bridge. A non-object
+// JSON value must answer 400 before any field read and keep the process alive.
+test('#2074 non-object JSON bodies answer 400 on /run, /dsh and /job-done and keep the bridge alive', async () => {
+  await withBridge(async ({ port, calls }) => {
+    for (const [path, body] of [['/run', 'null'], ['/dsh', 'null'], ['/job-done', 'null']] as const) {
+      const response = await postJson(port, path, body)
+      assert.equal(response.status, 400, `${path} null is refused`)
+      const parsed = (await response.json()) as { error: string }
+      assert.equal(typeof parsed.error, 'string')
+      assert.ok(parsed.error.length > 0)
+    }
+    for (const [path, body] of [['/run', '[]'], ['/dsh', '5'], ['/job-done', '"x"']] as const) {
+      const response = await postJson(port, path, body)
+      assert.equal(response.status, 400, `${path} non-object is refused`)
+      const parsed = (await response.json()) as { error: string }
+      assert.match(parsed.error, /JSON object|required/)
+    }
+    const health = await fetch(bridgeUrl(port, '/healthz'))
+    assert.equal(health.status, 200, 'the bridge stays alive after non-object bodies')
+    assert.equal(calls.length, 0, 'no DSH call for a non-object body')
+  })
+})
+
+// #2075: the four numeric env values were implicit Number() coercions, so a
+// typo disabled a body cap or crashed listen() with a RangeError. Startup must
+// refuse them with one stderr line naming the variable.
+test('#2075 invalid numeric bridge env values exit 1 at startup and name the variable', async () => {
+  const cases: Array<[string, string]> = [
+    ['BRIDGE_PORT', 'abc'],
+    ['BRIDGE_PORT', '70000'],
+    ['BRIDGE_PORT', '1e3'],
+    ['MODEL_PROXY_PORT', 'abc'],
+    ['MODEL_PROXY_PORT', '70000'],
+    ['MAX_PROMPT_BYTES', 'abc'],
+    ['MAX_PROMPT_BYTES', '0'],
+    ['MAX_PROMPT_BYTES', '-1'],
+    ['MAX_PROXY_BODY', 'abc'],
+    ['MAX_PROXY_BODY', '0'],
+  ]
+  for (const [name, value] of cases) {
+    const result = await startupFailure({ [name]: value })
+    assert.equal(result.code, 1, `${name}=${value} exits 1: ${result.stderr}`)
+    assert.ok(result.stderr.includes(name), `${name}=${value} names the variable in stderr: ${result.stderr}`)
+  }
+})
+
+test('#2075 valid numeric env boundaries still start the bridge', async () => {
+  await withBridge(
+    async ({ port }) => {
+      const response = await fetch(bridgeUrl(port, '/healthz'))
+      assert.equal(response.status, 200)
+    },
+    undefined,
+    { MAX_PROMPT_BYTES: '8000', MAX_PROXY_BODY: '1024', MODEL_PROXY_PORT: '0' },
+  )
+})
+
+// #2076: malformed skills/skillBundles were either a TypeError reported as
+// "DSH did not accept the job" or silently dropped from the prompt. They are a
+// request-shape refusal: 400 naming the field and index, before token binding.
+test('#2076 malformed skills and skillBundles are refused with 400 before DSH or token binding', async () => {
+  await withBridge(async ({ port, calls, stdout }) => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['skills', { skills: [null] }],
+      ['skills', { skills: 'oops' }],
+      ['skills[0]', { skills: [{ name: 'x' }] }],
+      ['skills[0]', { skills: [{ name: 'x', description: 'd', path: 'p', bytes: -1 }] }],
+      ['skillBundles', { skillBundleHash: 'abc', skillBundles: [null] }],
+      ['skillBundles', { skillBundleHash: 'abc', skillBundles: 'oops' }],
+      ['skillBundles[0]', { skillBundleHash: 'abc', skillBundles: [{ name: 'b', source: 'repo', state: 'verified' }] }],
+    ]
+    for (const [needle, override] of cases) {
+      const response = await postJson(port, '/run', runJob(override))
+      assert.equal(response.status, 400, `${needle} is refused: ${JSON.stringify(override)}`)
+      const body = (await response.json()) as { error: string }
+      assert.ok(body.error.includes(needle), `the error names ${needle}: ${body.error}`)
+    }
+    assert.equal(calls.length, 0, 'malformed lists never reach DSH')
+    assert.equal(stdout().includes('"job-forwarded"'), false)
+    assert.equal(stdout().includes('"job-failed"'), false)
+    assert.equal(stdout().includes('"model-token-bound"'), false, 'a refused body binds no job token')
+    const health = await fetch(bridgeUrl(port, '/healthz'))
+    assert.equal(health.status, 200)
+  })
+})
+
+test('#2076 valid skills and skillBundles still render into the prompt, and empty arrays stay legal', async () => {
+  await withBridge(async ({ port, calls }) => {
+    const response = await postJson(
+      port,
+      '/run',
+      runJob({
+        skills: [{ name: 'rel', description: 'Release notes', path: '.agents/skills/rel/SKILL.md', bytes: 10 }],
+        skillBundleHash: 'bundle-hash',
+        skillBundles: [{ name: 'b', source: 'repo', state: 'verified', contentHash: 'sha256:aa' }],
+      }),
+    )
+    assert.equal(response.status, 202)
+    const send = calls.find((call) => call.endpoint === 'send')
+    assert.notEqual(send, undefined)
+    const text = (send!.payload as { text: string }).text
+    assert.ok(text.includes('Repository skills'))
+    assert.ok(text.includes('- rel: Release notes (.agents/skills/rel/SKILL.md, 10 bytes)'))
+    assert.ok(text.includes('Attested skill bundles (set bundle-hash)'))
+    assert.ok(text.includes('- b from repo (verified, sha256 sha256:aa)'))
+
+    calls.length = 0
+    const empty = await postJson(port, '/run', runJob({ skills: [], skillBundles: [] }))
+    assert.equal(empty.status, 202)
+    const emptySend = calls.find((call) => call.endpoint === 'send')
+    assert.notEqual(emptySend, undefined)
+    const emptyText = (emptySend!.payload as { text: string }).text
+    assert.equal(emptyText.includes('Repository skills'), false)
+    assert.equal(emptyText.includes('Attested skill bundles'), false)
+  })
+})
+
+// #2077: /run bound the job token before sendToBot; a failed dispatch left that
+// token active, so the model proxy kept sending it to the gateway until expiry.
+test('#2077 a failed /run dispatch clears the job token so the proxy uses the static token', async () => {
+  let sends = 0
+  await withProxyBridge(
+    async ({ port, proxyPort, gatewayAuth, gatewayToken, proxyKey }) => {
+      const failed = await postJson(
+        port,
+        '/run',
+        runJob({ platform: { baseUrl: 'http://127.0.0.1:9999/v1', model: 'a-model', token: 'job-failed-token' } }),
+      )
+      assert.equal(failed.status, 502)
+      const failedBody = (await failed.json()) as { error: string; detail: string }
+      assert.equal(failedBody.error, 'DSH did not accept the job')
+      const afterFailure = await postProxy(proxyPort, proxyKey)
+      assert.equal(afterFailure.status, 200)
+      assert.equal(gatewayAuth.at(-1), `Bearer ${gatewayToken}`, 'a failed job token is not used by the proxy')
+
+      const next = await postJson(
+        port,
+        '/run',
+        runJob({ jobId: 'job_next', platform: { baseUrl: 'http://127.0.0.1:9999/v1', model: 'a-model', token: '' } }),
+      )
+      assert.equal(next.status, 202)
+      const afterNext = await postProxy(proxyPort, proxyKey)
+      assert.equal(afterNext.status, 200)
+      assert.equal(gatewayAuth.at(-1), `Bearer ${gatewayToken}`, 'a following static dispatch inherits no failed token')
+    },
+    () => {
+      sends += 1
+      return sends === 1 ? { status: 500, body: { error: { message: 'nope' } } } : { status: 200, body: { ok: true } }
+    },
+  )
+})
+
+test('#2077 a successful /run still binds the job token until /job-done', async () => {
+  await withProxyBridge(
+    async ({ port, proxyPort, gatewayAuth, gatewayToken, proxyKey }) => {
+      const jobToken = 'job-ok-token'
+      const run = await postJson(
+        port,
+        '/run',
+        runJob({ platform: { baseUrl: 'http://127.0.0.1:9999/v1', model: 'a-model', token: jobToken } }),
+      )
+      assert.equal(run.status, 202)
+      const during = await postProxy(proxyPort, proxyKey)
+      assert.equal(during.status, 200)
+      assert.equal(gatewayAuth.at(-1), `Bearer ${jobToken}`)
+
+      const done = await postJson(port, '/job-done', { jobId: 'job_contract' })
+      assert.equal(done.status, 200)
+      const after = await postProxy(proxyPort, proxyKey)
+      assert.equal(after.status, 200)
+      assert.equal(gatewayAuth.at(-1), `Bearer ${gatewayToken}`)
+    },
+    () => ({ status: 200, body: { ok: true } }),
+  )
+})
+
+// #2078: a 200 HTML answer from DSH was accepted as a forwarded job, and a
+// non-JSON /dsh 200 leaked a parser SyntaxError containing the response text.
+test('#2078 non-JSON 2xx DSH answers are fixed upstream failures with no body fragment', async () => {
+  const html = '<html><body>login page</body></html>'
+  await withBridge(
+    async ({ port, stdout }) => {
+      const run = await postJson(port, '/run', runJob())
+      assert.equal(run.status, 502)
+      const runBody = (await run.json()) as { error: string; detail: string }
+      assert.equal(runBody.error, 'DSH did not accept the job')
+      assert.match(runBody.detail, /non-JSON/i)
+      assert.equal(runBody.detail.includes('<html>'), false, 'no response fragment in the run detail')
+      const failed = await logEvent(stdout, 'job-failed')
+      assert.equal(String(failed.error).includes('<html>'), false)
+      assert.equal(stdout().includes('"job-forwarded"'), false, 'a non-JSON 200 is never reported as forwarded')
+
+      const dsh = await postJson(port, '/dsh', { endpoint: 'state', payload: {} })
+      assert.equal(dsh.status, 502)
+      const dshBody = (await dsh.json()) as { error: string }
+      assert.match(dshBody.error, /non-JSON/i)
+      assert.equal(dshBody.error.includes('<html>'), false)
+      assert.equal(dshBody.error.includes('upstream'), false)
+      const dshFailed = await logEvent(stdout, 'dsh-failed')
+      assert.equal(String(dshFailed.error).includes('<html>'), false)
+      assert.match(String(dshFailed.error), /non-JSON/i)
+    },
+    () => ({ status: 200, text: html, headers: { 'content-type': 'text/html' } }),
+  )
+})
+
+test('#2078 a 2xx JSON value that is not an object is refused on both DSH paths', async () => {
+  await withBridge(
+    async ({ port }) => {
+      const run = await postJson(port, '/run', runJob())
+      assert.equal(run.status, 502)
+      const runBody = (await run.json()) as { error: string; detail: string }
+      assert.match(runBody.detail, /non-object/i)
+      const dsh = await postJson(port, '/dsh', { endpoint: 'state', payload: {} })
+      assert.equal(dsh.status, 502)
+      const dshBody = (await dsh.json()) as { error: string }
+      assert.match(dshBody.error, /non-object/i)
+    },
+    () => ({ status: 200, text: '[]', headers: { 'content-type': 'application/json' } }),
+  )
+})
+
+test('#2078 valid JSON 2xx answers keep working and ok:false still refuses', async () => {
+  const replies: DshReply[] = [
+    { status: 200, body: { ok: true } },
+    { status: 200, body: { state: 'x' } },
+    { status: 200, body: { ok: false, error: 'budget' } },
+    { status: 200, text: '' },
+  ]
+  let index = 0
+  await withBridge(
+    async ({ port }) => {
+      const accepted = await postJson(port, '/run', runJob({ jobId: 'job_ok' }))
+      assert.equal(accepted.status, 202)
+      const state = await postJson(port, '/dsh', { endpoint: 'state', payload: {} })
+      assert.equal(state.status, 200)
+      assert.deepEqual(await state.json(), { state: 'x' })
+      const refused = await postJson(port, '/run', runJob({ jobId: 'job_refused' }))
+      assert.equal(refused.status, 502)
+      const refusedBody = (await refused.json()) as { error: string; detail: string }
+      assert.equal(refusedBody.error, 'DSH did not accept the job')
+      assert.match(refusedBody.detail, /budget/)
+      // #2078 leaves the empty-200 sendToBot decision to the Dev; this keeps the
+      // pre-existing acceptance semantics and pins them so a later change is deliberate.
+      const empty = await postJson(port, '/run', runJob({ jobId: 'job_empty' }))
+      assert.equal(empty.status, 202)
+    },
+    () => replies[index++]!,
   )
 })

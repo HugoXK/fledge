@@ -23,16 +23,23 @@ node bridge/flybot-bridge.mjs
 | `BRIDGE_TOKEN` | yes | Shared secret with Fledge; >= 16 chars |
 | `FLYBOT_CHAT_SESSION_ID` | yes | The Bot chat that should take iterate jobs |
 | `FLYBOT_REVIEW_SESSION_ID` | no | A dedicated reviewer chat; defaults to the iterate session |
-| `BRIDGE_PORT` | no | Default 8787 |
+| `BRIDGE_PORT` | no | Default 8787; decimal integer 1..65535 |
 | `BRIDGE_HOST` | no | Default 127.0.0.1 |
 | `FLYBOT_WEB` | no | Default `http://127.0.0.1:3080` |
 | `FLYBOT_LOG` | no | DSH web log that contains the rotating sign-in token |
 | `FLYBOT_REVIEW_SESSION_ID` | no | Dedicated reviewer chat; defaults to the iterate chat |
-| `MAX_PROMPT_BYTES` | no | Default 32768; UTF-8 byte limit for the inbound body and the rendered prompt |
+| `MAX_PROMPT_BYTES` | no | Default 32768; decimal integer >= 1; UTF-8 byte limit for the inbound body and the rendered prompt |
+| `MAX_PROXY_BODY` | no | Default 67108864 (64 MiB); decimal integer >= 1; proxy request-body limit |
 | `FLEDGE_GATEWAY_ORIGIN` | no | Enables the per-instance `/v1` model proxy |
 | `FLEDGE_GATEWAY_TOKEN` | no | User-scoped `flg_` token used by the model proxy |
-| `MODEL_PROXY_BIND` / `MODEL_PROXY_PORT` | no | Proxy bind address/port; unset disables it |
+| `MODEL_PROXY_BIND` / `MODEL_PROXY_PORT` | no | Proxy bind address/port; `MODEL_PROXY_PORT` unset or `0` disables the proxy, otherwise 1..65535 |
 | `MODEL_PROXY_KEY` | no | Key the instance model client sends to the proxy |
+
+The four numeric variables (`BRIDGE_PORT`, `MODEL_PROXY_PORT`,
+`MAX_PROMPT_BYTES`, `MAX_PROXY_BODY`) accept plain decimal digits only; a
+non-numeric value, a padded value, `1e3`, a negative, a fraction or an
+out-of-range number makes the bridge exit 1 before it listens, with one stderr
+line naming the variable and the rejected value.
 
 The bridge reads the current DSH web token from the log (it changes when DSH
 restarts), logs in, and calls `/api/bot` with `endpoint: "send"`. It listens on
@@ -55,13 +62,15 @@ the real file.
 | `GET /healthz` | `200` | `{ok, service:'fledge-flybot-bridge', modelProxy}` |
 | `POST /run`, accepted | `202` | `{ok:true, accepted:true}` |
 | `POST /run`, `POST /dsh`, `POST /job-done`, malformed JSON | `400` | `{error:'invalid JSON'}` |
+| `POST /run`, `POST /dsh`, `POST /job-done`, JSON body that is not an object | `400` | `{error:'body must be a JSON object'}` |
 | `POST /run`, a required field missing | `400` | `{error:'jobId, credentialUrl and callbackUrl are required'}` |
+| `POST /run`, malformed `skills` or `skillBundles` | `400` | `{error:'<field>[<index>].<field> must be ...'}` naming the field and index |
 | `POST /dsh`, no `endpoint` | `400` | `{error:'endpoint required'}` |
 | any path without the token | `401` | `{error:'unauthorized'}` |
 | an unknown path, or a method other than `POST` | `404` | `{error:'not found'}` |
 | a body over `MAX_PROMPT_BYTES` | `413` | `{error:'body too large'}` |
 | a rendered prompt over `MAX_PROMPT_BYTES` | `413` | `{error:'prompt too large'}` |
-| a DSH send or `/dsh` call that fails | `502` | `{error}` for `/dsh`; `/run` adds the redacted `detail` |
+| a DSH send or `/dsh` call that fails, or a non-JSON / non-object 2xx answer | `502` | `{error}` for `/dsh`; `/run` adds the redacted `detail` (fixed upstream message, no response fragment) |
 | `POST /job-done` | `200` | `{ok:true}`, and it clears the per-job model token |
 
 `POST /run` with `Authorization: Bearer $BRIDGE_TOKEN`:
@@ -107,7 +116,11 @@ answer itself, redacted and truncated to 300 characters — for a provider that 
 over budget or rate limiting this is the only place Fledge ever sees the real
 cause, so it is relayed verbatim instead of being replaced with a generic
 "could not reach DSH". Fledge classifies on that text and stores the provider
-failure code. `sessionId` in the payload routes
+failure code. A 2xx answer that is not a JSON object is an upstream failure
+instead: the bridge answers with the fixed message `DSH /api/bot returned a
+non-JSON 200 response` (or `... a non-object 200 response`), never the response
+text, so an HTML login page or a JSON scalar is not reported as `job-forwarded`.
+`sessionId` in the payload routes
 the job to a repository-specific Lead, Product, Test or Reviewer session. `kind`
 may be `iterate`, `discover`, `triage`, `plan`, `scope`, `verify` or `review`.
 
@@ -115,7 +128,11 @@ The bridge also exposes `POST /dsh` (authenticated with `BRIDGE_TOKEN`) as a
 small proxy for DSH `/api/bot`. Fledge uses it to read state, rename the Chief
 and provision the repository team. The `/v1/*` listener is the instance model
 proxy: it replaces the caller's key with the user-scoped Fledge gateway token
-and streams the response back.
+and streams the response back. While a job is running, the proxy sends that
+job's `platform.token` (the active binding) until `POST /job-done` clears it or
+the expiry passes; if a `/run` dispatch fails, the token it bound is cleared
+before the 502 is returned, so the proxy falls back to the static
+`FLEDGE_GATEWAY_TOKEN` instead of attributing later calls to the failed job.
 
 The agent prompt includes:
 
@@ -210,6 +227,12 @@ The sender on the bridge side is a separate change: `Refs #1406`.
 
 Send the final callback before `timeoutMinutes` (90 by default). A heartbeat
 never extends that deadline: it only postpones the stall sweep.
+
+The optional `skills` and `skillBundles` lists are validated before the prompt
+is rendered, before the job token is bound and before any DSH call: a non-array
+value or an entry that is not an object with the required non-empty strings
+(and a finite non-negative `bytes` for `skills`) answers `400` naming the field
+and index; empty arrays stay valid.
 
 The payload also carries `repoRole` (`maintainer` or `developer`) and
 `autoMerge` for reporting. `autoMerge` is true only when the user selected the
