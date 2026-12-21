@@ -27,8 +27,15 @@ Fledge 是一个自托管的小平台，做的是**可审查的仓库成长**。
 bridge 把任务交给 FlyBot 代理；代理先写失败测试，做最小修复，开一个 PR，再回调
 平台。Fledge 不会推默认分支、不会自动合并、也不会在本地执行用户仓库。
 
-> **状态：** 最新发布是 `v0.7.0`（2026-12-12）：<https://fledge.hugoxk.online/>。
-> 每周五晚上（Asia/Shanghai 20:00）发一次；UTC 周内第一次发布 bump minor，同周后续发布 bump patch。登录走 GitHub OAuth：生产 OAuth App 已配置，token 登录兜底已关闭。文档在
+> **状态：** 最新发布是 `v0.7.0`（2026-12-12）。托管实例是
+> <https://fledge.hugoxk.online/>；它与发布分开部署，`GET /healthz` 会报出它
+> 实际运行的版本。
+> 每周五 20:00 Asia/Shanghai（12:00 UTC，另有 13:00 UTC 补跑）**计划**一次发布，
+> 且只在满足发布规则时才开 PR：自上个 tag 起至少 10 个合并 PR、其中 5 个
+> feature、至少 1 个 `changelog.d/` fragment、`main` 上 `ci-ok` 为绿。tag 和
+> 镜像在有人合并该 PR 之后才产生。UTC 周内第一次发布 bump minor，同周后续
+> 发布 bump patch。
+> 登录走 GitHub OAuth；托管实例已关闭 token 登录兜底。文档在
 > <https://docs.fledge.hugoxk.online/>；项目主页和 Guide 在
 > <https://hugoxk.online/fledge/>。
 
@@ -87,8 +94,9 @@ Fledge 是幼鸟长齐飞羽、离巢试飞的那一刻——不是因为被推�
 - **Admin 面板**：批准/拒绝、改额度、用户活跃情况（最近登录、仓库、任务）、
   审计、最近任务。仅管理员可见，普通用户看不到。
 - **工作区** `/console`：已批准的 Fledge 用户看到仓库、进行中任务和额度的概览，
-  以及进入完整仓库列表、设置和文档的快捷入口。统一入口 Portal 放在页脚；
-  Fledge 审批不会自动开通其他服务。
+  以及进入完整仓库列表、设置和文档的快捷入口。Cmd+K（其他平台 Ctrl+K）打开命令
+  面板；全局搜索覆盖任务，主题、密度和语言随账号跨设备同步。统一入口 Portal 放在
+  页脚；Fledge 审批不会自动开通其他服务。
 - **上游 / fork 自动识别**：填写上游仓库后，Fledge 会检查同名 fork，不存在就创建；
   issue 和 PR 提到上游，开发分支推到 fork。若上游 owner 就是你，则直接在原仓库开发。
 - **自选仓库角色**：托管仓库时，根据你在该 GitHub 仓库的权限选择 `maintainer`
@@ -97,10 +105,10 @@ Fledge 是幼鸟长齐飞羽、离巢试飞的那一刻——不是因为被推�
   角色按仓库计算，平台管理员不能替你分配。Fledge 会在合并前检查 PR 状态、checks
   和 review 结论；agent 自己不会 merge。
 - **审核角色**：仓库 maintainer（GitHub `admin`/`maintain`）可以启用定时审核，FlyBot 会审核上游所有
-  open PR、打分并发表 COMMENT review；合并由 Fledge 在检查 PR 状态、checks 和 review
+  open PR（包括不是 Fledge 开的 PR）、打分并发表 COMMENT review；合并由 Fledge 在检查 PR 状态、checks 和 review
   后执行，reviewer 自己不会 merge。
-- **fine-grained GitHub token**：添加时验证写权限，AES-256-GCM 加密保存，
-  只在任务运行时解密。
+- **fine-grained GitHub token 或 GitHub App 安装**：添加时验证写权限，AES-256-GCM 加密保存，
+  只在进程内为 GitHub 调用和任务凭据解密，页面永不回显。
 - **Session + CSRF**：所有表单都有 CSRF；审批链接一次性、7 天过期。
 - **SSRF 防护**：用户模型 URL 做 HTTPS/内网检查。
 - **日志脱敏**：不记录请求体、token、完整邮件。
@@ -109,12 +117,17 @@ Fledge 是幼鸟长齐飞羽、离巢试飞的那一刻——不是因为被推�
 
 - **一个账号多个仓库**：每个仓库有独立目标、节奏（手动，15 分钟到 30 天）、
   启用状态和上次状态。间隔是最小运行间隔，不是 PR/issue 数量上限。
-- **任务状态**：`queued → running → succeeded | failed | cancelled | paused | quota_exhausted`。
+- **任务状态**：`queued → running → succeeded | failed | cancelled | paused | quota_exhausted | superseded`。
 - **工作项与门禁**：工作项覆盖 triage 到 merge，关联 issue/PR/job；可选“先出计划、批准后执行”并限制允许/禁止路径；任务支持暂停/恢复/取消；任务创建前检查目标分支。开放工作项会改变下一轮定时任务继续做什么，但不会阻塞到期仓库。
+- **定时调度**：每个仓库一条 cron 调度，带下次运行预览、暂停、恢复和立即运行。
+- **与团队对话**：和仓库 Chief bot 的可审计对话，以及一个收件箱——agent 的问题在这里等你回答；仓库页上有团队实时状态（每个 bot 的活动、工具调用、时间线）。
+- **项目记忆**：agent 会提出关于仓库的长期笔记，你逐条接受或拒绝，只有被接受的记忆才会带入后续运行。
+- **issue / PR 评论命令**：评论里可用 `status`、`plan`、`fix`、`approve`、`retry`、`pause`、`resume`、`cancel`，另有带治理规则的 `@fledge` 提及触发。
 - **定时任务连续性**：下一轮任务会带上最近三次运行摘要和开放工作项的 bounded carry-over；调度器优先完成/审核已有工作，并把每轮产出分类为 `pr`、`issue`、`review`、`zero`、`meta`、`failed`；盘点类 issue 不计为产品产出。
 - **每仓库 FlyBot**：每个仓库一个独立容器、独立 bridge/模型代理和团队
-  （Chief、Lead、Product、Test、Security、Reviewer、2 个 Dev）。共享的运营方
-  FlyBot 永远不接用户任务。
+  （Chief、Lead、Product、Test、Security、Reviewer、2 个 Dev）。启用每仓库实例
+  （文档推荐的部署方式）时，共享的运营方 FlyBot 不接用户任务；只有解析不到每仓库
+  bridge 时，Fledge 才回退到 `FLYBOT_BRIDGE_URL`。
 - **FlyBot bridge**：Fledge 发任务描述；代理从一次性凭据 URL 取 GitHub token，
   用任务级模型 token 调模型，开 PR，再签名回调。
 - **Mock runner**：本地演示和测试不需要网络。
@@ -124,15 +137,20 @@ Fledge 是幼鸟长齐飞羽、离巢试飞的那一刻——不是因为被推�
 
 - **按 tip 审核**：required `review-gate` 读取精确 head SHA 上最新的结论。T2/T3 需要由非 tip 作者身份的 reviewer 给出带真实 `Ran:` 命令的 PASS；新 commit 会让旧 PASS 作废。
 - **从 diff 计算风险等级**：T0/T1 绿 `ci-ok` 即入队；T2/T3 还需要同 tip PASS。等级按全部改动路径计算，不看标签。
-- **自动合并显式开启**：只有 maintainer 能开。Fledge 会独立检查 PR 处于 open/mergeable、required checks 全绿、没有 changes requested、path guard 和测试证据通过、同一 PR 最新 iterate 任务成功，才执行 squash merge。
-- **机械发布**：每周工作流计算下一版本、推一个 `release/v<version>` 分支并开一个机械发布 PR。每周第一个发布 bump minor，同周后续发布 bump patch。合并后 tag job 写 annotated tag 并触发 publish；发布镜像带 SBOM 和 build-provenance attestation。
+- **自动合并显式开启**：只有 maintainer 能开。Fledge 会独立检查 PR 处于 open/mergeable、required checks 全绿、没有 changes requested、path guard 和测试证据通过、同一 PR 最新 iterate 任务成功；同时要求规则变更已确认、指令遵循、CODEOWNERS 归属、分支保护和一次独立对抗性复核全部通过，才按仓库配置的方式合并（默认 squash）。
+- **Stage gate**：plan → confirm → apply。确认后的计划是 Fledge 唯一会写进你仓库的地方，每次写入都有记录。
+- **CODEOWNERS 评审路由**：`CODEOWNERS` 命中会生成评审包并落库一条路由决定，记录的 owner 在合并时是硬约束。
+- **预算作用域**：任务、仓库、主体三层预算，超预算时可 `alert`、`pause` 或 `cancel`。
+- **机械发布**：每周工作流计算下一版本、推一个 `release/v<version>` 分支并开一个机械发布 PR，且只在满足发布规则时才开：自上个 tag 起至少 10 个合并 PR、其中 5 个 feature、至少 1 个 `changelog.d/` fragment、`main` 上 `ci-ok` 为绿。UTC 周内第一次发布 bump minor，同周后续发布 bump patch。有人合并后，tag job 写 annotated tag 并触发 publish；发布镜像带 SBOM 和 build-provenance attestation。
 - **重复工作 preflight**：iterate 任务开分支前会检查上游 open PR，已有 PR 覆盖时拒绝重复工作。
+- **仓库发布**：每个接入仓库在仓库页上做发布就绪检查、打 tag、生成发布说明草稿和对比范围。
 
 ### 运维
 
-- **健康与就绪**：`/healthz` 报版本、commit 和构建时间；`/readyz` 报数据库和每个仓库实例。
-- **指标与 trace**：Prometheus `/metrics`（Bearer token、常量时间比较）和可选 OTLP/HTTP trace 覆盖 HTTP、任务、重试、合并、GitHub 和 bridge。`npm run slo:report` 对安静窗口输出 `n/a`，不伪造 0。
-- **告警与 webhook 投递**：运营告警进站内/可选 webhook，带冷却去重；失败的 GitHub webhook delivery 在 admin 控制台可见，可单次重试。
+- **健康与就绪**：`/healthz` 公开返回 `ok`、`service`、`version`、`time`，commit 和构建时间只对 metrics 凭据返回；`/readyz` 报数据库、每仓库实例计数，以及配置后的模型 router。
+- **指标与 trace**：Prometheus `/metrics`（Bearer token、常量时间比较）和可选 OTLP/HTTP trace 覆盖 HTTP 请求、GitHub 调用、任务与阶段、工具调用、bridge 派发和模型调用；重试和合并是计数器，不是 span。`npm run slo:report` 对安静窗口输出 `n/a`，不伪造 0（它读 `dist/`，先 build）。
+- **告警与 webhook 投递**：运营告警进站内/可选 webhook，带冷却去重；失败的 GitHub webhook delivery 对超级管理员可见，可单次重试。
+- **审计链**：`audit_log` 带 SHA-256 哈希链，`npm run audit:verify` 可校验；保留窗口和清理预览在 admin 的 retention 卡片上。
 - **备份与恢复**：`npm run db:backup` 在线备份 SQLite；restore drill 会拒绝没有应用 schema 的副本，并在 CI 每次改动时运行。
 - **实例健康与会话对齐**：健康检查探测 DSH `state`，空闲实例 DSH 死掉会重启，DSH 恢复后实例回到 ready，派发前刷新团队 session ID。
 - **GitHub API 预算**：按 token 的请求预算和 `Retry-After` 处理；webhook 按 delivery 去重。
@@ -196,17 +214,20 @@ flowchart LR
 
 ## 发布与文档同步
 
-发布流程每周五 **Asia/Shanghai 20:00**（12:00 UTC，ADR 0030）运行：计算下一版本、推
-`release/v<version>`、开一个机械发布 PR。每周第一个发布 bump minor，同周后续
-发布 bump patch。发布 PR 合并后，tag job 写 annotated tag 并触发 publish；
-发布镜像带 SBOM 和 build-provenance attestation。
+发布流程每周运行：`.github/workflows/daily-release.yml`（名字是 “Weekly minor
+release”）在 **周五 12:00 UTC**（Asia/Shanghai 20:00）调度，另有 13:00 UTC 补跑，
+外部触发器也会在 12:00 UTC 触发同一个工作流（[ADR 0030](docs/decisions/0030-weekly-release-cadence.md)）。
+满足发布规则时它计算下一版本、推 `release/v<version>`、开一个机械发布 PR，但
+从不自己合并。UTC 周内第一次发布 bump minor，同周后续发布 bump patch。有人合并
+发布 PR 后，tag job 写 annotated tag 并触发 publish；发布镜像带 SBOM 和
+build-provenance attestation。
 
 `README.md`、`README.zh.md` 和 `docs/` 是文档站的源。用户可见行为变化时，发布
 PR 同步更新这些文件；文档站每次从本仓库重新构建，不维护一份固定副本。
 
 ## 快速开始
 
-要求 **Node 22.9+**（需要 `node:sqlite`）和 npm 10+。
+要求 **Node 22.9+**（需要 `node:sqlite`）和 npm。
 
 ```sh
 git clone https://github.com/HugoXK/fledge.git
@@ -222,18 +243,22 @@ npm run dev
 # http://localhost:8080
 ```
 
-本地没有 GitHub OAuth 时，保留 `.env` 里的 `DEV_LOGIN_LOGIN=dev`，直接打开
-<http://localhost:8080/auth/dev>。已部署但暂时没有 OAuth App 的实例，可以用首页的
-**GitHub token 登录**；token 只用于确认身份，不会保存。`NODE_ENV=production` 时该入口被拒绝，且设置了
-这个变量会拒绝启动。
+本地没有 GitHub OAuth 时，在 `.env` 里设 `DEV_LOGIN_LOGIN=dev`，直接打开
+<http://localhost:8080/auth/dev>。`NODE_ENV=production` 或 `DEV_LOGIN_LOGIN` 为空时
+该入口返回 404；生产环境设了这个变量会拒绝启动。已部署但没有 OAuth App 的实例必须
+显式设 `ALLOW_TOKEN_LOGIN_ONLY=true`（否则生产启动 fail closed），之后才能用首页的
+**GitHub token 登录**；token 只用于 `GET /user` 确认身份，不会保存。
 
 ### Docker
 
 ```sh
 cp .env.example .env
-# 填密钥、OAuth App、SMTP、模型
+# 填密钥、OAuth App（或 ALLOW_TOKEN_LOGIN_ONLY=true）、
+# METRICS_TOKEN、SMTP、模型
 docker compose up -d --build
 ```
+
+compose 文件以 `NODE_ENV=production` 运行，所以下面那条生产启动门禁同样适用。
 
 发布 tag 时镜像也会推到 `ghcr.io/hugoxk/fledge:<version>`。
 
@@ -261,7 +286,8 @@ node bridge/flybot-bridge.mjs
 
 ## 配置
 
-全部通过环境变量；完整列表和注释见 [.env.example](.env.example)。
+全部通过环境变量。[.env.example](.env.example) 带注释写清了常用项，其余见
+[docs/deploy.md](docs/deploy.md) 和 `src/config.ts`。
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
@@ -269,23 +295,35 @@ node bridge/flybot-bridge.mjs
 | `SESSION_SECRET` | — | 随机密钥，签 CSRF/session 派生值 |
 | `TOKEN_ENCRYPTION_KEY` | — | 32 字节 base64，AES-256-GCM |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | — | OAuth App |
+| `ALLOW_TOKEN_LOGIN_ONLY` | `false` | 没有 OAuth App 时接受 GitHub token 登录 |
 | `ADMIN_GITHUB_LOGIN` | 空 | 自动批准的 bootstrap 超级管理员；请填自己的 GitHub 登录名 |
 | `DEV_LOGIN_LOGIN` | 空 | 本地演示登录；生产必须为空 |
 | `MAIL_TRANSPORT` | `console` | `console` 写 `.eml`；`smtp` 真发 |
-| `MAIL_FROM` / `ADMIN_EMAIL` | `fledge@hugoxk.online` / `admin@hugoxk.online` | 服务发件人与管理员收件人（角色别名） |
+| `MAIL_FROM` / `ADMIN_EMAIL` | `.env.example` 里是 `fledge@hugoxk.online` / `admin@hugoxk.online`（代码默认 `no-reply@example.com` / `admin@example.com`） | 服务发件人与管理员收件人（角色别名） |
 | `INITIAL_QUOTA_CNY` | `1` | 每用户初始额度 |
 | `USD_CNY_RATE` | `7.2` | 展示与执行换算 |
 | `RUNNER_MODE` | `mock` | `mock` 或 `flybot` |
+| `FLYBOT_INSTANCE_IMAGE` | 空 | 每仓库容器用的固定 FlyBot 镜像；留空即关闭容器 |
+| `FLYBOT_BRIDGE_URL` / `FLYBOT_BRIDGE_TOKEN` | 空 | 共享 bridge，只在没有配置每仓库镜像时使用 |
+| `GITHUB_REQUESTS_PER_MINUTE` | `120` | 每个 token 的 GitHub API 预算 |
+| `METRICS_TOKEN` | — | `/metrics` 的 Bearer token；生产启动拒绝空值 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 空 | 可选 OTLP/HTTP trace 导出 |
+| `NOTIFY_WEBHOOK_URL` | 空 | 可选告警 webhook；必须是绝对 `https:` URL |
+| `DATA_DIR` / `DB_PATH` | `./data` / `./data/fledge.db` | 数据根目录与 SQLite 文件 |
 | `ALLOW_PRIVATE_MODEL_URLS` | `false` | 开发时允许 loopback 模型 URL |
 
-生产模式缺 session/加密 key、OAuth App（或显式 `ALLOW_TOKEN_LOGIN_ONLY=true`）或
-SMTP 密码会拒绝启动。
+生产启动在 `buildApp()` 里 fail closed：缺 session/加密 key、缺 OAuth App（或显式
+`ALLOW_TOKEN_LOGIN_ONLY=true`）、缺 `METRICS_TOKEN`、`MAIL_TRANSPORT=smtp` 但没有
+`SMTP_PASS`、`RUNNER_MODE=flybot` 但没有 `PLATFORM_LLM_KEY`、设了 `DEV_LOGIN_LOGIN`，
+或 `NOTIFY_WEBHOOK_URL` / `PRODUCT_LOOP_WEBHOOK_URL` 不是绝对 `https:` URL，都会
+拒绝启动。
 
 ## 额度
 
 - 新用户初始 **1 元**。
 - 网关优先读 `x-litellm-response-cost`（USD），没有才按 token 估。
-- 剩余 = `quota_cny - used_usd * USD_CNY_RATE`。
+- 剩余 = `max(0, quota_cny - quota_used_usd * USD_CNY_RATE)`；标记为不限额度的账号
+  直接报出完整 `quota_cny`。
 - 归零：HTTP 402、`code: FLEDGE_QUOTA_EXHAUSTED`、设置链接、站内通知、每天最多
   一封邮件。
 - 用户配置了自己的模型后，网关直接代理，不再扣平台额度。
@@ -299,7 +337,8 @@ SMTP 密码会拒绝启动。
 - 用户模型 URL 做 SSRF 检查；公网必须 HTTPS。
 - `flg_` token 哈希保存、可撤销；任务结束/超时撤销任务 token。
 - 日志脱敏；不记录请求体。
-- 安全头（CSP、nosniff、frame deny、生产 HSTS）。
+- 安全头：每个响应都有 nosniff、referrer policy 和 frame deny；除 `/v1`、`/api/`
+  外的响应带 CSP；`BASE_URL` 是 `https:` 时发 HSTS。
 - 不 admin-merge、不绕 required check；用户 PR 默认不自动合并，只有 maintainer 显式开启后才允许。
 
 漏洞请私信，见 [SECURITY.md](SECURITY.md)；完整模型见 [docs/security.md](docs/security.md)。
@@ -315,6 +354,8 @@ SMTP 密码会拒绝启动。
 ## API
 
 - 浏览器路由、任务凭据/回调：[docs/api.md](docs/api.md)。
+- 带 token 认证的 API v1（`GET /api/v1/jobs`、`GET /api/auth/me`），OpenAPI 3.1
+  契约发布在 `GET /api/v1/openapi.json`。
 - 模型网关：`${BASE_URL}/v1`，用 `flg_` token 认证。示例：
 
 ```sh
@@ -328,31 +369,41 @@ curl http://localhost:8080/v1/chat/completions \
 
 ```sh
 npm run check        # lint + typecheck + tests + build
-npm test             # 完整 node:test 套件（650+ 测试，假 GitHub/模型/SMTP）
+npm test             # 完整 node:test 套件（500+ 文件、约 5000 个测试，假 GitHub/模型/SMTP）
 npm run dev          # watch
 npm run db:backup
 ```
 
-测试用内存 SQLite 和本地假服务，不需要网络。CI 在 Node 22/24 跑同样的命令，
-并构建 Docker、审计生产依赖、检查 changelog fragment、计算风险等级。聚合
-required check 是 **`ci-ok`**。
+测试用内存 SQLite 和本地假服务，不需要网络（PostgreSQL 契约套件单独跑：
+`npm run test:postgres` 需要真实数据库）。CI 把 lint、typecheck、测试和 build 拆成
+独立 job——测试在 Node 24 上跑一遍，再在 Node 22 上带覆盖率跑一遍——并构建、扫描、
+冒烟运行 Docker 镜像，审计依赖，检查 changelog fragment，计算风险等级。required
+check 是 **`ci-ok`**（由默认分支上的 `ci-ok-publish.yml` 发布；run 内聚合叫
+`ci-ok-head`）、**`review-gate`** 和 **`pr-lint`**。
 
 ### 项目结构
 
 | 路径 | 作用 |
 |---|---|
-| `src/app.ts`, `src/index.ts` | Fastify 路由、启动 |
-| `src/config.ts`, `src/db.ts` | 环境变量、SQLite schema/Store |
-| `src/auth/`, `src/users/` | OAuth、session、审批 |
-| `src/repos/` | GitHub API、token 校验 |
-| `src/jobs/` | 任务队列、Mock/FlyBot runner |
-| `src/gateway/` | 模型网关、额度、SSRF |
+| `src/app.ts`, `src/index.ts`, `src/worker.ts` | Fastify 路由、启动、任务 worker 入口 |
+| `src/config.ts` | 环境变量加载与生产启动门禁 |
+| `src/db.ts`, `src/db/`, `src/store.ts` | `Store` 与 schema；dialect 端口、SQLite/PostgreSQL 适配、users facade、调度 lease |
+| `src/auth/`, `src/users/` | OAuth、session、审批、试用 |
+| `src/repos/` | `SourceProvider` 端口后的 GitHub API 客户端、token 校验 |
+| `src/jobs/` | 任务队列、派发、lease、回调、Mock/FlyBot runner |
+| `src/flybot/`, `src/gates/`, `src/releases/` | 每仓库工作区、gate 计划、发布流程 |
+| `src/gateway/` | 模型网关、额度、SSRF、模型回退 |
+| `src/schedules/`, `src/strategy/`, `src/notifications/`, `src/management/` | 调度内核、strategy bundle、通知 outbox、管理回执 |
+| `src/identity/`, `src/metrics/`, `src/actions/`, `src/feedback/` | 能力与服务身份、成本与产品指标、证据接入、triage |
+| `src/lib/` | 公共库：secrets、审计链、健康、策略、脱敏、evolution |
+| `src/routes/`, `src/api/` | 类型化路由注册与 OpenAPI 3.1 契约 |
 | `src/email/` | Console/SMTP mailer、模板 |
 | `src/views/`, `public/` | 服务端 UI、静态资源 |
+| `src/i18n.ts`, `src/rules.ts`, `src/version.ts` | 翻译、仓库规则与技能、版本 |
 | `bridge/` | FlyBot 主机上的 bridge |
 | `test/` | 单元/集成测试 |
 | `deploy/` | systemd、nginx 样例 |
-| `docs/` | 架构、API、部署、额度、安全、工作流 |
+| `docs/` | 架构、API、部署、额度、安全、工作流、路线图、决策 |
 
 ## 工作流
 
@@ -367,6 +418,8 @@ issue → claim → worktree → 红测试 → 修 → gates → PR
 - [LESSONS.md](LESSONS.md)：日期化教训，≥3 天 promote。
 - [docs/code-standards.md](docs/code-standards.md)：Verifier 诚实、评审格式、合并规则。
 - [docs/autonomous-dev.md](docs/autonomous-dev.md)：维护、claim、release。
+- [docs/evolution.md](docs/evolution.md)：evolution run 契约：数据集归属、egress、
+  resume 语义、失败模式。
 
 风险等级从 diff 计算（`node scripts/risk-gate.mjs --base origin/main`），
 不看标签。T0/T1 绿 `ci-ok` 即入队；T2/T3 需要同一 tip 的 PASS，且必须有真
@@ -377,11 +430,12 @@ issue → claim → worktree → 红测试 → 修 → gates → PR
 | 版本 | 重点 |
 |---|---|
 | `v0.1`–`v0.3` | 登录与审批、多仓库接入、额度网关、每仓库 FlyBot 团队、角色、工作项、计划先行、tip 审核、发布自动化 |
-| `v0.4` | 可恢复 attempt 与 lease fencing、决策暂停、strategy bundle、调度 occurrence、通知 outbox、`GET /api/v1/jobs`、仓库规则/技能、分层预算、flight-deck 控制台（`v0.4.5` 已发布） |
+| `v0.4` | 可恢复 attempt 与 lease fencing、决策暂停、strategy bundle、调度 occurrence（含暂停/恢复/立即运行）、通知 outbox、`GET /api/v1/jobs`、仓库规则/技能、分层预算、flight-deck 控制台（`0.4.x` 系列，`v0.4.0`–`v0.4.5`） |
 | `v0.5.0` | Owner 授权的累积 `0.4.1`–`0.4.5` 变更与 roadmap 发布（2026-11-23） |
-| `v0.5.x` | 地基焕新：把四个单体拆到有边界的模块、架构门禁、dialect 端口、lease/慢查询/数据库维护可见性、审计哈希链、发布故障矩阵（#1224–#1236） |
-| `v0.6` | Owner 闭环与开放：命令面板、跨设备偏好、i18n/a11y 门禁、`SourceProvider` 与 `AgentRunner` 端口、OpenAPI 3.1（#1237–#1243） |
-| `v1.0` | Postgres 与 worker pool（#387）、第二 source provider 与运行时、T3 第二独立身份、merge queue 与签名、审计保留、外部评审 |
+| `v0.5.x` | 地基焕新：把四个单体拆到有边界的模块、架构门禁、dialect 端口、lease/慢查询/数据库维护可见性、审计哈希链、发布故障矩阵（#1224–#1236）、OpenAPI 3.1 契约（#1243）、visual matrix 里的 axe a11y 门禁（#1240） |
+| `v0.6` | Owner 闭环与开放：跨设备偏好、worker 入口与按库调度 lease、审计链尾锚点、无需密钥的发布校验。仍未完成：`AgentRunner` 端口（#1242）、i18n 门禁（#1239，只有脚本，没有接入 CI） |
+| `v0.7` | 命令面板（#1237）、`SourceProvider` 端口（#1241）、任务 replay、携带 stage gate / 合并方式 / 预算的策略文档、不跑任务的策略检查、users/identity facade（#1224） |
+| `v1.0` | Postgres store 与 worker pool（#387——适配器、schema 和迁移器已存在，store 仍拒绝 `DATABASE_URL`）、第二 source provider 与运行时、T3 第二独立身份、merge queue 与签名、审计保留、外部评审 |
 
 完整列表、工作流、退出标准和开放问题见 [docs/roadmap.md](docs/roadmap.md)。
 
@@ -391,7 +445,8 @@ issue → claim → worktree → 红测试 → 修 → gates → PR
 不会。任务只创建分支和一个 PR；Fledge 不推 `main`，默认不合并；只有 maintainer 显式开启自动合并后才可能合并。
 
 **GitHub token 存在哪？**
-AES-256-GCM 加密，密钥是 `TOKEN_ENCRYPTION_KEY`；只在任务运行时解密，页面不回显。
+AES-256-GCM 加密，密钥是 `TOKEN_ENCRYPTION_KEY`；只在进程内解密（GitHub 调用、
+仓库 token 解析、工作区 bridge token），页面不回显。
 
 **1 元额度用完了怎么办？**
 网关返回 402，UI 提示你配置自己的模型 API；配置后任务继续跑，不再扣平台额度。
@@ -400,14 +455,19 @@ AES-256-GCM 加密，密钥是 `TOKEN_ENCRYPTION_KEY`；只在任务运行时解
 是，Apache-2.0。`fledge.hugoxk.online` 是同一份代码 + 运维方的 OAuth App 和 bridge。
 
 **能自托管吗？**
-能。Docker 或 `npm start` + GitHub OAuth App + SMTP + FlyBot bridge，见
+能。Docker 或 `npm start` + GitHub OAuth App（或 `ALLOW_TOKEN_LOGIN_ONLY=true`）
++ SMTP + `METRICS_TOKEN` + 可选的 FlyBot bridge；一个 SQLite 文件只跑一个实例，见
 [docs/deploy.md](docs/deploy.md)。
 
 **支持 GitLab 吗？**
-v0.3 不支持。GitHub 客户端隔离在 `src/repos/`，第二个 provider 在路线图上。
+还不支持：GitHub 是唯一的 source provider。客户端已经站在 `SourceProvider` 端口
+（`src/repos/source.ts`）后面，第二个 provider 在路线图上。
 
 **为什么用 `node:sqlite`？**
-避免小服务引入原生构建依赖。封装只有 `src/db.ts` 一个文件，以后换 Postgres 很局部。
+避免小服务引入原生构建依赖。驱动在一个 dialect 端口（`src/db/dialect.ts`）后面，
+有 SQLite 适配器和 PostgreSQL 兄弟实现，`db/postgres/` 里已经有 schema 和迁移，
+所以换库是换 store 而不是重写——不过持有 `Store` 和 schema 的 `src/db.ts` 仍然
+很大，并且有体积门禁。
 
 ## 贡献
 
