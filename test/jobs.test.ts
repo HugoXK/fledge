@@ -5542,3 +5542,51 @@ test('the digest names the closed worker gate for a saved schedule instead of it
     }
   }
 })
+
+
+// #1882: an unmappable compare used to read as `status: unknown, aheadBy: 0`,
+// and `temporalDelta` only reports `complete: false` when the read throws — so
+// the goal said the range had been read while the compare had not.
+test('#1882 an unmappable compare is recorded as an incomplete delta, not a complete read', async () => {
+  const github = await startFakeServer((request, response) => {
+    const path = request.url ?? ''
+    if (path.includes('/compare/')) return json(response, 200, { message: 'Not Found' })
+    if (path.includes('/pulls?state=open')) return json(response, 200, [])
+    if (path.includes('/commits/')) return json(response, 200, { sha: TEMPORAL_PREVIOUS_SHA, commit: { committer: { date: '2026-11-10T00:00:00Z' } } })
+    if (path.includes('/pulls?state=closed')) return json(response, 200, [])
+    if (path.includes('/branches/')) return json(response, 200, { name: 'main', commit: { sha: 'base-sha-now' } })
+    if (path.includes('/contents/')) return json(response, 200, [])
+    return json(response, 404, { message: 'Not Found' })
+  })
+  const config = testConfig({ github: { ...testConfig().github, apiBase: github.url } })
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, config, { name: 'flybot', async run() { return { status: 'running' } } }, new MemoryMailer())
+  try {
+    const user = makeUser(store, { login: 'temporal-partial', status: 'approved' })
+    const repo = temporalRepo(store, user.id, 'repo_temporal_partial', config.tokenEncryptionKey)
+    const previous = store.createJob({
+      id: 'job_temporal_partial_prev',
+      repoId: repo.id,
+      userId: user.id,
+      trigger: 'manual',
+      goal: 'previous run',
+      callbackHash: 'h',
+      platformTokenHash: '',
+      baseSha: TEMPORAL_PREVIOUS_SHA,
+      createdAt: '2026-11-10T00:00:00.000Z',
+    })
+    store.updateJob(previous.id, { status: 'succeeded', finished_at: '2026-11-10T00:05:00.000Z' })
+
+    const result = await jobs.enqueue(repo, 'manual', 'Fix it', 'iterate', {})
+    assert.equal(result.ok, true, result.error ?? 'enqueue failed')
+    const job = store.getJob(result.job!.id)!
+    const delta = JSON.parse(job.temporal_json ?? 'null') as { status: string; aheadBy: number; complete: boolean }
+    assert.equal(delta.complete, false, 'an unreadable compare was recorded as a complete delta')
+    assert.equal(delta.status, 'unknown')
+    assert.equal(delta.aheadBy, 0)
+    assert.match(job.goal, /delta unavailable \(partial\)/, 'the goal did not say the delta was partial')
+  } finally {
+    store.close()
+    await github.close()
+  }
+})

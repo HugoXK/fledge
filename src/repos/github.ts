@@ -6,7 +6,7 @@ import type { MergedPullRequest } from '../lib/duplicates.js'
 import { GithubError } from './githubError.js'
 import { incompleteTagList, pullUrlOf, requireCheckRunEntry, requireDirectoryEntry, requireInstallationEntry, requireMergedPullRequestEntry, requireMergedPullRequestSinceEntry, requireOpenPullRequestEntry, requirePullRequestFileEntry, requireRecentCommitEntry, requireReviewEntry, requireTagEntry, requireWorkflowJobEntry, requireWorkflowRunEntry } from './listEntries.js'
 import { COLLECT_PAGES_CAP, apiUrlFor, collectPages, walkStep } from './githubPages.js'
-import { mapAnnotatedTagSha, mapBranchProtection, mapCommitMeta, mapCompareReleaseRange, mapContentAtRef, mapIssueClosed, mapRelease, mapRepo, mapRepoFileContent, mapWorkflowRun, requireCreatedPullRequestPayload, requireCreatedTagRef, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
+import { mapAnnotatedTagSha, mapBranchProtection, mapCommitMeta, mapComparePayload, mapCompareReleaseRange, mapContentAtRef, mapIssueClosed, mapPullRequestPayload, mapRelease, mapRepo, mapRepoFileContent, mapWorkflowRun, requireCreatedPullRequestPayload, requireCreatedTagRef, type GithubRepoPayload, type ReleasePayload, type WorkflowRunListPayload } from './payloads.js'
 import type { SourceProvider } from './source.js'
 export { GithubError } from './githubError.js'
 
@@ -511,42 +511,13 @@ export class GithubClient implements SourceProvider {
   }
 
   async getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo> {
-    const pr = await this.request<{
-      number: number
-      html_url: string
-      title: string
-      state: string
-      head: { ref: string; sha: string }
-      base: { ref: string }
-      user?: { login?: string } | null
-      mergeable: boolean | null
-      mergeable_state: string
-      draft: boolean
-      merged: boolean
-      merge_commit_sha?: string | null
-      changed_files?: number
-      body?: string | null
-    }>(
+    const pr = await this.request<unknown>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`,
     )
-    return {
-      number: pr.number,
-      url: pr.html_url,
-      title: pr.title,
-      state: pr.state,
-      head: pr.head.ref,
-      base: pr.base.ref,
-      headSha: pr.head.sha,
-      ...(typeof pr.user?.login === 'string' ? { author: pr.user.login } : {}),
-      mergeable: pr.mergeable,
-      mergeableState: pr.mergeable_state,
-      draft: pr.draft,
-      merged: pr.merged,
-      ...(typeof pr.merge_commit_sha === 'string' ? { mergeCommitSha: pr.merge_commit_sha } : {}),
-      changedFiles: Number(pr.changed_files ?? 0),
-      body: typeof pr.body === 'string' ? pr.body : '',
-    }
+    // #1881: a 2xx that is not a mapped pull request is a refusal, not a crash
+    // on `head.ref` and not a guessed `false` for `draft`/`merged`.
+    return mapPullRequestPayload(pr, owner, name, number)
   }
 
   // #1728: the two reads the pre-merge check trusts are walked with the same
@@ -948,11 +919,13 @@ export class GithubClient implements SourceProvider {
   }
 
   async compareCommits(owner: string, name: string, base: string, head: string): Promise<{ status: string; aheadBy: number }> {
-    const result = await this.request<{ status?: string; ahead_by?: number }>(
+    const result = await this.request<unknown>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     )
-    return { status: result.status ?? 'unknown', aheadBy: result.ahead_by ?? 0 }
+    // #1882: an unmappable compare is a refusal; `temporalDelta` turns the throw
+    // into `complete: false` instead of reporting the range as read whole.
+    return mapComparePayload(result, base, head)
   }
 
   // #546 slice 3: the same compare endpoint, read for its contents. `totalCommits`

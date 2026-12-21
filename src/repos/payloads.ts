@@ -2,7 +2,7 @@
 // Kept apart from the transport so an endpoint's mapping can be read on its own.
 import { sha256Hex } from '../lib/secrets.js'
 import { GithubError } from './githubError.js'
-import type { GithubReleaseInfo, RepoInfo, WorkflowRunInfo } from './github.js'
+import type { GithubReleaseInfo, PullRequestInfo, RepoInfo, WorkflowRunInfo } from './github.js'
 
 function plainRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
@@ -144,7 +144,82 @@ export function mapRepoFileContent(value: unknown, path: string, ref: string): s
   if (raw === null || (raw.type !== undefined && raw.type !== 'file') || typeof raw.content !== 'string') {
     throw new GithubError(500, `file ${path} at ${ref} could not be mapped; refusing to read an unreadable body as a missing file`, 'unmappable')
   }
+  // #1879: over 1 MiB the contents API answers `encoding:"none"` with an empty
+  // `content`. That is "this read got no bytes", not an empty file.
+  const size = Number(raw.size ?? 0)
+  if (raw.encoding !== 'base64' && Number.isFinite(size) && size > 0) {
+    throw new GithubError(500, `${path} is ${String(size)} bytes; the contents API returned no base64 content`, 'unmappable')
+  }
   return Buffer.from(raw.content, 'base64').toString('utf8')
+}
+
+// #1881: the transport type does not validate the runtime shape, and this body
+// is dereferenced field by field by callers that treat a `GithubError` as a
+// refusal and a `TypeError` as a crash. A body missing `head`/`base`, a string
+// field, or the required `draft`/`merged` booleans is a failed read here; a
+// missing `draft` is refused rather than guessed `false`.
+export function mapPullRequestPayload(value: unknown, owner: string, name: string, number: number): PullRequestInfo {
+  const raw = plainRecord(value)
+  const head = raw === null ? null : plainRecord(raw.head)
+  const base = raw === null ? null : plainRecord(raw.base)
+  const user = raw === null ? null : plainRecord(raw.user)
+  const prNumber = raw?.number
+  const htmlUrl = raw?.html_url
+  const title = raw?.title
+  const state = raw?.state
+  const headRef = head?.ref
+  const headSha = head?.sha
+  const baseRef = base?.ref
+  const mergeable = raw?.mergeable
+  const draft = raw?.draft
+  const merged = raw?.merged
+  if (
+    raw === null
+    || typeof prNumber !== 'number' || !Number.isInteger(prNumber) || prNumber <= 0
+    || typeof htmlUrl !== 'string' || typeof title !== 'string' || typeof state !== 'string'
+    || !nonEmptyString(headRef) || !nonEmptyString(headSha) || !nonEmptyString(baseRef)
+    || !(mergeable === null || typeof mergeable === 'boolean')
+    || typeof draft !== 'boolean' || typeof merged !== 'boolean'
+  ) {
+    throw new GithubError(500, `pull request ${owner}/${name}#${String(number)} could not be mapped; refusing to answer from a short read`, 'unmappable')
+  }
+  const login = user?.login
+  const mergeCommitSha = raw.merge_commit_sha
+  const changedFiles = raw.changed_files
+  return {
+    number: prNumber,
+    url: htmlUrl,
+    title,
+    state,
+    head: headRef,
+    base: baseRef,
+    headSha,
+    ...(typeof login === 'string' ? { author: login } : {}),
+    mergeable: mergeable as boolean | null,
+    mergeableState: typeof raw.mergeable_state === 'string' ? raw.mergeable_state : '',
+    draft: draft as boolean,
+    merged: merged as boolean,
+    ...(typeof mergeCommitSha === 'string' ? { mergeCommitSha } : {}),
+    changedFiles: Number(changedFiles ?? 0),
+    body: typeof raw.body === 'string' ? raw.body : '',
+  }
+}
+
+// #1882: GitHub's compare status is one of four values, so `unknown` was the
+// client's word for "this body did not map"; `ahead_by` is always present on a
+// real answer. Anything else is a failed read, and `temporalDelta`'s catch
+// turns the throw into `complete: false`.
+export function mapComparePayload(value: unknown, base: string, head: string): { status: string; aheadBy: number } {
+  const raw = plainRecord(value)
+  const status = raw?.status
+  const aheadBy = raw?.ahead_by
+  if (
+    (status !== 'ahead' && status !== 'behind' && status !== 'diverged' && status !== 'identical')
+    || typeof aheadBy !== 'number' || !Number.isInteger(aheadBy) || aheadBy < 0
+  ) {
+    throw new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to answer from a short read`, 'unmappable')
+  }
+  return { status, aheadBy }
 }
 
 export function mapAnnotatedTagSha(value: unknown, tag: string): string {
@@ -208,13 +283,18 @@ export function mapContentAtRef(
   const unreadable = (): GithubError => new GithubError(500, `file ${path} at ${ref} could not be mapped; refusing to read an unreadable file body as an empty file`, 'unmappable')
   const rawContent = record.content
   if (typeof rawContent !== 'string') throw unreadable()
-  const encoding = record.encoding
-  if (encoding !== undefined && encoding !== 'base64') throw unreadable()
-  const content = encoding === 'base64' ? Buffer.from(rawContent, 'base64').toString('utf8') : rawContent
   const rawSha = record.sha
   if (rawSha !== undefined && (typeof rawSha !== 'string' || rawSha === '')) throw unreadable()
   const rawSize = record.size
   if (rawSize !== undefined && (typeof rawSize !== 'number' || !Number.isSafeInteger(rawSize) || rawSize < 0)) throw unreadable()
+  const encoding = record.encoding
+  if (encoding !== undefined && encoding !== 'base64') {
+    // #1879: a big file's `encoding:"none"` is a failed read, not empty content;
+    // a real zero-byte file still maps to empty content below.
+    if ((rawSize ?? 0) > 0) throw new GithubError(500, `${path} is ${String(rawSize)} bytes; the contents API returned no base64 content`, 'unmappable')
+    if (rawContent !== '') throw unreadable()
+  }
+  const content = encoding === 'base64' ? Buffer.from(rawContent, 'base64').toString('utf8') : rawContent
   return {
     type: 'file',
     sha: rawSha === undefined ? sha256Hex(content) : rawSha,

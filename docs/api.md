@@ -1414,9 +1414,25 @@ string `sha`, and `createTagRef` requires a `ref` equal to the requested ref
 and rethrows its `unmappable` refusal instead of returning `{ ok: false }`
 (#2045); and `issueIsClosed` accepts only `state: 'open' | 'closed'` (#2046).
 
+Four more reads refuse a 2xx body they cannot map instead of answering a smaller
+one (#1878–#1882). `installationRepos` throws `could not be mapped` when a
+repository page carries no `repositories` array rather than ending the walk on
+an empty page, so an installation that holds repositories is never answered as
+`[]`; `total_count` stays optional because the length-based stop is the contract
+for a page that omits it. `getRepoFile` and `getContentAtRef` refuse an
+`encoding` other than `base64` with a non-zero `size` — the shape GitHub uses for
+a file over 1 MiB — with `<path> is <size> bytes; the contents API returned no
+base64 content` instead of decoding it to empty content; a real zero-byte file
+still reads as empty. `getPullRequest` throws `could not be mapped` when
+`head`/`base`, the required strings or the `mergeable`/`draft`/`merged` shapes
+are missing or wrong, so a truncated body is a refusal instead of a `TypeError`
+or a guessed `false`. `compareCommits` throws `could not be mapped` when `status`
+is not one of the four compare values or `ahead_by` is not a non-negative
+integer, so `temporalDelta` records the delta as partial rather than complete.
+
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
 `could not be mapped` throw site in `src/repos/github.ts`,
-`src/repos/listEntries.ts` and `src/repos/payloads.ts` (37 sites total), `'http'`
+`src/repos/listEntries.ts` and `src/repos/payloads.ts` (39 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`
