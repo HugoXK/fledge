@@ -175,6 +175,20 @@ function runRelease(dir: string, args: string[] = [PLANNED, '--date', PLANNED_DA
   return spawnSync(process.execPath, [SCRIPT, 'release', ...args], { cwd: dir, encoding: 'utf8' })
 }
 
+// #2123: `release.yml` exports RELEASE_TAG at job level, so the suite's
+// children inherit the runner's real tag. `scripts/version.mjs` reads it (with
+// GITHUB_REF_NAME as the fallback) and compares it with the tree it checks, so
+// the v0.7.0 publish run failed its own gate: this fixture names 1.2.2, the
+// runner named v0.7.0, and `check` went red inside the release job only - CI
+// never sets the variable. The child judges the fixture tree alone; a caller
+// that wants to prove a tag passes its own `RELEASE_TAG`.
+function versionEnv(env: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const child: NodeJS.ProcessEnv = { ...process.env }
+  delete child.RELEASE_TAG
+  delete child.GITHUB_REF_NAME
+  return { ...child, ...env }
+}
+
 test('a release that cannot rewrite a README status line writes nothing', () => {
   const dir = fixture()
   try {
@@ -194,7 +208,7 @@ test('a release that cannot rewrite a README status line writes nothing', () => 
         'changelog.d/ and the version files must be byte-identical after a refusal',
     )
 
-    const version = spawnSync(process.execPath, [VERSION_SCRIPT, 'check'], { cwd: dir, encoding: 'utf8' })
+    const version = spawnSync(process.execPath, [VERSION_SCRIPT, 'check'], { cwd: dir, encoding: 'utf8', env: versionEnv() })
     assert.equal(version.status, 0, `scripts/version.mjs check is red after the refusal: ${version.stderr}`)
     assert.match(version.stdout, /version: 1\.2\.2 ok/, 'the tree still names the release it started from')
 
@@ -206,6 +220,34 @@ test('a release that cannot rewrite a README status line writes nothing', () => 
       /no fragments to release/,
       'the rerun fell into the destroyed-directory path instead of naming the file it cannot rewrite',
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the version check a refused release leaves behind is hermetic to the runner tag variables', () => {
+  // #2123: the v0.7.0 publish run failed at the spawn in the test above. The
+  // release job exports RELEASE_TAG at job level, `scripts/version.mjs` reads
+  // it (with GITHUB_REF_NAME as the fallback), and a child that inherits the
+  // ambient environment compares the runner's real tag with this fixture's
+  // 1.2.2 and goes red - only inside a publish run, the one environment CI
+  // never reproduces. The runner's tag variables must not reach the child: the
+  // check judges the fixture tree alone.
+  const dir = fixture()
+  try {
+    const saved = { tag: process.env.RELEASE_TAG, refName: process.env.GITHUB_REF_NAME }
+    process.env.RELEASE_TAG = `v${PLANNED}`
+    process.env.GITHUB_REF_NAME = `v${PLANNED}`
+    try {
+      const version = spawnSync(process.execPath, [VERSION_SCRIPT, 'check'], { cwd: dir, encoding: 'utf8', env: versionEnv() })
+      assert.equal(version.status, 0, `the runner's tag variables reddened the fixture: ${version.stderr}`)
+      assert.match(version.stdout, /version: 1\.2\.2 ok/, 'the check judged the runner, not the tree')
+    } finally {
+      if (saved.tag === undefined) delete process.env.RELEASE_TAG
+      else process.env.RELEASE_TAG = saved.tag
+      if (saved.refName === undefined) delete process.env.GITHUB_REF_NAME
+      else process.env.GITHUB_REF_NAME = saved.refName
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
