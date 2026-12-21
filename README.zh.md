@@ -354,8 +354,9 @@ node bridge/flybot-bridge.mjs
 ## API
 
 - 浏览器路由、任务凭据/回调：[docs/api.md](docs/api.md)。
-- 带 token 认证的 API v1（`GET /api/v1/jobs`、`GET /api/auth/me`），OpenAPI 3.1
-  契约发布在 `GET /api/v1/openapi.json`。
+- 带 token 认证的 API v1（`GET /api/v1/jobs`），OpenAPI 3.1 契约发布在
+  `GET /api/v1/openapi.json`；`GET /api/auth/me` 是走 session 的身份路由，不属于
+  token API。
 - 模型网关：`${BASE_URL}/v1`，用 `flg_` token 认证。示例：
 
 ```sh

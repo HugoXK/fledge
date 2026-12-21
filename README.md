@@ -395,8 +395,9 @@ is in [docs/security.md](docs/security.md).
 
 - Browser routes and the job credential/callback endpoints:
   [docs/api.md](docs/api.md).
-- A token-authenticated API v1 (`GET /api/v1/jobs`, `GET /api/auth/me`) with a
-  published OpenAPI 3.1 contract at `GET /api/v1/openapi.json`.
+- A token-authenticated API v1 (`GET /api/v1/jobs`) with a published OpenAPI
+  3.1 contract at `GET /api/v1/openapi.json`; `GET /api/auth/me` is the
+  session-authenticated identity route and is not part of the token API.
 - Model gateway: OpenAI-compatible at `${BASE_URL}/v1`; authenticate with a
   `flg_` token. Example:
 
