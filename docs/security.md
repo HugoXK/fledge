@@ -1014,7 +1014,9 @@ checked like any other server-side request:
   `198.51.100.0/24`, `203.0.113.0/24`) and benchmarking (`198.18.0.0/15`)
   ranges, IPv6 `::1`, ULA (`fc00::/7`), link-local (`fe80::/10`), documentation
   (`2001:db8::/32`), discard-only (`100::/64`) and benchmarking (`2001:2::/48`)
-  prefixes, and IPv4-mapped private and reserved addresses are refused.
+  prefixes, IPv4-mapped private and reserved addresses, and IPv6 forms embedding
+  a private or reserved IPv4 address (6to4 `2002::/16`, Teredo `2001:0::/32`,
+  NAT64 `64:ff9b::/96`, IPv4-translated `::ffff:0:0/96`) are refused.
 - Redirects are followed manually, at most five, and every target is resolved
   and checked again before the next request. A redirect from one origin to
   another drops the bearer secret, so a public target cannot forward it onward.
@@ -1043,7 +1045,13 @@ User model base URLs are validated before saving and re-validated on every call,
   model form. This is an explicit trust decision: the gateway host must be able
   to reach that address.
 - Without the opt-in, IP literals in private/loopback/link-local ranges are
-  rejected and hostnames are resolved and every answer checked.
+  rejected and hostnames are resolved and every answer checked. IPv6 forms that
+  embed an IPv4 address — IPv4-mapped `::ffff:a.b.c.d`, IPv4-compatible
+  `::a.b.c.d`, 6to4 `2002::/16`, Teredo `2001:0::/32`, NAT64 `64:ff9b::/96` and
+  IPv4-translated `::ffff:0:0/96` — are refused when the embedded IPv4 is in a
+  private, loopback or reserved range; public embedded addresses stay allowed.
+  The save-time and use-time checks share this classifier, so a literal and a
+  DNS answer are judged by the same rule.
 - Creating and editing a provider use the same derivation. With
   `ALLOW_PRIVATE_MODEL_URLS=true`, a saved private base URL stays accepted on
   update even when the form checkbox is not posted; a per-user
@@ -1064,9 +1072,11 @@ User model base URLs are validated before saving and re-validated on every call,
 - Credentials in the URL are rejected.
 - Model connection keys are encrypted with the platform key and never rendered;
   a repository can only select connections owned by the same user.
-- A model is saved only after a successful 1-token test from Fledge. A failed
-  test returns an error and nothing is saved; the gateway host must be able to
-  reach the address.
+- A model is saved only after a successful 1-token test from Fledge. The test
+  requires a 2xx response that is a parseable JSON object with a non-empty
+  `choices` array; HTML, plain text, JSON scalars or arrays and objects without
+  a non-empty `choices` array fail the test and save nothing — no model row and
+  no provider update. The gateway host must be able to reach the address.
 - Fledge-managed bridge and per-instance gateway tokens can be rotated with
   `scripts/rotate-instance-tokens.mjs`; the GitHub development PAT is outside
   Fledge and must be rotated in GitHub settings.

@@ -185,6 +185,9 @@ test('the use-time guard refuses the whole blocked set, including mixed answers'
     '::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254',
     '2001:db8::1', '100::1', '2001:2::1', '::ffff:203.0.113.10',
     'fc00::1', 'fd12:3456:789a::1', 'fe80::1', '::',
+    // #2086: embedded IPv4 forms.
+    '2002:7f00:1::', '2002:a00:1::', '64:ff9b::7f00:1', '::ffff:0:7f00:1',
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2',
   ]
   for (const address of blocked) {
     await assert.rejects(
@@ -237,4 +240,44 @@ test('#1967: the classifier refuses protocol, documentation, benchmark and reser
   for (const address of ['93.184.216.34', '8.8.8.8', '192.0.1.1', '198.20.0.1', '2001:db9::1', '2001:2:1::1', '100:0:0:1::1']) {
     assert.equal(isBlockedIpAddress(address), false, `${address} must stay public`)
   }
+})
+
+test('#2086 IPv6 forms embedding a private or loopback IPv4 are refused at use time', async () => {
+  const blocked = [
+    '2002:7f00:1::',
+    '2002:a00:1::',
+    '64:ff9b::7f00:1',
+    '::ffff:0:7f00:1',
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+  ]
+  for (const address of blocked) {
+    assert.equal(isBlockedIpAddress(address), true, `${address} must be blocked`)
+    await assert.rejects(
+      () => resolveSafeModelUrl('https://rebind.example/v1', false, async () => [{ address, family: 6 }]),
+      (error: unknown) => error instanceof Error && /内网/.test(error.message),
+      `the use-time guard must refuse ${address}`,
+    )
+  }
+  const publicEmbedded = [
+    '2002:0808:0808::',
+    '64:ff9b::808:808',
+    '::ffff:0:808:808',
+    '2001:0:4136:e378:8000:63bf:f7f7:f7f7',
+  ]
+  for (const address of publicEmbedded) {
+    assert.equal(isBlockedIpAddress(address), false, `${address} must stay public`)
+    const allowed = await resolveSafeModelUrl('https://rebind.example/v1', false, async () => [{ address, family: 6 }])
+    assert.deepEqual(allowed.addresses, [{ address, family: 6 }])
+  }
+
+  await assert.rejects(
+    () => resolveSafeModelUrl('https://[2002:7f00:1::]/v1', false),
+    (error: unknown) => error instanceof Error && /内网/.test(error.message),
+    'an IP literal with an embedded loopback IPv4 is refused without opt-in',
+  )
+  const literalAllowed = await resolveSafeModelUrl('https://[2002:7f00:1::]/v1', true)
+  assert.deepEqual(literalAllowed.addresses, [{ address: '2002:7f00:1::', family: 6 }])
+
+  const hostAllowed = await resolveSafeModelUrl('https://rebind.example/v1', true, async () => [{ address: '2002:7f00:1::', family: 6 }])
+  assert.deepEqual(hostAllowed.addresses, [{ address: '2002:7f00:1::', family: 6 }])
 })

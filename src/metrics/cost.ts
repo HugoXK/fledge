@@ -41,14 +41,19 @@ export type PriceTable = Map<string, ModelPrice>
 
 /**
  * A count or a price is a finite JSON number >= 0; a numeric string is the one
- * tolerated spelling. `Number()` alone would coerce `null`, booleans and `""`,
- * which turns an absent count into a measured zero and a malformed price into a
- * real one (#1724).
+ * tolerated spelling and only when it is decimal. `Number()` alone would coerce
+ * `null`, booleans and `""` into 0 and `"0x10"`/`"0b10"`/`"0o10"` into real
+ * numbers, which turns an absent count into a measured zero and a malformed
+ * price into a real one (#1724, #2084).
  */
+const DECIMAL_NUMBER = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
+
 function nonNegativeNumber(value: unknown): number | null {
-  if (typeof value !== 'number' && typeof value !== 'string') return null
-  if (typeof value === 'string' && value.trim() === '') return null
-  const n = Number(value)
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed === '' || !DECIMAL_NUMBER.test(trimmed)) return null
+  const n = Number(trimmed)
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 

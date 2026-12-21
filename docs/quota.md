@@ -53,6 +53,13 @@ threshold changes the checklist advice only; it never changes quota accounting.
    reason, and the gateway logs one error at startup instead of charging the
    fallback rate.
 
+   Price entries and usage token counts accept only a finite non-negative JSON
+   number or a decimal numeric string (optional surrounding whitespace, digits
+   with an optional fraction and scientific exponent). Hex, octal and binary
+   spellings (`0x10`, `0o10`, `0b10`), empty or whitespace strings, non-finite
+   values and strings with trailing junk (`0.2abc`) are malformed: the price
+   entry is dropped, and the token count is treated as missing.
+
 Every ledger row records the **snapshot** it was charged at — model, currency
 and the three per-token prices — so changing the table never rewrites history.
 A cached token is a subset of the input tokens and is charged at the cached
@@ -91,6 +98,16 @@ writes one `cost_known = 0` row whose `meta` names `provider_response_too_large`
 its audit entry and its job event, one ERROR `chat` span, and the client gets a
 `502` with `provider_response_too_large`; no success row is written. The
 streaming path is forwarded chunk by chunk and has no such ceiling (#1876).
+
+A non-stream 2xx response whose body is not a parseable JSON object (HTML,
+plain text, JSON scalars, arrays or `null`) is also refused as an attempt
+(#2087): it writes exactly one `cost_known = 0` row whose `meta` names
+`provider_bad_response`, its audit entry and its job event, one ERROR `chat`
+span, and the client gets a `502` with `provider_bad_response` instead of the
+upstream body or its `content-type`. A valid JSON object without `usage` is
+still forwarded and recorded as `no_usage` under the existing rule; the
+streaming, truncated (`body_truncated`), oversize and non-2xx paths are
+unchanged.
 
 Provider-controlled response headers are not forwarded: the gateway copies only
 `content-type` to the client and adds its own `x-fledge-*` quota headers, so a
@@ -350,8 +367,10 @@ configured, because `POST` refuses an unset key with `503`
 `{"object":"list","data":[]}` instead of advertising a model it cannot call
 (#1895).
 
-Adding a model performs a 1-token test from Fledge. A failed test is an error and
-nothing is saved. A provider can be edited after re-testing every existing model,
+Adding a model performs a 1-token test from Fledge. The test succeeds only when
+the provider answers 2xx with a parseable JSON object whose `choices` is a
+non-empty array; HTML, plain text, JSON scalars or arrays, and objects without a
+non-empty `choices` array fail the test. A failed test is an error and nothing is saved. A provider can be edited after re-testing every existing model,
 and "Discover models" reads `/v1/models` and bulk-adds only the models that pass
 the test. HTTP/private addresses require `ALLOW_PRIVATE_MODEL_URLS`, a
 per-user `allow_private_models` flag set by a superadmin, or the superadmin
