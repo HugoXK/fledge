@@ -15,8 +15,10 @@ durable execution (LangSmith/Langfuse, OpenTelemetry, Temporal/DBOS):
 4. evidence-first review (diff, tests, CI, risk, cost);
 5. isolation, secret brokering, budgets and audit.
 
-**Current release: `v0.5.0` (2026-11-23).** This page is current as of
-2026-11-23. It is a plan, not a promise: a bullet is not an `agent-ready` issue
+**Current release: `v0.7.0` (2026-12-12).** The plan sections below were written
+for the `v0.5.x` and `v0.6` series and have not been rewritten since 2026-11-23,
+so several of their items have already shipped; `CHANGELOG.md` is the record of
+what did. It is a plan, not a promise: a bullet is not an `agent-ready` issue
 until it has a card with expected behaviour, scope and a red test (see
 [How a roadmap item becomes work](#how-a-roadmap-item-becomes-work)).
 
@@ -71,7 +73,7 @@ The loop is measured by product metrics, not vanity counts
 - release-to-deploy lead time and deploy drift;
 - how often a human has to rescue a run.
 
-## v0.5.x — foundation renewal (in progress)
+## v0.5.x — foundation renewal (shipped from `0.5.1`; the plan text below is kept as written)
 
 **Goal:** make the next ten features cheaper and the next ten incidents rarer.
 The tree is now 65 tables, 174 routes and four files between 5.5k and 8.7k
