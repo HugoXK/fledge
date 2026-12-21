@@ -59,12 +59,14 @@ function parseIpv6(address: string): number[] | null {
   return [...parsed.slice(0, left.length), ...Array<number>(zeros).fill(0), ...parsed.slice(left.length)]
 }
 
+function ipv4FromGroups(high: number, low: number): string {
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`
+}
+
 function mappedIpv4(groups: number[]): string | null {
   if (groups.length !== 8) return null
   if (groups.slice(0, 5).some((group) => group !== 0) || groups[5] !== 0xffff) return null
-  const high = groups[6] ?? 0
-  const low = groups[7] ?? 0
-  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`
+  return ipv4FromGroups(groups[6] ?? 0, groups[7] ?? 0)
 }
 
 export function isBlockedIpAddress(address: string): boolean {
@@ -75,15 +77,37 @@ export function isBlockedIpAddress(address: string): boolean {
   if (groups === null) return false
   const mapped = mappedIpv4(groups)
   if (mapped !== null) return isBlockedIpv4(mapped)
-  if (groups.every((group) => group === 0)) return true
-  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true
-  if (groups.slice(0, 6).every((group) => group === 0)) {
-    const compatible = `${(groups[6] ?? 0) >> 8}.${(groups[6] ?? 0) & 0xff}.${(groups[7] ?? 0) >> 8}.${(groups[7] ?? 0) & 0xff}`
-    return isBlockedIpv4(compatible)
-  }
   const first = groups[0] ?? 0
   const second = groups[1] ?? 0
   const third = groups[2] ?? 0
+  // #2086: refuse IPv6 forms that embed an IPv4 address when that embedded
+  // address is private, loopback or reserved.
+  if (first === 0x2002) {
+    // 6to4: 2002:<ipv4 high>:<ipv4 low>::/48.
+    if (isBlockedIpv4(ipv4FromGroups(second, third))) return true
+  }
+  if (first === 0x2001 && second === 0) {
+    // Teredo (RFC 4380): server IPv4 in groups 2..3; client IPv4 is the last
+    // 32 bits bitwise-inverted.
+    if (isBlockedIpv4(ipv4FromGroups(third, groups[3] ?? 0))) return true
+    const clientHigh = (~(groups[6] ?? 0)) & 0xffff
+    const clientLow = (~(groups[7] ?? 0)) & 0xffff
+    if (isBlockedIpv4(ipv4FromGroups(clientHigh, clientLow))) return true
+  }
+  if (first === 0x0064 && second === 0xff9b && groups.slice(2, 6).every((group) => group === 0)) {
+    // NAT64: 64:ff9b::/96.
+    if (isBlockedIpv4(ipv4FromGroups(groups[6] ?? 0, groups[7] ?? 0))) return true
+  }
+  if (groups.slice(0, 4).every((group) => group === 0) && groups[4] === 0xffff && groups[5] === 0) {
+    // IPv4-translated: ::ffff:0:0/96.
+    if (isBlockedIpv4(ipv4FromGroups(groups[6] ?? 0, groups[7] ?? 0))) return true
+  }
+  if (groups.every((group) => group === 0)) return true
+  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true
+  if (groups.slice(0, 6).every((group) => group === 0)) {
+    const compatible = ipv4FromGroups(groups[6] ?? 0, groups[7] ?? 0)
+    return isBlockedIpv4(compatible)
+  }
   return (
     (first & 0xfe00) === 0xfc00 ||
     (first & 0xffc0) === 0xfe80 ||

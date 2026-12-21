@@ -288,6 +288,12 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       }
     }
     const body = (request.body ?? {}) as ChatBody
+    // #2085: a non-boolean `stream` used to fall into the non-streaming branch
+    // while the original value was forwarded upstream. Refuse it before model
+    // resolution, pricing or any upstream call.
+    if (body.stream !== undefined && typeof body.stream !== 'boolean') {
+      return reply.code(400).send({ error: { type: 'invalid_request', message: 'The stream field must be a boolean.' } })
+    }
     const requestedModel = typeof body.model === 'string' ? body.model : undefined
     const repoModel = auth.token.repo_id === null || requestedModel === undefined ? undefined : store.providerModelForRun(auth.token.repo_id, requestedModel)
     // #1896: a token without a repository resolves body.model against the user's
@@ -616,17 +622,27 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       return reply.code(502).send({ error: { type: 'provider_response_too_large', message: 'The model provider response exceeded the gateway limit.' } })
     }
     const text = Buffer.concat(chunks).toString('utf8')
-    let usage: unknown = null
-    try {
-      const parsed = JSON.parse(text) as { usage?: unknown }
-      usage = parsed.usage ?? null
-    } catch {}
     if (truncated) {
       const charge = finishCost(null, 'body_truncated')
       finishModelSpan('ERROR', { provider, responseModel, charge, response: null }, 'body truncated')
       return reply.code(502).send({ error: { type: 'provider_error', message: 'The model provider stopped responding mid-answer.' } })
     }
     if (upstream.status >= 200 && upstream.status < 300) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        parsed = undefined
+      }
+      const isObject = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      if (!isObject) {
+        // #2087: a non-stream 2xx that is not a JSON object is an upstream
+        // failure, not a successful answer to forward.
+        const charge = finishCost(null, 'provider_bad_response')
+        finishModelSpan('ERROR', { provider, responseModel, charge, response: null }, 'provider bad response')
+        return reply.code(502).send({ error: { type: 'provider_bad_response', message: 'The model provider returned a response that is not a JSON object.' } })
+      }
+      const usage = (parsed as { usage?: unknown }).usage ?? null
       const charge = finishCost(usage)
       // The body is materialised here, so the exact bytes can be hashed; the text
       // itself never reaches an attribute.

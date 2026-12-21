@@ -1182,6 +1182,15 @@ curl http://localhost:8080/v1/chat/completions \
   -d '{"model":"your-model","messages":[{"role":"user","content":"hi"}],"max_tokens":64}'
 ```
 
+`stream` is an optional boolean. When omitted or `false` the response is a
+non-streaming JSON answer; when `true` the gateway returns server-sent events.
+Any other type (`"true"`, `"false"`, `1`, `0`, `null`, an object or an array) is
+refused before model resolution or any upstream call with `400`:
+
+```json
+{"error":{"type":"invalid_request","message":"The stream field must be a boolean."}}
+```
+
 Response headers include:
 
 - `x-fledge-quota-remaining-cny`

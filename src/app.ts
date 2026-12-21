@@ -40,7 +40,7 @@ import { policyRouteHandlers } from './lib/policyRoutes.js'
 import { registerSettingsRoutes } from './routes/settings.js'
 import { registerGateway } from './gateway/gateway.js'
 import { normalizeProviderRegion } from './gateway/modelUrl.js'
-import { guardedModelRequest } from './lib/modelProviderGuard.js'
+import { assertModelCompletion, guardedModelRequest } from './lib/modelProviderGuard.js'
 import { assertSafeNotificationWebhook } from './lib/webhook.js'
 import { quotaView } from './gateway/quota.js'
 import { parseAttributionJson } from './lib/attribution.js'
@@ -550,9 +550,7 @@ async function testOwnModel(baseUrl: string, key: string, model: string, allowPr
     body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false }),
     timeoutMs: 20_000,
   })
-  if (response.status < 200 || response.status >= 300) {
-    throw new Error(`模型服务返回 HTTP ${response.status}：${response.body.slice(0, 200)}`)
-  }
+  assertModelCompletion(response.status, response.body)
 }
 
 // A pending applicant whose newest approval-mail attempt failed and whose

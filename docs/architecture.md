@@ -2913,7 +2913,10 @@ an encrypted key and an optional private/HTTP flag, and can hold multiple models
 the user then sees the private-URL checkbox and must still pass the connection
 test. A repository selects which provider models it may use and which is default
 (`repo_model_selection`). Adding a model runs a 1-token test
-from Fledge and is refused on failure. Model IDs are trimmed and capped at 120
+from Fledge and is refused on failure; the test accepts only a 2xx parseable
+JSON object carrying a non-empty `choices` array, so HTML, plain text, scalar or
+array JSON, or an object without `choices` fails and saves no model or provider
+change. Model IDs are trimmed and capped at 120
 characters; bulk add rejects an empty ID or more than 100 distinct selections
 instead of silently dropping selections, and stores the normalized IDs. A
 provider can be edited only after every existing model passes the new URL/key

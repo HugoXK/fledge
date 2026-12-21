@@ -753,3 +753,50 @@ test('#1733 a good entry beside a dropped one keeps the filter and the price', a
     await dropped.close()
   }
 })
+
+// #2084: Number() coerces prefixed strings, so a hex/binary/octal price was a
+// much larger real price and a hex token count was billed as a real count.
+test('#2084 non-decimal strings are malformed in price entries and token counts', () => {
+  const shape = (price: unknown) => JSON.stringify([{ model: 'platform-model', currency: 'USD', inputPerToken: price, outputPerToken: price, cachedInputPerToken: price }])
+  for (const bad of ['0x10', '0b10', '0o10', 'Infinity', 'NaN', '0.2abc', ' ', '\t', '1e400']) {
+    assert.equal(parsePriceTable(shape(bad)).size, 0, `${JSON.stringify(bad)} is not a decimal price`)
+  }
+  const hexTable = parsePriceTable('[{"model":"hex-model","currency":"USD","inputPerToken":"0x10","outputPerToken":2,"cachedInputPerToken":0}]')
+  assert.equal(hexTable.has('hex-model'), false, 'a hex price entry is dropped')
+
+  for (const [value, expected] of [['0', 0], ['16', 16], [' 0.5 ', 0.5], ['1e3', 1000]] as const) {
+    const accepted = parsePriceTable(shape(value))
+    assert.equal(accepted.get('platform-model')?.inputPerToken, expected, `${JSON.stringify(value)} stays a valid decimal price`)
+  }
+  for (const value of [0, 0.000002]) {
+    assert.equal(parsePriceTable(shape(value)).get('platform-model')?.inputPerToken, value, 'a JSON number stays accepted')
+  }
+
+  const decimal = parsePriceTable(JSON.stringify([
+    { model: 'decimal-model', currency: 'USD', inputPerToken: 1, outputPerToken: 1, cachedInputPerToken: 0 },
+  ]))
+  assert.deepEqual(requestCost({ prompt_tokens: '0x10', completion_tokens: '0b10' }, 'decimal-model', decimal), {
+    known: false,
+    model: 'decimal-model',
+    reason: 'no_tokens',
+  })
+  const decimalStrings = requestCost({ prompt_tokens: '16', completion_tokens: '2' }, 'decimal-model', decimal)
+  assert.equal(decimalStrings.known, true)
+  if (decimalStrings.known) assert.equal(decimalStrings.amount, 18)
+
+  assert.deepEqual(requestCost({ prompt_tokens: '0x10', total_tokens: '18' }, 'decimal-model', decimal), {
+    known: false,
+    model: 'decimal-model',
+    reason: 'no_tokens',
+  })
+  const ignoredCached = requestCost({
+    prompt_tokens: 16,
+    completion_tokens: 2,
+    prompt_tokens_details: { cached_tokens: '0x10' },
+  }, 'decimal-model', decimal)
+  assert.equal(ignoredCached.known, true)
+  if (ignoredCached.known) {
+    assert.equal(ignoredCached.tokens.cached, 0, 'a hex cached count is ignored')
+    assert.equal(ignoredCached.amount, 18)
+  }
+})

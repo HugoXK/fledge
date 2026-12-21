@@ -132,3 +132,25 @@ export async function guardedModelRequest(
   }
   return response
 }
+
+// #2088: a connection test accepts only a 2xx JSON object carrying a non-empty
+// choices array, so HTML, scalars, arrays or a missing choices list save
+// nothing.
+export function assertModelCompletion(status: number, body: string): void {
+  if (status < 200 || status >= 300) {
+    throw new Error(`模型服务返回 HTTP ${status}：${body.slice(0, 200)}`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    throw new Error('模型服务返回不可解析的响应')
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('模型服务返回不可解析的响应')
+  }
+  const choices = (parsed as { choices?: unknown }).choices
+  if (!Array.isArray(choices) || choices.length === 0) {
+    throw new Error('模型服务返回不可解析的响应：choices 必须是非空数组')
+  }
+}
