@@ -49,22 +49,22 @@
     "lint:update": "node scripts/lint-warnings.mjs --update"
   },
   "dependencies": {
-    "@fastify/cookie": "^11.1.5",
+    "@fastify/cookie": "^11.1.6",
     "@fastify/formbody": "^9.0.2",
     "@fastify/rate-limit": "11.3.0",
     "@fastify/static": "^11.0.0",
-    "fastify": "^5.12.9",
-    "nodemailer": "^10.6.6",
+    "fastify": "^5.12.10",
+    "nodemailer": "^10.6.7",
     "pg": "^8.23.1"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
-    "oxlint": "^1.97.0",
-    "playwright": "^1.66.0",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "oxlint": "^1.98.0",
+    "playwright": "^1.66.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "glob": "^14.0.2"
