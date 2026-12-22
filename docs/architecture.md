@@ -2779,7 +2779,11 @@ bound: a person is never counted, a third-party review bot may cause one fix per
 pull request whichever head it reviewed, and the platform's own reviewer (the
 installation's `<app slug>[bot]` account) may cause `max_revisions` at one head —
 three by default, overridable per repository with the setting
-`repo:<id>:max_revisions`. The existing fingerprint dedupe answers before the
+`repo:<id>:max_revisions`. The override accepts only a positive canonical
+decimal integer, ignoring leading and trailing whitespace; a blank, zero,
+negative, fractional, exponent, signed, radix-prefixed, trailing-garbage or
+otherwise unreadable value falls back to the default of three. The existing
+fingerprint dedupe answers before the
 budget, so a repeated request never spends it; the count follows the fix that
 actually starts, so a request parked behind a running job counts when it is
 replayed rather than when it parks, and several updates merged into one job

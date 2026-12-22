@@ -133,6 +133,32 @@ test('a repository can lower its own revision limit', async () => {
   }
 })
 
+test('an unreadable repository revision limit falls back to the default three', async () => {
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, testConfig(), RUNNER, new MemoryMailer())
+  try {
+    for (const [id, setting, digit] of [['repo_hex_limit', '0x2', 'e'], ['repo_exp_limit', '1e1', 'f']] as const) {
+      const repo = repoFor(store, id)
+      store.setSetting(`repo:${repo.id}:max_revisions`, setting)
+      const prUrl = `https://github.com/o/${id}/pull/11`
+      for (const reason of ['one', 'two', 'three']) {
+        const result = await jobs.followUp(repo, {
+          prUrl, branch: 'fledge/limit-fallback', reason, headSha: head(digit), reviewAuthor: 'reviewer',
+        })
+        assert.equal(result.ok, true, `${setting}: ${reason} must start a fix under the default limit`)
+        finish(store, result.job?.id)
+      }
+      const over = await jobs.followUp(repo, {
+        prUrl, branch: 'fledge/limit-fallback', reason: 'fourth', headSha: head(digit), reviewAuthor: 'reviewer',
+      })
+      assert.equal(over.ok, false, `${setting} must not raise the limit above three`)
+      assert.equal(over.code, 'REVISION_BUDGET')
+    }
+  } finally {
+    store.close()
+  }
+})
+
 test('the existing fingerprint dedupe still refuses before the budget counts', async () => {
   const store = new Store(':memory:')
   const jobs = new Jobs(store, testConfig(), RUNNER, new MemoryMailer())
@@ -164,11 +190,17 @@ test('the rule refuses exactly at the ceiling and never counts a person', () => 
   assert.equal(decideRevision({ author: 'bot', used: 1, limit: 3 }).allow, false)
   assert.equal(decideRevision({ author: 'reviewer', used: 2, limit: 3 }).allow, true)
   assert.equal(decideRevision({ author: 'reviewer', used: 3, limit: 3 }).allow, false)
-  // A limit that is not a positive integer falls back to the default instead of
-  // disabling the budget.
+  // A limit that is not a positive canonical decimal integer falls back to the
+  // default instead of disabling or widening the budget.
   assert.equal(parseMaxRevisions('0'), DEFAULT_MAX_REVISIONS)
   assert.equal(parseMaxRevisions('nonsense'), DEFAULT_MAX_REVISIONS)
   assert.equal(parseMaxRevisions('1'), 1)
+  assert.equal(parseMaxRevisions('003'), 3)
+  assert.equal(parseMaxRevisions(' 4 '), 4)
+  assert.equal(parseMaxRevisions(undefined), DEFAULT_MAX_REVISIONS)
+  for (const value of ['', '   ', '-1', '+2', '2.5', '3.0', '1e1', '0x5', '0b11', '0o7', '4x', '1 2', '999999999999999999999']) {
+    assert.equal(parseMaxRevisions(value), DEFAULT_MAX_REVISIONS, `${JSON.stringify(value)} must be unreadable`)
+  }
 })
 
 test('the bot counter is per pull request and the reviewer counter is per head', () => {
