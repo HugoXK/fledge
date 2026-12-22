@@ -29,7 +29,7 @@ through a signed bridge; the agent writes a failing test, makes the smallest
 correct fix, opens one pull request, and reports back. Fledge never pushes to the
 default branch, does not merge by default, and never runs a user repository itself.
 
-> **Status:** `v0.7.0` is the latest release (2026-12-12). The hosted instance is
+> **Status:** `v0.7.1` is the latest release (2026-12-22). The hosted instance is
 > <https://fledge.hugoxk.online/>; it is deployed separately from a release, and
 > `GET /healthz` names the version it actually runs.
 > A release is *planned* every Friday at 20:00 Asia/Shanghai (12:00 UTC, with a
