@@ -59,7 +59,24 @@ a mount or a network:
   filter really is loaded (`Seccomp: 2`) rather than replacing the profile with a
   weaker hand-written one.
 - **PID, CPU and memory ceilings** stay as they were, which is what keeps one
-  tenant from starving the host.
+  tenant from starving the host. The guard requires exactly one positive
+  `--pids-limit`, `--memory` and `--cpus` and refuses duplicate or non-positive
+  values, so a later argument edit cannot remove them. It counts the Docker CLI
+  aliases too: `--memory` and `-m` in detached, `=` and attached forms, and
+  `--network` and `--net` in space and `=` forms, so an alias cannot add a second
+  ceiling or a second network. A single-dash Docker shorthand cluster is scanned
+  left to right; only the safe booleans `d`, `i` and `t` may precede a
+  value-taking `-m` or `-v`, which consumes the rest of the cluster or the next
+  argument (`-dm 0`, `-dm=0`, `-dm0`, `-itm 0`, `-dv /etc:/host`). Any other
+  shorthand in a cluster (`-em 0`, `-x`) is ambiguous and refused, while the
+  exact standalone `-d`, `-p`, `-e` and `-v` stay legal and `-e`/`-p` values are
+  never parsed as flags. The guard accepts only its single detached
+  `-v dataDir:/data` bind and refuses every clustered or attached `-v` spelling.
+- **Guard rejects widening.** `assertContainerBoundary` also refuses any added
+  `--pid`, `--ipc`, `--uts` or `--cgroupns` namespace option, a second
+  `--network` or `--net` alias, the host network, `--volumes-from`, and a missing
+  `--security-opt no-new-privileges`, so a future argument edit fails in
+  `npm test` before it starts a container.
 
 `npm run isolation:check` starts a throwaway container with exactly those
 arguments and asserts each fact from inside it: the root refuses a write, the
