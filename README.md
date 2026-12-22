@@ -34,10 +34,10 @@ default branch, does not merge by default, and never runs a user repository itse
 > `GET /healthz` names the version it actually runs.
 > A release is *planned* every Friday at 20:00 Asia/Shanghai (12:00 UTC, with a
 > 13:00 UTC catch-up), and only when the release rule is met: at least 10 merged
-> pull requests since the last tag, 5 of them features, one `changelog.d/`
-> fragment and a green `ci-ok` on `main`. The tag and the published image follow
-> a person's merge of that pull request. The first release of a UTC week bumps
-> the minor; a later release in the same week bumps the patch.
+> pull requests since the last published tag, 5 of them features, one
+> `changelog.d/` fragment and a green `ci-ok` on `main`. The tag and the published
+> image follow a person's merge of that pull request. The first release of a UTC
+> week bumps the minor; a later release in the same week bumps the patch.
 > Login is GitHub OAuth; the hosted instance has the token-login fallback
 > disabled. Documentation is at <https://docs.fledge.hugoxk.online/>; the project
 > homepage and guide are at <https://hugoxk.online/fledge/>.
@@ -162,7 +162,7 @@ own improvements. See [docs/decisions/0001-name.md](docs/decisions/0001-name.md)
 - **Stage gates**: plan → confirm → apply. A confirmed plan is the one place Fledge writes into your repository, and every write is recorded.
 - **CODEOWNERS review routing**: a `CODEOWNERS` match becomes a review packet and a persisted routing decision, and the recorded owner is load-bearing at merge time.
 - **Budget scopes**: job, repository and principal budgets, each with an `alert`, `pause` or `cancel` action when a job goes over.
-- **Mechanical releases**: the weekly workflow plans the next version, pushes one `release/v<version>` branch and opens one mechanical pull request — only when at least 10 pull requests merged since the last tag, 5 of them are features, at least one `changelog.d/` fragment exists and `ci-ok` is green on `main`. The first release of a UTC week bumps the minor; later releases in that week bump the patch. After a person merges it, the tag job creates the annotated tag and dispatches the publish run; the release image carries an SBOM and a build-provenance attestation.
+- **Mechanical releases**: the weekly workflow plans the next version, pushes one `release/v<version>` branch and opens one mechanical pull request — only when at least 10 pull requests merged since the last published tag, 5 of them are features, at least one `changelog.d/` fragment exists and `ci-ok` is green on `main`. The first release of a UTC week bumps the minor; later releases in that week bump the patch. After a person merges it, the tag job creates the annotated tag and dispatches the publish run; the release image carries an SBOM and a build-provenance attestation.
 - **Duplicate-work preflight**: before an iterate job opens a branch, it checks the upstream open PRs and refuses work already covered by an open pull request.
 - **Repository releases**: release readiness, tagging, draft-note analysis and a compare range for each connected repository, all from the repository page.
 

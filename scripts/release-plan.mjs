@@ -71,11 +71,13 @@ function isReleasePr(pr) {
 }
 
 // mergedAt is authoritative, so a PR whose timestamp cannot be read is dropped
-// once a tag time is known rather than counted: fewer counted merges can only
-// make a release less likely.
-function windowOf(prs, lastTagCommittedAt) {
-  if (lastTagCommittedAt === undefined || lastTagCommittedAt === null) return prs
-  const threshold = Date.parse(lastTagCommittedAt)
+// once a window start is known rather than counted: fewer counted merges can
+// only make a release less likely. `windowFrom` is separate from the newest
+// tag's commit time: when the newest tag is recorded abandoned, the changes that
+// release carries past already landed before it (#2134).
+function windowOf(prs, windowFrom) {
+  if (windowFrom === undefined || windowFrom === null) return prs
+  const threshold = Date.parse(windowFrom)
   if (Number.isNaN(threshold)) return []
   return prs.filter((pr) => {
     const at = Date.parse(pr?.mergedAt)
@@ -113,6 +115,7 @@ export function planRelease(input) {
     supersededTags,
     crossCheck,
     lastTagCommittedAt,
+    windowFrom,
     releaseAt,
     publishRuns,
     now,
@@ -134,7 +137,7 @@ export function planRelease(input) {
   // The ledger records `supersededBy`; without it every future release would
   // claim v0.5.1 and v0.6.0 forever.
   const superseded = new Set(Array.isArray(supersededTags) ? supersededTags.map(String) : [])
-  const windowed = windowOf(Array.isArray(prs) ? prs : [], lastTagCommittedAt)
+  const windowed = windowOf(Array.isArray(prs) ? prs : [], windowFrom ?? lastTagCommittedAt)
 
   // One PR is one merge even if the API page set repeats it.
   const byNumber = new Map()

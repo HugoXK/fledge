@@ -302,6 +302,89 @@ test('an abandoned tag that a later release already shipped is not carried past 
   assert.deepEqual(plan.supersedes, [], 'the ledger keeps the evidence, but the next body must not claim them')
 })
 
+// #2134: an abandoned tag consumes its version but did not ship. Counting from
+// its commit made the release that carries its changes past count only what
+// landed since the failure, so the features already waiting for that release
+// vanished. The count window starts at the newest tag with a GitHub Release; the
+// refusal still reads the newest tag.
+const ABANDONED_WINDOW: Partial<ReleasePlanInput> = {
+  lastTag: 'v0.7.0',
+  packageVersion: '0.7.0',
+  existingTags: ['v0.6.2', 'v0.7.0'],
+  publishedTags: ['v0.6.2'],
+  abandonedTags: ['v0.7.0'],
+  lastTagCommittedAt: '2026-12-15T14:51:00Z',
+  releaseAt: '2026-12-18T12:00:00Z',
+  prs: [
+    ...[1, 2, 3, 4, 5].map((number) => merged(number, `feat: thing ${number}`, [], '2026-12-10T00:00:00Z')),
+    ...[6, 7, 8, 9, 10].map((number) => merged(number, `fix: thing ${number}`, [], '2026-12-11T00:00:00Z')),
+    ...[11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((number) => merged(number, `fix: thing ${number}`, [], '2026-12-16T00:00:00Z')),
+  ],
+}
+
+test('an abandoned newest tag counts from the last published tag', () => {
+  const plan = planRelease(input({ ...ABANDONED_WINDOW, windowFrom: '2026-12-04T20:07:54Z' }))
+  assert.equal(plan.total, 20, 'the five features before the abandoned tag are counted again')
+  assert.equal(plan.features, 5)
+  assert.equal(plan.shouldRelease, true, 'the release that carries v0.7.0 past now sees its features')
+  assert.equal(plan.nextVersion, '0.7.1')
+  assert.equal(plan.bump, 'patch')
+  assert.deepEqual(plan.supersedes, ['v0.7.0'], 'the abandoned tag is still named')
+  assert.equal(plan.reason, 'ok')
+})
+
+test('without a window start, the abandoned tag still bounds the count', () => {
+  const plan = planRelease(input(ABANDONED_WINDOW))
+  assert.equal(plan.total, 10)
+  assert.equal(plan.features, 0)
+  assert.equal(plan.shouldRelease, false)
+  assert.equal(plan.reason, 'not-enough-features')
+})
+
+test('a published newest tag keeps counting from its own commit', () => {
+  const plan = planRelease(input({
+    lastTag: 'v0.6.2',
+    packageVersion: '0.6.2',
+    existingTags: ['v0.6.1', 'v0.6.2'],
+    publishedTags: ['v0.6.1', 'v0.6.2'],
+    abandonedTags: [],
+    lastTagCommittedAt: '2026-12-04T20:07:54Z',
+    prs: [
+      merged(1, 'feat: before the tag', [], '2026-12-04T20:00:00Z'),
+      ...[2, 3, 4, 5, 6].map((number) => merged(number, `feat: thing ${number}`, [], '2026-12-10T00:00:00Z')),
+      ...[7, 8, 9, 10, 11].map((number) => merged(number, `fix: thing ${number}`, [], '2026-12-11T00:00:00Z')),
+    ],
+  }))
+  assert.equal(plan.total, 10)
+  assert.equal(plan.features, 5)
+  assert.equal(plan.shouldRelease, true)
+})
+
+test('a window start does not bypass an unpublished newest tag', () => {
+  const plan = planRelease(input({
+    ...ABANDONED_WINDOW,
+    abandonedTags: [],
+    windowFrom: '2026-12-04T20:07:54Z',
+    prs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => merged(number, `feat: thing ${number}`, [], '2026-12-16T00:00:00Z')),
+  }))
+  assert.equal(plan.shouldRelease, false)
+  assert.match(plan.reason, /^unreleased-tag: v0\.7\.0 /)
+})
+
+test('an abandoned newest tag with no published tag fails closed', () => {
+  const plan = planRelease(input({
+    ...ABANDONED_WINDOW,
+    publishedTags: [],
+    existingTags: ['v0.7.0'],
+    windowFrom: '',
+    prs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => merged(number, `feat: thing ${number}`, [], '2026-12-16T00:00:00Z')),
+  }))
+  assert.equal(plan.total, 0, 'no published tag means no window to count from')
+  assert.equal(plan.features, 0)
+  assert.equal(plan.shouldRelease, false)
+  assert.equal(plan.reason, 'not-enough-prs')
+})
+
 test('the plan is pure: the same input twice gives the same output and the input is not mutated', () => {
   const source = input({ prs: [feat(1), feat(2), feat(3), feat(4), feat(5), fix(6), fix(7), fix(8), fix(9), fix(10)] })
   const snapshot = JSON.stringify(source)
@@ -342,6 +425,17 @@ test('a tag whose publish run is in flight reads as publishing, not as a broken 
     'the plan is green and names the publish it is waiting on',
   )
   assert.doesNotMatch(plan.reason, /^unreleased-tag/, 'the false refusal is gone from the plan job it went red in')
+})
+
+test('a window start does not bypass an in-flight publish on the newest tag', () => {
+  const plan = planRelease(input({
+    ...V062_SHAPE,
+    windowFrom: '2026-11-01T00:00:00Z',
+    now: '2026-12-04T20:08:07Z',
+    publishRuns: [{ tag: 'v0.6.2', status: 'in_progress', createdAt: '2026-12-04T20:07:54Z' }],
+  }))
+  assert.equal(plan.shouldRelease, false)
+  assert.match(plan.reason, /^publishing-tag: v0\.6\.2 /)
 })
 
 test('a queued publish run is in flight too', () => {

@@ -23,6 +23,13 @@ Two readers consume this file:
   Release exists minutes later. A finished run that produced no Release, or no
   run at all, keeps the refusal: that is the broken chain this must still catch.
   The window keeps a hung run from turning the guard off for good.
+
+  The count window is the newest tag that carries a GitHub Release. When the
+  newest tag is recorded abandoned, the planner still reads that tag for the
+  refusal and still names it in `supersedes`, but counts merged pull requests and
+  features from the newest published tag below it; counting from the abandoned
+  tag's own commit would drop the changes that release carries past (#2134). If
+  no published tag exists below it, the window is empty and the plan fails closed.
 - `scripts/lib/release-tag.mjs` answers `skip` for an abandoned tag, so the
   weekly tag job stops re-dispatching a publish that cannot succeed.
 

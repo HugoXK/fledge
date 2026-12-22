@@ -29,6 +29,10 @@ const tagsJson = arg('--tags-json', '[]')
 const state = buildState({
   lastTag: arg('--tag', ''),
   lastTagCommittedAt: arg('--tag-time', ''),
+  // #2134: omitted when the newest tag is the window; an explicit empty string
+  // means the newest tag is abandoned and no published tag exists to count from.
+  windowFrom: arg('--window-from'),
+  windowTag: arg('--window-tag'),
   packageVersion: arg('--version', ''),
   fragments: arg('--fragments', '0'),
   tags: JSON.parse(tagsJson),

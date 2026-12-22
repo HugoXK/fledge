@@ -35,6 +35,11 @@ export interface OrphanBranch {
 export interface ReleaseState {
   lastTag: string
   lastTagCommittedAt: string
+  /** Where the count window starts when the newest tag is abandoned (#2134). An
+   * empty string means no published tag exists and the plan must fail closed. */
+  windowFrom?: string
+  /** The published tag below the abandoned newest tag, for the summary. */
+  windowTag?: string
   packageVersion: string
   fragments: number
   tags: string[]
@@ -65,7 +70,16 @@ export declare function buildState(input: {
   openPages?: unknown
   checks?: unknown
   branches?: Array<ReleaseBranchEntry | string>
+  windowFrom?: string
+  windowTag?: string
 }): ReleaseState
+
+export declare function windowTagFor(input: {
+  lastTag?: string
+  tags?: string[]
+  publishedTags?: string[]
+  abandonedTags?: string[]
+}): string | undefined
 
 export declare function plannerInput(state: ReleaseState): {
   lastTag: string
@@ -75,4 +89,5 @@ export declare function plannerInput(state: ReleaseState): {
   openReleasePr: boolean
   existingTags: string[]
   lastTagCommittedAt: string
+  windowFrom?: string
 }

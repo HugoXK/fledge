@@ -8,6 +8,7 @@
 // shape is pinned instead of being grepped out of YAML.
 
 import { releaseIdentity } from './mechanical-release.mjs'
+import { compareVersions } from './release-version.mjs'
 
 export function flattenPages(value) {
   if (!Array.isArray(value)) return []
@@ -109,7 +110,32 @@ export function failedCheckNames(checks) {
     .filter((name) => name !== '')
 }
 
-export function buildState({ lastTag, lastTagCommittedAt, packageVersion, fragments, tags, dryRun, closedPages, openPages, checks, branches, openChecks = [] }) {
+// The count window is separate from the tag that decides whether the chain is
+// healthy. When the newest tag is recorded abandoned, the changes that release
+// will carry past landed before it; counting from its commit loses every feature
+// that was waiting for that release (#2134). The window starts at the highest
+// tag below it that carries a GitHub Release. An unpublished, non-abandoned
+// newest tag keeps the old window so the planner's refusal is unchanged. The
+// empty string is the caller's fail-closed signal when no published tag exists.
+export function windowTagFor({ lastTag, tags, publishedTags, abandonedTags }) {
+  const last = String(lastTag ?? '')
+  const lastVersion = /^v(\d+\.\d+\.\d+)$/.exec(last)?.[1]
+  if (lastVersion === undefined) return undefined
+
+  const published = new Set((Array.isArray(publishedTags) ? publishedTags : []).map(String))
+  const abandoned = new Set((Array.isArray(abandonedTags) ? abandonedTags : []).map(String))
+  if (!abandoned.has(last) || published.has(last)) return undefined
+
+  const below = (Array.isArray(tags) ? tags : [])
+    .map(String)
+    .map((tag) => ({ tag, version: /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1] }))
+    .filter((entry) => entry.version !== undefined && published.has(entry.tag))
+    .filter((entry) => compareVersions(entry.version, lastVersion) < 0)
+    .sort((a, b) => compareVersions(a.version, b.version))
+  return below.at(-1)?.tag ?? ''
+}
+
+export function buildState({ lastTag, lastTagCommittedAt, packageVersion, fragments, tags, dryRun, closedPages, openPages, checks, branches, openChecks = [], windowFrom, windowTag }) {
   const mergedPrs = flattenPages(closedPages)
     .filter((pr) => pr?.merged_at !== null && pr?.merged_at !== undefined)
     .sort((a, b) => mergedAt(a) - mergedAt(b))
@@ -144,6 +170,8 @@ export function buildState({ lastTag, lastTagCommittedAt, packageVersion, fragme
   return {
     lastTag: String(lastTag ?? ''),
     lastTagCommittedAt: String(lastTagCommittedAt ?? ''),
+    ...(typeof windowFrom === 'string' ? { windowFrom } : {}),
+    ...(typeof windowTag === 'string' ? { windowTag } : {}),
     packageVersion: String(packageVersion ?? ''),
     fragments: Number(fragments ?? 0),
     tags: Array.isArray(tags) ? tags.map(String) : [],
@@ -194,5 +222,6 @@ export function plannerInput(state) {
     openReleasePr: state?.openPr !== null && state?.openPr !== undefined,
     existingTags: Array.isArray(state?.tags) ? state.tags.map(String) : [],
     lastTagCommittedAt: String(state?.lastTagCommittedAt ?? ''),
+    ...(typeof state?.windowFrom === 'string' ? { windowFrom: state.windowFrom } : {}),
   }
 }
