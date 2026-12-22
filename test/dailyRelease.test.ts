@@ -464,6 +464,22 @@ test('#881: the planner is given the slot boundary, not the runner clock', () =>
   assert.doesNotMatch(planStep, /releaseAt: new Date\(\)\.toISOString\(\)/, 'the runner clock may not decide the slot or the week')
 })
 
+test('the count window starts at the last published tag when the newest tag is abandoned (#2134)', () => {
+  // A tag that was never published still consumes its version. Counting from
+  // its commit loses the features that were waiting for the release, so the
+  // workflow derives the count window from the highest published tag below it,
+  // while state keeps the newest tag for the refusal and the version.
+  const collect = between('      - name: Collect the state', '      - name: Plan')
+  assert.match(collect, /import \{ windowTagFor \} from "\.\/scripts\/lib\/release-state\.mjs"/)
+  assert.match(collect, /windowTagFor\(\{ lastTag: process\.env\.TAG/)
+  assert.match(collect, /commits\/\$\{WINDOW_TAG\}/, 'the selected tag time comes from the API, not the runner checkout')
+  assert.match(collect, /--window-from "\$WINDOW_FROM" --window-tag "\$WINDOW_TAG"/)
+  const plan = between('      - name: Plan', '      - name: Decide')
+  assert.match(plan, /state\.windowFrom === undefined/, 'a normal run still names the newest tag')
+  assert.match(plan, /state\.windowTag/, 'the published window tag is named in the summary')
+  assert.match(plan, /merged PRs since \$\{windowLabel\}/)
+})
+
 test('the state job names the ci-ok check in the request, so a busy tip cannot page it away', () => {
   // #567: `GET /commits/{sha}/check-runs?per_page=100` returns the newest 100
   // runs and `ci-ok` sits behind four comment-triggered runs per comment, so a

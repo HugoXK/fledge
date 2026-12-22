@@ -29,9 +29,15 @@ export interface ReleasePlanInput {
    * not carried past again. */
   supersededTags?: string[]
   crossCheck?: { logPrNumbers: number[] }
-  /** Commit time of lastTag. When given, older merges are excluded; optional
-   * because the issue's input shape leaves the windowing to the caller. */
+  /** Commit time of lastTag. Used for the next-version week and as the count
+   * window when `windowFrom` is omitted; optional because the issue's input
+   * shape leaves the windowing to the caller. */
   lastTagCommittedAt?: string
+  /** Commit time where the count window starts. The workflow supplies the newest
+   * published tag's time when the newest tag is abandoned (#2134), and an empty
+   * string when no published tag exists so the plan fails closed. Omit it to
+   * keep counting from `lastTagCommittedAt`. */
+  windowFrom?: string
   /** The nightly run time (ISO). With the last tag's commit time it decides
    * whether this is a patch release in the same ISO week or a new minor. */
   releaseAt?: string

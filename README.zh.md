@@ -31,7 +31,7 @@ bridge 把任务交给 FlyBot 代理；代理先写失败测试，做最小修�
 > <https://fledge.hugoxk.online/>；它与发布分开部署，`GET /healthz` 会报出它
 > 实际运行的版本。
 > 每周五 20:00 Asia/Shanghai（12:00 UTC，另有 13:00 UTC 补跑）**计划**一次发布，
-> 且只在满足发布规则时才开 PR：自上个 tag 起至少 10 个合并 PR、其中 5 个
+> 且只在满足发布规则时才开 PR：自上个已发布 tag 起至少 10 个合并 PR、其中 5 个
 > feature、至少 1 个 `changelog.d/` fragment、`main` 上 `ci-ok` 为绿。tag 和
 > 镜像在有人合并该 PR 之后才产生。UTC 周内第一次发布 bump minor，同周后续
 > 发布 bump patch。
@@ -141,7 +141,7 @@ Fledge 是幼鸟长齐飞羽、离巢试飞的那一刻——不是因为被推�
 - **Stage gate**：plan → confirm → apply。确认后的计划是 Fledge 唯一会写进你仓库的地方，每次写入都有记录。
 - **CODEOWNERS 评审路由**：`CODEOWNERS` 命中会生成评审包并落库一条路由决定，记录的 owner 在合并时是硬约束。
 - **预算作用域**：任务、仓库、主体三层预算，超预算时可 `alert`、`pause` 或 `cancel`。
-- **机械发布**：每周工作流计算下一版本、推一个 `release/v<version>` 分支并开一个机械发布 PR，且只在满足发布规则时才开：自上个 tag 起至少 10 个合并 PR、其中 5 个 feature、至少 1 个 `changelog.d/` fragment、`main` 上 `ci-ok` 为绿。UTC 周内第一次发布 bump minor，同周后续发布 bump patch。有人合并后，tag job 写 annotated tag 并触发 publish；发布镜像带 SBOM 和 build-provenance attestation。
+- **机械发布**：每周工作流计算下一版本、推一个 `release/v<version>` 分支并开一个机械发布 PR，且只在满足发布规则时才开：自上个已发布 tag 起至少 10 个合并 PR、其中 5 个 feature、至少 1 个 `changelog.d/` fragment、`main` 上 `ci-ok` 为绿。UTC 周内第一次发布 bump minor，同周后续发布 bump patch。有人合并后，tag job 写 annotated tag 并触发 publish；发布镜像带 SBOM 和 build-provenance attestation。
 - **重复工作 preflight**：iterate 任务开分支前会检查上游 open PR，已有 PR 覆盖时拒绝重复工作。
 - **仓库发布**：每个接入仓库在仓库页上做发布就绪检查、打 tag、生成发布说明草稿和对比范围。
 

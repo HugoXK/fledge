@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { buildState, latestConclusion, plannerInput } from '../scripts/lib/release-state.mjs'
+import { buildState, latestConclusion, plannerInput, windowTagFor } from '../scripts/lib/release-state.mjs'
 import { planRelease } from '../scripts/release-plan.mjs'
 import { decideDrive } from '../scripts/lib/release-drive.mjs'
 
@@ -430,6 +430,72 @@ test('nothing is reported about branches when there is no release branch at all'
   const state = orphanState({ branches: [{ name: 'main', commit: { sha: 'c'.repeat(40) } }] })
   assert.deepEqual(state.orphanBranches, [])
   assert.doesNotMatch(driveOrphan(state).reason, /orphan-branch/)
+})
+
+test('the window of an abandoned newest tag starts at the highest published tag below it', () => {
+  const args = {
+    lastTag: 'v0.7.0',
+    tags: ['v0.6.1', 'v0.6.2', 'v0.7.0', 'v0.8.0'],
+    publishedTags: ['v0.6.1', 'v0.6.2', 'v0.8.0'],
+    abandonedTags: ['v0.7.0'],
+  }
+  assert.equal(windowTagFor(args), 'v0.6.2', 'the highest published tag below the abandoned tag wins')
+  assert.equal(windowTagFor({ ...args, publishedTags: ['v0.6.2', 'v0.7.0', 'v0.8.0'] }), undefined, 'a published newest keeps its own window')
+  assert.equal(windowTagFor({ ...args, abandonedTags: [] }), undefined, 'an unpublished newest is a refusal, not a window')
+  assert.equal(windowTagFor({ ...args, publishedTags: [] }), '', 'no published tag fails closed')
+})
+
+test('the state projection carries an explicit window start, including the empty signal', () => {
+  const state = buildState({
+    lastTag: 'v0.7.0',
+    lastTagCommittedAt: '2026-12-15T14:51:00Z',
+    windowFrom: '2026-12-04T20:07:54Z',
+    windowTag: 'v0.6.2',
+    packageVersion: '0.7.0',
+    fragments: 1,
+    tags: ['v0.6.2', 'v0.7.0'],
+    closedPages: [],
+    openPages: [],
+    checks: [],
+  })
+  assert.equal(state.windowFrom, '2026-12-04T20:07:54Z')
+  assert.equal(state.windowTag, 'v0.6.2', 'the summary can name the published tag')
+  assert.equal(plannerInput(state).windowFrom, '2026-12-04T20:07:54Z', 'the planner sees the window start')
+
+  const noWindow = buildState({
+    lastTag: 'v0.6.2', lastTagCommittedAt: '2026-12-04T20:07:54Z', packageVersion: '0.6.2',
+    tags: ['v0.6.2'], closedPages: [], openPages: [], checks: [],
+  })
+  assert.equal('windowFrom' in plannerInput(noWindow), false, 'omitting the window leaves the fallback to lastTagCommittedAt intact')
+
+  const missing = buildState({
+    lastTag: 'v0.7.0', lastTagCommittedAt: '2026-12-15T14:51:00Z', windowFrom: '', windowTag: '',
+    packageVersion: '0.7.0', tags: ['v0.7.0'], closedPages: [], openPages: [], checks: [],
+  })
+  assert.equal(plannerInput(missing).windowFrom, '', 'an empty window is projected as empty, not dropped')
+})
+
+test('the state CLI wires the window arguments without inventing a missing one', async () => {
+  const tagged = JSON.parse(await runState([
+    '--tag', 'v0.7.0', '--tag-time', '2026-12-15T14:51:00Z',
+    '--window-from', '2026-12-04T20:07:54Z', '--window-tag', 'v0.6.2',
+    '--version', '0.7.0', '--tags-json', '["v0.6.2","v0.7.0"]',
+  ])) as { windowFrom?: string; windowTag?: string }
+  assert.equal(tagged.windowFrom, '2026-12-04T20:07:54Z')
+  assert.equal(tagged.windowTag, 'v0.6.2')
+
+  const missing = JSON.parse(await runState([
+    '--tag', 'v0.7.0', '--tag-time', '2026-12-15T14:51:00Z',
+    '--window-from', '', '--window-tag', '',
+    '--version', '0.7.0', '--tags-json', '["v0.7.0"]',
+  ])) as { windowFrom?: string }
+  assert.equal(missing.windowFrom, '', 'the empty fail-closed signal survives the CLI')
+
+  const absent = JSON.parse(await runState([
+    '--tag', 'v0.6.2', '--tag-time', '2026-12-04T20:07:54Z',
+    '--version', '0.6.2', '--tags-json', '["v0.6.2"]',
+  ])) as { windowFrom?: string }
+  assert.equal('windowFrom' in absent, false, 'a normal run does not get an empty window')
 })
 
 test('the workflow plans from the tested projection, not an inline jq expression', () => {
