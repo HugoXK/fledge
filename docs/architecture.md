@@ -1806,6 +1806,10 @@ alone, so a status read never waits on a bridge that does not answer. `LiveRunne
 makes both mandatory for the factory and the two production adapters, while a
 test double that dispatches nowhere stays a valid `Runner` and reports
 `live: false`, which keeps the preflight failure paths testable (#1242).
+A 2xx answer from the bridge is a handoff only when its body is a JSON object
+with `accepted: true`; an HTML/empty/truncated body, a missing `accepted` field
+or the bridge's `ignored: true` answer fails the dispatch instead of returning
+`running` (#2079).
 
 The repository page adds a compact delivery board grouped by work-item state; each state tile links to a filtered work-item list (`?workState=`) and shows its share of the total, or `—` while the board has no items and there is nothing to divide by. The work-item rows keep their actions behind one disclosure, and the create form is a header button and dialog. The dashboard has two scopes. `/dashboard?window=7|30` shows the signed-in
 user's own delivery metrics: jobs, success rate, PRs, merged PRs, cost, open
@@ -2423,7 +2427,16 @@ observedAt}` is stored with the job in `jobs.carry_over_json`, so the page reads
 the observation back instead of re-deriving it. A pull request that was closed
 without merging is `closed`, not `open`, so the header's `(closed/merged)` is
 true as written; a job row written before that column says the observation was
-not recorded rather than borrowing a time.
+not recorded rather than borrowing a time. The stored report's counts must be
+non-negative safe integers and each stored observation's `observedAt` must be a
+string or `null`: an invalid count makes the whole report read as not recorded,
+and an invalid observation is filtered out so the page never slices a
+non-string (#2080). A stored link parses only when its issue or pull number
+starts with `1-9`, is at least 1 and fits a safe integer; zero, leading-zero
+and oversized numbers are treated as unverified without a GitHub read (#2081).
+A stored run digest is ignored unless `schema_version` is 1, `summary` is a
+string and `issue_url`/`pr_url` are string or `null`; mismatches fall back to
+the job columns (#2082).
 
 Since #789 the decision that produces the run is evidence-linked too:
 `decideNextJob()` is async and takes the same reader, so the chosen item's link
@@ -2635,7 +2648,11 @@ three setting keys (`pending_followup:<repo>:<pr>:<head>`, `pending_mention:<rep
 `mention_job:<job>`) and the merge that turns several arriving requests into one
 row, including who asked. `src/jobs/service.ts` keeps the flow that calls it; the
 merge itself is read-and-write over the row it is given, so a corrupt row is
-replaced without the service knowing how it was shaped.
+replaced without the service knowing how it was shaped. Each stored request is
+validated before it merges: `reason` must be a non-empty string, `instruction`
+a string when present, `trigger` an object when present, and `reviewAuthor` one
+of `human`, `bot` or `reviewer`; malformed entries are dropped and the current
+input still merges (#2083).
 
 Replaying a parked row applies the same rule as a first attempt: a retryable
 refusal (`JOB_ACTIVE`, a queue limit, a budget that may refill) writes the row

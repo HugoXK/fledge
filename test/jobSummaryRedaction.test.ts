@@ -109,7 +109,7 @@ test('a pre-change digest row carries no literal into the next job goal', async 
     // A row written before this change: the digest summary holds the raw value,
     // and the token straddles the 220-character carry-over cut.
     const summary = `${'y'.repeat(210)}${TOKEN} tail`
-    store.run('UPDATE jobs SET continuity_json = ? WHERE id = ?', JSON.stringify({ schema_version: 1, summary }), 'job_old_digest')
+    store.run('UPDATE jobs SET continuity_json = ? WHERE id = ?', JSON.stringify({ schema_version: 1, summary, issue_url: null, pr_url: null }), 'job_old_digest')
     const row = store.getJob('job_old_digest')
     const carry = (await buildCarryOver({ recent: [row!] })).text
     assertClean(carry, 'carry-over block')

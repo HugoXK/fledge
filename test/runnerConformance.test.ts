@@ -71,7 +71,7 @@ test('both adapters dispatch and report what the runtime did, not a conclusion',
   const bridge = await startFakeServer((request, response) => {
     void readBody(request).then(() => {
       requests.push(request.url ?? '')
-      response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true}')
+      response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true,"accepted":true}')
     })
   })
   try {
@@ -93,7 +93,7 @@ test('a stopped job is refused before the transport and reported as not run', as
   const bridge = await startFakeServer((request, response) => {
     void readBody(request).then(() => {
       requests.push(request.url ?? '')
-      response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true}')
+      response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true,"accepted":true}')
     })
   })
   try {
@@ -114,7 +114,7 @@ test('a stopped job is refused before the transport and reported as not run', as
 
 test('stop() is idempotent and writes no job status', async () => {
   const bridge = await startFakeServer((request, response) => {
-    void readBody(request).then(() => response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true}'))
+    void readBody(request).then(() => response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true,"accepted":true}'))
   })
   try {
     for (const { name, runner } of adapters(`${bridge.url}/run`)) {
@@ -136,7 +136,7 @@ test('health() answers without a network write, and a stopped job is not an outa
   let requests = 0
   const bridge = await startFakeServer((request, response) => {
     requests += 1
-    void readBody(request).then(() => response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true}'))
+    void readBody(request).then(() => response.writeHead(202, { 'content-type': 'application/json' }).end('{"ok":true,"accepted":true}'))
   })
   try {
     for (const { name, runner, live } of adapters(`${bridge.url}/run`)) {

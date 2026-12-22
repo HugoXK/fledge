@@ -137,7 +137,7 @@ test('a call site cannot shadow the job a line is bound to', () => {
 test('the bridge handoff, the gateway usage and the follow-up enqueue reuse the job trace', async () => {
   const bridge = await startFakeServer(async (request, response) => {
     await readBody(request)
-    json(response, 202, { ok: true })
+    json(response, 202, { ok: true, accepted: true })
   })
   const config = testConfig({ runner: { ...testConfig().runner, bridgeUrl: bridge.url, bridgeToken: 'bridge-token' } })
   const store = new Store(':memory:')

@@ -539,3 +539,226 @@ test('a database written before the observation column opens and reads back as n
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// #2080: the stored report is untrusted JSON. Counts outside the safe
+// non-negative integer set make the whole report unreadable, and an observation
+// with a timestamp that is neither a string nor null must be filtered before
+// the page calls `.slice` on it.
+test('#2080 a stored carry-over report with an invalid count reads as not recorded', () => {
+  const base = {
+    used: 1, dropped: 2, unverified: 0, unlinked: 1, reads: 3,
+    droppedLinks: [], unverifiedLinks: [], observations: [], items: [],
+  }
+  const invalid: Array<Record<string, unknown>> = [
+    { used: -1 },
+    { dropped: 0.5 },
+    { reads: 1e99 },
+    { used: Number.MAX_SAFE_INTEGER + 1 },
+    { dropped: Number.NaN },
+    { unverified: -1 },
+    { unlinked: 1.5 },
+    { unverified: null },
+    { unlinked: '2' },
+  ]
+  for (const override of invalid) {
+    assert.equal(parseCarryOverReport(JSON.stringify({ ...base, ...override })), null, JSON.stringify(override))
+  }
+  for (const override of [{}, { unverified: 0, unlinked: 0 }, { unverified: 2, unlinked: 3 }]) {
+    const report = parseCarryOverReport(JSON.stringify({
+      used: 1, dropped: 2, reads: 3, droppedLinks: [], unverifiedLinks: [], observations: [], items: [], ...override,
+    }))
+    assert.ok(report !== null, JSON.stringify(override))
+  }
+})
+
+test('#2080 stored observations with an invalid observedAt or state are filtered out', () => {
+  const link = 'https://github.com/octo/demo/issues/42'
+  const observations = [
+    { link, state: 'open', observedAt: 123 },
+    { link, state: 'open', observedAt: {} },
+    { link, state: 'open' },
+    { link, state: 'open', observedAt: OBSERVED_AT },
+    { link, state: 'unverified', observedAt: null },
+    { link, state: 'mystery', observedAt: OBSERVED_AT },
+    { link: 42, state: 'open', observedAt: OBSERVED_AT },
+  ]
+  const report = parseCarryOverReport(JSON.stringify({
+    used: 4, dropped: 0, reads: 4, droppedLinks: [], unverifiedLinks: [], observations,
+  }))
+  assert.ok(report !== null)
+  assert.deepEqual(report.observations, [
+    { link, state: 'open', observedAt: OBSERVED_AT },
+    { link, state: 'unverified', observedAt: null },
+  ])
+  for (const entry of report.observations) {
+    const observedAt = entry.observedAt
+    assert.doesNotThrow(() => observedAt === null ? undefined : observedAt.slice(0, 16))
+  }
+})
+
+test('#2080 the job page filters a stored numeric observedAt and renders safely', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const config = testConfig()
+    const repo = store.createRepo({
+      id: 'repo_page_bad_observation', userId: user.id, owner: 'octo', name: 'demo', defaultBranch: 'main',
+      tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: 'fix bugs',
+      autoIterate: false, intervalMinutes: 1440,
+    })
+    const link = 'https://github.com/octo/demo/issues/42'
+    const carriedGoal = 'fix bugs\n\n[Carry-over - auto-generated state, not a new goal]\ncarry-over: 1 used, 0 dropped (closed/merged)'
+    const stored = job({
+      id: 'job_page_numeric_observed_at',
+      goal: carriedGoal,
+      continuity_used: 1,
+      carry_over_json: JSON.stringify({
+        used: 1, dropped: 0, unverified: 0, reads: 1, droppedLinks: [], unverifiedLinks: [],
+        observations: [{ link, state: 'open', observedAt: 123 }],
+      }),
+    })
+    const viewer = { user: store.userById(user.id)!, csrfToken: 'csrf' }
+    const html = jobPage({ config, locale: 'en', viewer, repo: store.getRepo(repo.id)!, job: stored, events: [] })
+    assert.match(html, /data-carry-over-observation/)
+    assert.match(html, /This run carried no link to observe/)
+  } finally {
+    store.close()
+  }
+})
+
+test('#2080 the job page never prints an invalid stored count and says the observation was not recorded', () => {
+  const store = new Store(':memory:')
+  try {
+    const user = makeUser(store)
+    const config = testConfig()
+    const repo = store.createRepo({
+      id: 'repo_page_bad_count', userId: user.id, owner: 'octo', name: 'demo', defaultBranch: 'main',
+      tokenEnc: 'x', permission: 'admin', repoRole: 'maintainer', goal: 'fix bugs',
+      autoIterate: false, intervalMinutes: 1440,
+    })
+    const link = 'https://github.com/octo/demo/issues/42'
+    const carriedGoal = 'fix bugs\n\n[Carry-over - auto-generated state, not a new goal]\ncarry-over: 1 used, 0 dropped (closed/merged)'
+    const stored = job({
+      id: 'job_page_bad_count',
+      goal: carriedGoal,
+      continuity_used: 1,
+      carry_over_json: JSON.stringify({
+        used: -1, dropped: 0.5, reads: 1e99, droppedLinks: [], unverifiedLinks: [],
+        observations: [{ link, state: 'open', observedAt: OBSERVED_AT }],
+      }),
+    })
+    const viewer = { user: store.userById(user.id)!, csrfToken: 'csrf' }
+    const html = jobPage({ config, locale: 'en', viewer, repo: store.getRepo(repo.id)!, job: stored, events: [] })
+    assert.doesNotMatch(html, /-1 used/)
+    assert.doesNotMatch(html, /0\.5 dropped/)
+    assert.match(html, /Observation not recorded/)
+  } finally {
+    store.close()
+  }
+})
+
+// #2081: the link parser must not round `007` or an unsafe integer into a
+// different issue than the URL names, and the caller turns `null` into an
+// unverified note without asking GitHub.
+test('#2081 a carry-over link parses only a canonical safe positive issue or pull number', () => {
+  for (const link of [
+    'https://github.com/octo/demo/issues/0',
+    'https://github.com/octo/demo/pull/0',
+    'https://github.com/octo/demo/issues/99999999999999999999',
+    'https://github.com/octo/demo/pull/9007199254740992',
+    'https://github.com/octo/demo/pull/9007199254740993',
+    'https://github.com/octo/demo/issues/007',
+    'https://github.com/octo/demo/pull/007',
+    'https://github.com/octo/demo/issues/01',
+    'https://github.com/octo/demo/pull/00',
+  ]) {
+    assert.equal(parseCarryOverLink(link), null, link)
+  }
+  const valid: Array<[string, { owner: string; name: string; kind: 'issue' | 'pull'; number: number }]> = [
+    ['https://github.com/octo/demo/issues/1', { owner: 'octo', name: 'demo', kind: 'issue', number: 1 }],
+    ['https://github.com/octo/demo/pull/1', { owner: 'octo', name: 'demo', kind: 'pull', number: 1 }],
+    ['https://github.com/octo/demo/issues/42', { owner: 'octo', name: 'demo', kind: 'issue', number: 42 }],
+    ['https://github.com/octo/demo/pull/43/files', { owner: 'octo', name: 'demo', kind: 'pull', number: 43 }],
+    ['https://github.com/octo/demo/issues/123?x=1#frag', { owner: 'octo', name: 'demo', kind: 'issue', number: 123 }],
+    ['https://github.com/octo/demo/issues/9007199254740991', { owner: 'octo', name: 'demo', kind: 'issue', number: Number.MAX_SAFE_INTEGER }],
+  ]
+  for (const [link, expected] of valid) {
+    const ref = parseCarryOverLink(link)
+    assert.deepEqual(ref, expected, link)
+    assert.equal(Number.isSafeInteger(ref!.number), true, link)
+  }
+  assert.equal(parseCarryOverLink('https://github.com/octo/demo/issues/42/../../other'), null)
+})
+
+// #2082: a stored digest is untrusted JSON too. If any field that reaches the
+// carry-over block is not the documented type, the whole digest is ignored and
+// the job columns are the fallback.
+test('#2082 a stored run digest with a non-string field falls back to the job columns', async () => {
+  const link = 'https://github.com/octo/demo/issues/123'
+  const rawDigest = (overrides: Record<string, unknown>): string => JSON.stringify({
+    schema_version: 1,
+    job_id: 'job_prev',
+    kind: 'iterate',
+    status: 'succeeded',
+    output_kind: 'issue',
+    started_at: iso(-3_600_000),
+    finished_at: iso(-3_000_000),
+    summary: 'from digest',
+    issue_url: null,
+    pr_url: null,
+    work_item_id: null,
+    ...overrides,
+  })
+  const broken = [
+    rawDigest({ issue_url: 123, summary: {} }),
+    rawDigest({ pr_url: {} }),
+    rawDigest({ summary: [] }),
+    rawDigest({ issue_url: link, summary: { text: 'bad' } }),
+    rawDigest({ summary: 'from digest', issue_url: 123 }),
+    '{not json',
+    JSON.stringify({ schema_version: 2, summary: 'from digest' }),
+  ]
+  for (const continuity_json of broken) {
+    const block = await buildCarryOver({
+      recent: [job({
+        id: 'job_bad_digest', continuity_json, issue_url: null, pr_url: null, summary: 'fallback summary',
+      })],
+    })
+    assert.match(block.text, /fallback summary/, continuity_json)
+    assert.doesNotMatch(block.text, /\[object Object\]/, continuity_json)
+    assert.doesNotMatch(block.text, /\[123\]/, continuity_json)
+    assert.doesNotMatch(block.text, /issues\/123/, continuity_json)
+    assert.deepEqual(block.report.observations, [], continuity_json)
+    assert.deepEqual(block.report.droppedLinks, [], continuity_json)
+    assert.deepEqual(block.report.unverifiedLinks, [], continuity_json)
+  }
+})
+
+test('#2082 a valid stored run digest still overrides the job columns', async () => {
+  const link = 'https://github.com/octo/demo/issues/123'
+  const block = await buildCarryOver({
+    recent: [job({
+      id: 'job_good_digest',
+      continuity_json: JSON.stringify({
+        schema_version: 1,
+        job_id: 'job_prev',
+        kind: 'iterate',
+        status: 'succeeded',
+        output_kind: 'issue',
+        started_at: iso(-3_600_000),
+        finished_at: iso(-3_000_000),
+        summary: 'from digest',
+        issue_url: link,
+        pr_url: null,
+        work_item_id: null,
+      }),
+      issue_url: null,
+      pr_url: null,
+      summary: 'fallback summary',
+    })],
+  })
+  assert.match(block.text, /from digest/)
+  assert.doesNotMatch(block.text, /fallback summary/)
+  assert.match(block.text, /issues\/123/)
+  assert.equal(block.report.used, 1)
+})
