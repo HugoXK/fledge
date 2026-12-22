@@ -1186,6 +1186,11 @@ curl http://localhost:8080/v1/chat/completions \
   -d '{"model":"your-model","messages":[{"role":"user","content":"hi"}],"max_tokens":64}'
 ```
 
+The request body must be a JSON object. A valid JSON scalar or array (`"text"`,
+`[]`, `7`, `true`, `null`) is refused with `400` `invalid_request` before any
+provider call or quota-ledger write; authentication and rate limiting still run
+before that check.
+
 `stream` is an optional boolean. When omitted or `false` the response is a
 non-streaming JSON answer; when `true` the gateway returns server-sent events.
 Any other type (`"true"`, `"false"`, `1`, `0`, `null`, an object or an array) is

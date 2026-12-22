@@ -141,14 +141,20 @@ function upstreamRequest(url: URL, headers: Record<string, string>, body: string
 async function readAnswer(res: http.IncomingMessage): Promise<string> {
   const chunks: Buffer[] = []
   let size = 0
-  for await (const chunk of res) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buf.length
-    if (size > 1_048_576) {
-      res.destroy()
-      break
+  try {
+    for await (const chunk of res) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      size += buf.length
+      if (size > 1_048_576) {
+        res.destroy()
+        break
+      }
+      chunks.push(buf)
     }
-    chunks.push(buf)
+  } catch (error) {
+    // The provider may die after the status line. Keep the prefix for the
+    // retry/refusal decision instead of leaking a socket error to Fastify.
+    log.warn('gateway refusal body truncated', { error: String(error) })
   }
   return Buffer.concat(chunks).toString('utf8')
 }
@@ -287,7 +293,10 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
         return reply.code(403).send({ error: { type: 'invalid_job_token', message: 'This Fledge API token does not name a job of its own' } })
       }
     }
-    const body = (request.body ?? {}) as ChatBody
+    if (request.body === null || typeof request.body !== 'object' || Array.isArray(request.body)) {
+      return reply.code(400).send({ error: { type: 'invalid_request', message: 'The request body must be a JSON object.' } })
+    }
+    const body = request.body as ChatBody
     // #2085: a non-boolean `stream` used to fall into the non-streaming branch
     // while the original value was forwarded upstream. Refuse it before model
     // resolution, pricing or any upstream call.
@@ -416,7 +425,7 @@ export function registerGateway(app: FastifyInstance, deps: GatewayDeps): void {
       if (stream) {
         const existing = body.stream_options
         payload.stream_options = {
-          ...(existing !== null && typeof existing === 'object' ? (existing as Record<string, unknown>) : {}),
+          ...(existing !== null && typeof existing === 'object' && !Array.isArray(existing) ? (existing as Record<string, unknown>) : {}),
           include_usage: true,
         }
       }

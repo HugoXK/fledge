@@ -28,15 +28,16 @@ function contentAttributes(kind: 'prompt' | 'response', bytes: Buffer | string):
   return { [`fledge.content.${kind}.sha256`]: sha256Hex(buffer), [`fledge.content.${kind}.length`]: buffer.byteLength }
 }
 
-function tokenAttributes(usage: unknown): Record<string, number> {
+export function tokenAttributes(usage: unknown): Record<string, number> {
   if (usage === null || typeof usage !== 'object') return {}
   const block = usage as { prompt_tokens?: unknown; completion_tokens?: unknown }
   const prompt = block.prompt_tokens
   const completion = block.completion_tokens
   const attributes: Record<string, number> = {}
-  // Absent stays absent: a missing count is not a zero count.
-  if (typeof prompt === 'number') attributes['gen_ai.usage.input_tokens'] = prompt
-  if (typeof completion === 'number') attributes['gen_ai.usage.output_tokens'] = completion
+  // Absent or untrustworthy stays absent: a missing or malformed count is not a
+  // zero count. OTLP would turn Infinity into a null double.
+  if (typeof prompt === 'number' && Number.isSafeInteger(prompt) && prompt >= 0) attributes['gen_ai.usage.input_tokens'] = prompt
+  if (typeof completion === 'number' && Number.isSafeInteger(completion) && completion >= 0) attributes['gen_ai.usage.output_tokens'] = completion
   return attributes
 }
 
