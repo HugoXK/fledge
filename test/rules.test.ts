@@ -37,8 +37,10 @@ async function rulesGithub(options: { ruleType?: string; ruleSize?: number; rule
         return
       }
       if (options.ruleSize !== undefined) {
-        // The size ceiling is checked against the metadata, before the body is used.
-        json(response, 200, { type: 'file', sha: 'rulesha', size: options.ruleSize, encoding: 'base64', content: base64('# Rules\nAlways test.\n') })
+        // A body large enough to match its declared size, so the payload mapper
+        // admits the file and the rule-size ceiling is what refuses it.
+        const content = 'r'.repeat(options.ruleSize)
+        json(response, 200, { type: 'file', sha: 'rulesha', size: Buffer.byteLength(content), encoding: 'base64', content: base64(content) })
         return
       }
       if (options.ruleBytes !== undefined) {
@@ -46,12 +48,13 @@ async function rulesGithub(options: { ruleType?: string; ruleSize?: number; rule
         json(response, 200, { type: 'file', sha: 'rulesha', size: Buffer.byteLength(content), encoding: 'base64', content: base64(content) })
         return
       }
+      const defaultRules = '# Rules\nAlways test.\n'
       json(response, 200, {
         type: 'file',
         sha: 'rulesha',
-        size: 20,
+        size: Buffer.byteLength(defaultRules),
         encoding: 'base64',
-        content: base64('# Rules\nAlways test.\n'),
+        content: base64(defaultRules),
       })
       return
     }
@@ -337,7 +340,7 @@ test('a job that starts during admission answers JOB_ACTIVE before the rule laye
     }
     if (url.pathname === '/repos/o/r/contents/.fledge/rules.md') {
       // If the rule layer is read first, this refusal is what the caller sees.
-      json(response, 200, { type: 'file', sha: 'rulesha', size: MAX_RULE_FILE_BYTES + 1, encoding: 'base64', content: base64('# Rules\nAlways test.\n') })
+      json(response, 200, { type: 'file', sha: 'rulesha', size: MAX_RULE_FILE_BYTES + 1, encoding: 'base64', content: base64('r'.repeat(MAX_RULE_FILE_BYTES + 1)) })
       return
     }
     json(response, 404, { message: 'Not Found' })

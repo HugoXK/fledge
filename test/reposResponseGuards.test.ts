@@ -368,7 +368,7 @@ test('#1993: listOpenPullRequests keeps an empty list, and a two-entry page in o
   }
 })
 
-test('#1889/#1878–#1882: all 46 could-not-be-mapped constructions carry reason unmappable', async () => {
+test('#1889/#1878–#1882: all 48 could-not-be-mapped constructions carry reason unmappable', async () => {
   const { readFile } = await import('node:fs/promises')
   const source = await readFile(new URL('../src/repos/github.ts', import.meta.url), 'utf8')
   // The entry-validation bundles moved their refusals into helper modules to
@@ -386,8 +386,10 @@ test('#1889/#1878–#1882: all 46 could-not-be-mapped constructions carry reason
   // (#2036, #2037, #2038, #2043, #2044) adds seven more: viewer identity, the two
   // installation entry points in listEntries.ts, and the release, merge, branch
   // and file mappers in payloads.ts. The #1878–#1882 rebuild adds two more:
-  // #1881 pull request and #1882 compare.
-  assert.equal(lines.length, 46, 'the #2039/#2042/#2045/#2046/#2050 and #2051/#2052/#2053/#2054/#2060 bundles plus this repos bundle and the #1878–#1882 rebuild each add mapped-refusal sites to the #1889 contract')
+  // #1881 pull request and #1882 compare. The #2110–#2114 repos bundle adds two
+  // more contents refusals: an invalid UTF-8 body and a declared size that does
+  // not match the decoded body.
+  assert.equal(lines.length, 48, 'the #2039/#2042/#2045/#2046/#2050 and #2051/#2052/#2053/#2054/#2060 bundles plus this repos bundle and the #1878–#1882 rebuild each add mapped-refusal sites to the #1889 contract')
   for (const line of lines) {
     assert.match(line, /['"]unmappable['"]/, `unmappable throw without the reason tag: ${line.trim()}`)
   }
