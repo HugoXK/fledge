@@ -59,7 +59,14 @@ a mount or a network:
   filter really is loaded (`Seccomp: 2`) rather than replacing the profile with a
   weaker hand-written one.
 - **PID, CPU and memory ceilings** stay as they were, which is what keeps one
-  tenant from starving the host.
+  tenant from starving the host. The guard requires exactly one positive
+  `--pids-limit`, `--memory` and `--cpus` and refuses duplicate or non-positive
+  values, so a later argument edit cannot remove them.
+- **Guard rejects widening.** `assertContainerBoundary` also refuses any added
+  `--pid`, `--ipc`, `--uts` or `--cgroupns` namespace option, a second
+  `--network` or the host network, `--volumes-from`, and a missing
+  `--security-opt no-new-privileges`, so a future argument edit fails in
+  `npm test` before it starts a container.
 
 `npm run isolation:check` starts a throwaway container with exactly those
 arguments and asserts each fact from inside it: the root refuses a write, the

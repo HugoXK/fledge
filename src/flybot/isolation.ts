@@ -70,6 +70,30 @@ function optionValue(args: string[], index: number, name: string): string | unde
   return undefined
 }
 
+function optionValues(args: string[], name: string): string[] {
+  const values: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const value = optionValue(args, index, name)
+    if (value !== undefined) values.push(value)
+  }
+  return values
+}
+
+function isPositiveNumber(value: string): boolean {
+  const numeric = Number(value)
+  return value.trim() !== '' && Number.isFinite(numeric) && numeric > 0
+}
+
+// Docker accepts plain bytes and b/k/m/g suffixes (optionally followed by `b`)
+// for memory; a zero or unparseable value removes the ceiling.
+function memoryBytes(value: string): number {
+  const match = /^(\d+(?:\.\d+)?)([bkmg]?)b?$/i.exec(value.trim())
+  if (!match) return Number.NaN
+  const amount = Number(match[1])
+  const scale: Record<string, number> = { '': 1, b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 }
+  return amount * (scale[(match[2] ?? '').toLowerCase()] ?? 0)
+}
+
 export function assertContainerBoundary(args: string[], dataDir: string): string[] {
   if (!args.includes('--read-only')) {
     throw new Error('FlyBot container arguments must start from a read-only root')
@@ -78,6 +102,17 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
     throw new Error('FlyBot container arguments must drop every capability')
   }
   if (!hasOption(args, '--user')) throw new Error('FlyBot container arguments must name an unprivileged user')
+  if (!hasOption(args, '--security-opt')) {
+    throw new Error('FlyBot container must keep no-new-privileges, got no --security-opt')
+  }
+  const networkFlags = args.filter((argument) => argument === '--network' || argument.startsWith('--network='))
+  if (networkFlags.length !== 1) {
+    throw new Error(`FlyBot container must not add a network beyond its one isolated network, got ${networkFlags.length}`)
+  }
+  const network = optionValues(args, '--network')[0] ?? ''
+  if (network === '' || network === 'host' || network.startsWith('container:')) {
+    throw new Error(`FlyBot container must not add a network or use the host network, got "${network}"`)
+  }
   const binds: string[] = []
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? ''
@@ -98,6 +133,19 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
     }
     if (argument === '--cap-add' || argument.startsWith('--cap-add=')) {
       throw new Error(`FlyBot container arguments must not add a capability, got "${argument}"`)
+    }
+    if (argument === '--volumes-from' || argument.startsWith('--volumes-from=')) {
+      throw new Error(`FlyBot container arguments must not use --volumes-from to import volumes, got "${argument}"`)
+    }
+    for (const [name, message] of [
+      ['--pid', "FlyBot container must not share the host PID namespace or join another container's PID namespace"],
+      ['--ipc', "FlyBot container must not share the host IPC namespace or join another container's IPC namespace"],
+      ['--uts', 'FlyBot container must not share the host UTS namespace'],
+      ['--cgroupns', 'FlyBot container must not share the host cgroup namespace'],
+    ] as const) {
+      if (argument === name || argument.startsWith(`${name}=`)) {
+        throw new Error(`${message}, got "${argument}"`)
+      }
     }
     const user = optionValue(args, index, '--user')
     if (user !== undefined) {
@@ -129,6 +177,20 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
   const [source, target] = (binds[0] ?? '').split(':')
   if (source !== dataDir || target !== DATA_MOUNT) {
     throw new Error(`FlyBot container must mount the repository data directory at ${DATA_MOUNT}, got "${binds[0] ?? ''}"`)
+  }
+  const ceilings: Array<[string, (value: string) => boolean]> = [
+    ['--pids-limit', (value) => /^\d+$/.test(value.trim()) && Number(value) > 0],
+    ['--memory', (value) => memoryBytes(value) > 0],
+    ['--cpus', isPositiveNumber],
+  ]
+  for (const [name, valid] of ceilings) {
+    const values = optionValues(args, name)
+    if (values.length !== 1) {
+      throw new Error(`FlyBot container must keep exactly one ${name} ceiling, got ${values.length}`)
+    }
+    if (!valid(values[0] ?? '')) {
+      throw new Error(`FlyBot container must keep a positive ${name} ceiling, got "${values[0] ?? ''}"`)
+    }
   }
   return args
 }

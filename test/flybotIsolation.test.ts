@@ -201,6 +201,33 @@ test('the guard refuses extra boundary options in long and equals spellings', ()
     ['--user 0', ['--user', '0'], /unprivileged user/],
     ['--user 0:0', ['--user', '0:0'], /unprivileged user/],
     ['--user (empty)', ['--user', ''], /unprivileged user/],
+    ['--pid=host', ['--pid=host'], /host PID|must not share the host PID/],
+    ['--pid host', ['--pid', 'host'], /host PID|must not share the host PID/],
+    ['--ipc=host', ['--ipc=host'], /host IPC|must not share the host IPC/],
+    ['--ipc host', ['--ipc', 'host'], /host IPC|must not share the host IPC/],
+    ['--network=host', ['--network=host'], /host network|must not add a network/],
+    ['--network host', ['--network', 'host'], /host network|must not add a network/],
+    ['--network second', ['--network', 'fledge-other'], /must not add a network/],
+    ['--uts=host', ['--uts=host'], /host UTS|must not share the host UTS/],
+    ['--uts host', ['--uts', 'host'], /host UTS|must not share the host UTS/],
+    ['--pid=container:other', ['--pid=container:other'], /PID namespace|must not share/],
+    ['--pid container:other', ['--pid', 'container:other'], /PID namespace|must not share/],
+    ['--ipc=container:other', ['--ipc=container:other'], /IPC namespace|must not share/],
+    ['--ipc container:other', ['--ipc', 'container:other'], /IPC namespace|must not share/],
+    ['--cgroupns=host', ['--cgroupns=host'], /cgroup namespace|must not share/],
+    ['--cgroupns host', ['--cgroupns', 'host'], /cgroup namespace|must not share/],
+    ['--volumes-from other', ['--volumes-from', 'other'], /must not.*volume|volumes-from/],
+    ['--volumes-from=other', ['--volumes-from=other'], /must not.*volume|volumes-from/],
+    ['--pids-limit 0', ['--pids-limit', '0'], /pids|ceiling/],
+    ['--pids-limit -1', ['--pids-limit', '-1'], /pids|ceiling/],
+    ['--pids-limit=0', ['--pids-limit=0'], /pids|ceiling/],
+    ['--memory 0', ['--memory', '0'], /memory|ceiling/],
+    ['--memory=0', ['--memory=0'], /memory|ceiling/],
+    ['--cpus 0', ['--cpus', '0'], /cpu|ceiling/],
+    ['--cpus -1', ['--cpus', '-1'], /cpu|ceiling/],
+    ['--pids-limit second', ['--pids-limit', '256'], /pids|ceiling/],
+    ['--memory second', ['--memory', '4g'], /memory|ceiling/],
+    ['--cpus second', ['--cpus', '2'], /cpu|ceiling/],
   ]
   for (const [label, flags, message] of refused) {
     assert.throws(
@@ -209,6 +236,49 @@ test('the guard refuses extra boundary options in long and equals spellings', ()
       label,
     )
   }
+})
+
+test('the guard requires no-new-privileges to be present', () => {
+  const args = unitArgs()
+  assert.throws(
+    () => assertContainerBoundary(withoutPair(args, '--security-opt'), UNIT_DATA_DIR),
+    /no-new-privileges/,
+    'a container without no-new-privileges can regain privileges through a setuid binary',
+  )
+})
+
+test('the guard keeps one private network and requires positive resource ceilings', () => {
+  const args = unitArgs()
+  assert.throws(
+    () => assertContainerBoundary(replaceValue(args, '--network', 'host'), UNIT_DATA_DIR),
+    /host network/,
+    'a single --network may not be replaced with the host network',
+  )
+  assert.throws(
+    () => assertContainerBoundary(withoutPair(args, '--network'), UNIT_DATA_DIR),
+    /network/,
+    'the container must keep its isolated network',
+  )
+  assert.throws(
+    () => assertContainerBoundary(withoutPair(args, '--pids-limit'), UNIT_DATA_DIR),
+    /pids|ceiling/,
+    'the builder PID ceiling must not be removed',
+  )
+  assert.throws(
+    () => assertContainerBoundary(withoutPair(args, '--memory'), UNIT_DATA_DIR),
+    /memory|ceiling/,
+    'the builder memory ceiling must not be removed',
+  )
+  assert.throws(
+    () => assertContainerBoundary(withoutPair(args, '--cpus'), UNIT_DATA_DIR),
+    /cpu|ceiling/,
+    'the builder CPU ceiling must not be removed',
+  )
+  const positive = replaceValue(replaceValue(replaceValue(args, '--pids-limit', '256'), '--memory', '2g'), '--cpus', '2')
+  assert.doesNotThrow(
+    () => assertContainerBoundary(positive, UNIT_DATA_DIR),
+    'positive ceiling values remain legal',
+  )
 })
 
 test('the guard accepts the legal equals spellings of the boundary options', () => {
