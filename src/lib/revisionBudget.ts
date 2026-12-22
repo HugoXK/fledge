@@ -47,8 +47,10 @@ export function decideRevision(facts: RevisionBudgetFacts): RevisionBudgetDecisi
 }
 
 export function parseMaxRevisions(value: string | undefined): number {
-  const parsed = Number(value ?? '')
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_REVISIONS
+  const trimmed = (value ?? '').trim()
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_MAX_REVISIONS
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_REVISIONS
 }
 
 /** The counter for one identity: a bot counts per pull request, the reviewer per head. */
