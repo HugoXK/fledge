@@ -79,6 +79,27 @@ function optionValues(args: string[], name: string): string[] {
   return values
 }
 
+// Docker's `-m` memory alias accepts a detached value, `=`, and an attached
+// value (`-m0`). The boundary must count every spelling, not just `--memory`.
+function shortOptionValues(args: string[], name: string): string[] {
+  const values: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? ''
+    if (argument === name) {
+      values.push(args[index + 1] ?? '')
+    } else if (argument.startsWith(`${name}=`)) {
+      values.push(argument.slice(name.length + 1))
+    } else if (argument.startsWith(name) && argument.length > name.length) {
+      values.push(argument.slice(name.length))
+    }
+  }
+  return values
+}
+
+function memoryOptionValues(args: string[]): string[] {
+  return [...optionValues(args, '--memory'), ...shortOptionValues(args, '-m')]
+}
+
 function isPositiveNumber(value: string): boolean {
   const numeric = Number(value)
   return value.trim() !== '' && Number.isFinite(numeric) && numeric > 0
@@ -105,11 +126,17 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
   if (!hasOption(args, '--security-opt')) {
     throw new Error('FlyBot container must keep no-new-privileges, got no --security-opt')
   }
-  const networkFlags = args.filter((argument) => argument === '--network' || argument.startsWith('--network='))
+  const networkFlags = args.filter(
+    (argument) =>
+      argument === '--network' ||
+      argument.startsWith('--network=') ||
+      argument === '--net' ||
+      argument.startsWith('--net='),
+  )
   if (networkFlags.length !== 1) {
     throw new Error(`FlyBot container must not add a network beyond its one isolated network, got ${networkFlags.length}`)
   }
-  const network = optionValues(args, '--network')[0] ?? ''
+  const network = optionValues(args, '--network')[0] ?? optionValues(args, '--net')[0] ?? ''
   if (network === '' || network === 'host' || network.startsWith('container:')) {
     throw new Error(`FlyBot container must not add a network or use the host network, got "${network}"`)
   }
@@ -178,13 +205,12 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
   if (source !== dataDir || target !== DATA_MOUNT) {
     throw new Error(`FlyBot container must mount the repository data directory at ${DATA_MOUNT}, got "${binds[0] ?? ''}"`)
   }
-  const ceilings: Array<[string, (value: string) => boolean]> = [
-    ['--pids-limit', (value) => /^\d+$/.test(value.trim()) && Number(value) > 0],
-    ['--memory', (value) => memoryBytes(value) > 0],
-    ['--cpus', isPositiveNumber],
+  const ceilings: Array<[string, string[], (value: string) => boolean]> = [
+    ['--pids-limit', optionValues(args, '--pids-limit'), (value) => /^\d+$/.test(value.trim()) && Number(value) > 0],
+    ['--memory', memoryOptionValues(args), (value) => memoryBytes(value) > 0],
+    ['--cpus', optionValues(args, '--cpus'), isPositiveNumber],
   ]
-  for (const [name, valid] of ceilings) {
-    const values = optionValues(args, name)
+  for (const [name, values, valid] of ceilings) {
     if (values.length !== 1) {
       throw new Error(`FlyBot container must keep exactly one ${name} ceiling, got ${values.length}`)
     }

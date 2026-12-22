@@ -61,10 +61,13 @@ a mount or a network:
 - **PID, CPU and memory ceilings** stay as they were, which is what keeps one
   tenant from starving the host. The guard requires exactly one positive
   `--pids-limit`, `--memory` and `--cpus` and refuses duplicate or non-positive
-  values, so a later argument edit cannot remove them.
+  values, so a later argument edit cannot remove them. It counts the Docker CLI
+  aliases too: `--memory` and `-m` in detached, `=` and attached forms, and
+  `--network` and `--net` in space and `=` forms, so an alias cannot add a second
+  ceiling or a second network.
 - **Guard rejects widening.** `assertContainerBoundary` also refuses any added
   `--pid`, `--ipc`, `--uts` or `--cgroupns` namespace option, a second
-  `--network` or the host network, `--volumes-from`, and a missing
+  `--network` or `--net` alias, the host network, `--volumes-from`, and a missing
   `--security-opt no-new-privileges`, so a future argument edit fails in
   `npm test` before it starts a container.
 

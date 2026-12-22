@@ -1,1 +1,1 @@
-The FlyBot container boundary guard now refuses added host or shared namespaces, extra or host networks, `--volumes-from`, a missing `--security-opt no-new-privileges`, and duplicate or non-positive CPU, memory and PID ceilings.
+The FlyBot container boundary guard now refuses added host or shared namespaces, extra or host networks (including the `--net` alias), `--volumes-from`, a missing `--security-opt no-new-privileges`, and duplicate or non-positive CPU, memory (including the `-m` alias) and PID ceilings.

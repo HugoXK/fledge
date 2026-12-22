@@ -178,7 +178,7 @@ test('the builder keeps no-new-privileges, not a disabled variant', () => {
   )
 })
 
-test('the guard refuses extra boundary options in long and equals spellings', () => {
+test('the guard refuses extra boundary options in long, equals and short spellings', () => {
   const args = unitArgs()
   const refused: Array<[string, string[], RegExp]> = [
     ['--volume', ['--volume', '/etc:/host'], /must not add a bind/],
@@ -208,6 +208,12 @@ test('the guard refuses extra boundary options in long and equals spellings', ()
     ['--network=host', ['--network=host'], /host network|must not add a network/],
     ['--network host', ['--network', 'host'], /host network|must not add a network/],
     ['--network second', ['--network', 'fledge-other'], /must not add a network/],
+    ['--net=host', ['--net=host'], /host network|must not add a network/],
+    ['--net host', ['--net', 'host'], /host network|must not add a network/],
+    ['--net=container:other', ['--net=container:other'], /host network|must not add a network/],
+    ['--net container:other', ['--net', 'container:other'], /host network|must not add a network/],
+    ['--net second', ['--net', 'fledge-other'], /must not add a network/],
+    ['--net=second', ['--net=fledge-other'], /must not add a network/],
     ['--uts=host', ['--uts=host'], /host UTS|must not share the host UTS/],
     ['--uts host', ['--uts', 'host'], /host UTS|must not share the host UTS/],
     ['--pid=container:other', ['--pid=container:other'], /PID namespace|must not share/],
@@ -223,6 +229,13 @@ test('the guard refuses extra boundary options in long and equals spellings', ()
     ['--pids-limit=0', ['--pids-limit=0'], /pids|ceiling/],
     ['--memory 0', ['--memory', '0'], /memory|ceiling/],
     ['--memory=0', ['--memory=0'], /memory|ceiling/],
+    ['-m 0', ['-m', '0'], /memory|ceiling/],
+    ['-m=0', ['-m=0'], /memory|ceiling/],
+    ['-m0', ['-m0'], /memory|ceiling/],
+    ['-m=4g', ['-m=4g'], /memory|ceiling/],
+    ['-m4g', ['-m4g'], /memory|ceiling/],
+    ['-m second', ['-m', '4g'], /memory|ceiling/],
+    ['-m 1m after --memory 1g', ['-m', '1m'], /memory|ceiling/],
     ['--cpus 0', ['--cpus', '0'], /cpu|ceiling/],
     ['--cpus -1', ['--cpus', '-1'], /cpu|ceiling/],
     ['--pids-limit second', ['--pids-limit', '256'], /pids|ceiling/],
@@ -236,6 +249,28 @@ test('the guard refuses extra boundary options in long and equals spellings', ()
       label,
     )
   }
+})
+
+test('the guard treats --net and -m as the same network and memory options', () => {
+  const args = unitArgs()
+  assert.doesNotThrow(
+    () => assertContainerBoundary(withFlags(withoutPair(args, '--network'), '--net', 'fledge-other'), UNIT_DATA_DIR),
+    'a sole private --net must count as the isolated network',
+  )
+  assert.doesNotThrow(
+    () => assertContainerBoundary(withFlags(withoutPair(args, '--memory'), '-m', '1g'), UNIT_DATA_DIR),
+    'a sole positive -m must count as the memory ceiling',
+  )
+  assert.throws(
+    () => assertContainerBoundary(withFlags(withoutPair(args, '--network'), '--net=host'), UNIT_DATA_DIR),
+    /host network|must not add a network/,
+    'a sole --net may not use the host network',
+  )
+  assert.throws(
+    () => assertContainerBoundary(withFlags(withoutPair(args, '--memory'), '-m=0'), UNIT_DATA_DIR),
+    /memory|ceiling/,
+    'a sole -m may not remove the memory ceiling',
+  )
 })
 
 test('the guard requires no-new-privileges to be present', () => {
