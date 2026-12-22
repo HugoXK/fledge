@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import { Store } from '../src/db.js'
 import { acquireLeaderLease, leaderLease, releaseLeaderLease, renewLeaderLease } from '../src/db/leaderLease.js'
 import type { RepoRow } from '../src/db.js'
+import { seedMaxActiveJobs, storedMaxActiveJobs } from '../src/jobs/leaderLease.js'
 import { Jobs } from '../src/jobs/service.js'
 import type { Runner } from '../src/jobs/runner.js'
+import type { SettingsStore } from '../src/store.js'
 import { makeUser, MemoryMailer, testConfig, verifiedCredential } from './helpers.js'
 
 // #1390: two processes over one database must not both schedule. The lease is a
@@ -246,5 +248,46 @@ test('a clean stop releases the row while its deadline is still in the future', 
     a.close()
     b.close()
     cleanup()
+  }
+})
+
+function settingsWith(value: string | undefined): SettingsStore {
+  return { getSetting: () => value } as unknown as SettingsStore
+}
+
+test('an unreadable stored runner.max_active_jobs falls back to the seed', () => {
+  for (const value of ['', '   ', '0x10', '0b10', '0o10', '1e1', '1.0', '+2', '4x', '1 0']) {
+    assert.equal(storedMaxActiveJobs(settingsWith(value), 5), 5, `fallback for ${JSON.stringify(value)}`)
+  }
+  assert.equal(storedMaxActiveJobs(settingsWith(undefined), 5), 5, 'an absent row uses the seed')
+  assert.equal(storedMaxActiveJobs(settingsWith('0'), 5), 0, 'zero remains a legal cap')
+  assert.equal(storedMaxActiveJobs(settingsWith('4'), 5), 4)
+  assert.equal(storedMaxActiveJobs(settingsWith(' 4 '), 5), 4, 'surrounding whitespace is trimmed')
+})
+
+test('Jobs.maxActiveJobs falls back to its environment seed for an unreadable stored cap', () => {
+  const store = new Store(':memory:')
+  try {
+    const jobs = new Jobs(store, testConfig({ runner: { ...testConfig().runner, maxActiveJobs: 5 } }), capture, new MemoryMailer())
+    store.setSetting('runner.max_active_jobs', '')
+    assert.equal(jobs.maxActiveJobs(), 5)
+    store.setSetting('runner.max_active_jobs', '0x10')
+    assert.equal(jobs.maxActiveJobs(), 5)
+    store.setSetting('runner.max_active_jobs', '0')
+    assert.equal(jobs.maxActiveJobs(), 0)
+  } finally {
+    store.close()
+  }
+})
+
+test('seeding reports a previous value only when the old stored cap was readable', () => {
+  const store = new Store(':memory:')
+  try {
+    store.setSetting('runner.max_active_jobs', '0x4')
+    assert.deepEqual(seedMaxActiveJobs(store, 3), { previous: undefined, seeded: 3 })
+    store.setSetting('runner.max_active_jobs', '4')
+    assert.deepEqual(seedMaxActiveJobs(store, 3), { previous: 4, seeded: 3 })
+  } finally {
+    store.close()
   }
 })

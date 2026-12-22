@@ -1,0 +1,1 @@
+A stored `runner.max_active_jobs` cap that is blank or not a plain decimal non-negative integer no longer silently becomes zero or an unexpected hex, exponent or signed number. Unreadable stored values fall back to the `PLATFORM_MAX_ACTIVE_JOBS` seed; `0` remains a valid setting that admits nothing.
