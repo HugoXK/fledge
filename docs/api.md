@@ -1351,14 +1351,24 @@ short read. The shared transport refuses a non-empty 2xx body that is not JSON
 with `GithubError(500, 'GitHub response body could not be parsed as JSON;
 refusing to map an unreadable 2xx response', 'unmappable')` instead of letting a
 native `SyntaxError` escape (#2054); an empty 200 still maps to `{}`, and non-2xx
-handling and retry behavior are unchanged. `getBranch` (`GET /branches/{branch}`)
+handling and retry behavior are unchanged. The App-JWT transport applies the same
+rule to `getApp`, `listInstallations`, `getInstallation`, `installationToken`,
+`ephemeralToken` and `installationRepos` with
+`GithubError(500, 'GitHub App response body could not be parsed as JSON; refusing
+to map an unreadable 2xx response', 'unmappable')` (#2068); its empty 200 still
+maps to `{}` and valid JSON, including a literal `null`, is returned unchanged.
+`getBranch` (`GET /branches/{branch}`)
 refuses a body that names no
 commit instead of letting a raw `TypeError` escape (#1871); `listDirectory`
 (`GET /contents/{path}`) refuses a body that is not a listing instead of
 returning `[]`, while `404` still means "not found" (#1870); `getCombinedStatus`
 (`GET /commits/{ref}/status`) requires both a `state` string and a `statuses`
 array, because the two merge-gate call sites only refuse when `count > 0` and an
-unreadable body must not read as "no statuses" (#1869); and `getRepoFile`
+unreadable body must not read as "no statuses" (#1869); a 2xx `null` or other
+non-object body is refused by these guards before any property access: `getBranch`
+and `getCombinedStatus` keep their existing messages, and `listCheckRuns` returns
+no page data so `collectMergeInput` raises the page-level `check run list page 1
+could not be mapped` refusal (#2069–#2071); and `getRepoFile`
 (`GET /contents/{path}`) encodes every path segment, so `#` and `?` in a filename
 cannot truncate the path (#1868). The same rule covers the list walks `listTags`,
 `listRecentCommits`, `listMergedPullRequestsSince`, `listOpenPullRequests` and
@@ -1394,7 +1404,7 @@ positive safe integer `id`; `listReviews` requires a non-empty string `state` an
 when present, an object `user` and a string or null `submitted_at`; `listCheckRuns`
 requires non-empty string `name` and `status` and a string or null `conclusion`;
 `listMergedPullRequests` and `listMergedPullRequestsSince` require a positive
-safe integer `number` before skipping a closed-but-unmerged pull; `listPullRequestFiles`
+safe integer `number` before skipping a closed-but-unmerged pull; `listMergedPullRequestsSince` also requires a present `labels` field to be an array of objects with a non-empty string `name`, refusing the page instead of silently dropping a label, while a missing field still maps to `[]` (#2072); `listPullRequestFiles`
 requires a non-empty `filename`, a non-empty `status` when present, non-negative
 safe integer `additions`/`deletions` when present and a string `patch` when
 present; and `listDirectory` requires non-empty string `name` and `type`.
@@ -1457,7 +1467,7 @@ integer, so `temporalDelta` records the delta as partial rather than complete.
 
 `GithubError` carries a machine-readable `reason`: `'unmappable'` on every
 `could not be mapped` throw site in `src/repos/github.ts`,
-`src/repos/listEntries.ts` and `src/repos/payloads.ts` (46 sites total), `'http'`
+`src/repos/listEntries.ts` and `src/repos/payloads.ts` (48 sites total), `'http'`
 by default for non-2xx transport failures, and `'network'` reserved for a future
 wrapped fetch failure. Callers branch on `reason`, never on message text. On
 `/repos/{id}/ci-gate` the five reads share one catch boundary: an `'unmappable'`

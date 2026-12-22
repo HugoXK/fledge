@@ -233,7 +233,19 @@ export class GithubApp {
       })
       const text = await response.text()
       if (response.status === 404 && allow404) return null
-      if (response.ok) return { data: (text === '' ? {} : JSON.parse(text)) as T, link: response.headers.get('link') }
+      if (response.ok) {
+        let data: T
+        if (text === '') {
+          data = {} as T
+        } else {
+          try {
+            data = JSON.parse(text) as T
+          } catch {
+            throw new GithubError(500, 'GitHub App response body could not be parsed as JSON; refusing to map an unreadable 2xx response', 'unmappable')
+          }
+        }
+        return { data, link: response.headers.get('link') }
+      }
       let message = text.slice(0, 300)
       try {
         const parsed = JSON.parse(text) as { message?: string }

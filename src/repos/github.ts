@@ -379,8 +379,8 @@ export class GithubClient implements SourceProvider {
 
   async getBranch(owner: string, name: string, branch: string): Promise<{ name: string; sha: string } | null> {
     try {
-      const data = await this.request<{ name?: string; commit?: { sha?: string } }>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}`)
-      if (typeof data.name !== 'string' || typeof data.commit?.sha !== 'string') throw new GithubError(500, `branch ${branch} could not be mapped; a branch read must name its commit`, 'unmappable')
+      const data = await this.request<{ name?: string; commit?: { sha?: string } } | null>('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}`)
+      if (data === null || typeof data.name !== 'string' || typeof data.commit?.sha !== 'string') throw new GithubError(500, `branch ${branch} could not be mapped; a branch read must name its commit`, 'unmappable')
       return { name: data.name, sha: data.commit.sha }
     } catch (error) {
       if (error instanceof GithubError && error.status === 404) return null
@@ -555,11 +555,12 @@ export class GithubClient implements SourceProvider {
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`,
       'check run',
       async (path) => {
-        const page = await this.requestWithHeaders<{ check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> }>('GET', path)
+        const page = await this.requestWithHeaders<{ check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> } | null>('GET', path)
         pageNumber += 1
+        const data = page.data
         return {
-          data: Array.isArray(page.data.check_runs)
-            ? page.data.check_runs.map((run) => { const entry = requireCheckRunEntry(run, pageNumber); return { name: entry.name, status: entry.status, conclusion: typeof entry.conclusion === 'string' ? entry.conclusion : null } })
+          data: data !== null && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.check_runs)
+            ? data.check_runs.map((run) => { const entry = requireCheckRunEntry(run, pageNumber); return { name: entry.name, status: entry.status, conclusion: typeof entry.conclusion === 'string' ? entry.conclusion : null } })
             : null,
           link: page.link,
         }
@@ -568,11 +569,11 @@ export class GithubClient implements SourceProvider {
   }
 
   async getCombinedStatus(owner: string, name: string, ref: string): Promise<{ state: string; count: number }> {
-    const result = await this.request<{ state?: string; statuses?: unknown[] }>(
+    const result = await this.request<{ state?: string; statuses?: unknown[] } | null>(
       'GET',
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${encodeURIComponent(ref)}/status`,
     )
-    if (typeof result.state !== 'string' || !Array.isArray(result.statuses)) throw new GithubError(500, 'combined status could not be mapped; the merge gate cannot read an unreadable status as none', 'unmappable')
+    if (result === null || typeof result.state !== 'string' || !Array.isArray(result.statuses)) throw new GithubError(500, 'combined status could not be mapped; the merge gate cannot read an unreadable status as none', 'unmappable')
     return { state: result.state, count: result.statuses.length }
   }
 

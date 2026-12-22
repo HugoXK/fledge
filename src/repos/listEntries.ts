@@ -193,8 +193,12 @@ export function requireMergedPullRequestEntry(value: unknown, page: number): Mer
 }
 
 export function requireMergedPullRequestSinceEntry(value: unknown, page: number): MergedPullRequestEntry {
-  if (!isPlainObject(value) || !isPositiveSafeInteger(value.number)) {
-    throw new GithubError(500, `merged pull request list page ${page} could not be mapped; refusing to report a short window as complete`, 'unmappable')
+  if (
+    !isPlainObject(value)
+    || !isPositiveSafeInteger(value.number)
+    || (value.labels !== undefined && (!Array.isArray(value.labels) || value.labels.some((label) => !isPlainObject(label) || !isNonEmptyString(label.name))))
+  ) {
+    throw new GithubError(500, `merged pull request list page ${page} could not be mapped; refusing to drop a label from the release window`, 'unmappable')
   }
   return value as unknown as MergedPullRequestEntry
 }
