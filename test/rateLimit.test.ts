@@ -5,7 +5,7 @@ import { buildApp } from '../src/app.js'
 import { loadConfig, parseTrustProxy, type Config } from '../src/config.js'
 import { Store } from '../src/db.js'
 import { MockRunner } from '../src/jobs/mock.js'
-import { OPAQUE_ADDRESS_KEY, rateLimitKey } from '../src/lib/rateLimit.js'
+import { OPAQUE_ADDRESS_KEY, RateLimiter, rateLimitKey } from '../src/lib/rateLimit.js'
 import { MemoryMailer, testConfig } from './helpers.js'
 import { routeSourceText } from './routeSources.js'
 
@@ -34,11 +34,33 @@ function metrics(built: Awaited<ReturnType<typeof buildApp>>, remoteAddress: str
 test('the bucket key is the client address, not a raw string a client can mint', () => {
   assert.equal(rateLimitKey({ ip: '203.0.113.9' }), '203.0.113.9')
   assert.equal(rateLimitKey({ ip: '::ffff:203.0.113.9' }), '203.0.113.9')
+  // #2118: every valid IPv4-mapped spelling is the IPv4 client, not a shared /64.
+  for (const spelling of ['::ffff:cb00:7109', '::ffff:203.0.113.9', '0:0:0:0:0:ffff:cb00:7109', '::FFFF:CB00:7109']) {
+    assert.equal(rateLimitKey({ ip: spelling }), '203.0.113.9', `${spelling} must fold to the IPv4 client`)
+  }
+  assert.equal(rateLimitKey({ ip: '::ffff:cb00:710a' }), '203.0.113.10')
+  assert.notEqual(rateLimitKey({ ip: '::ffff:cb00:7109' }), rateLimitKey({ ip: '::ffff:cb00:710a' }))
   // One IPv6 client commonly controls a whole /64, so the low 64 bits are free to rotate.
   assert.equal(rateLimitKey({ ip: '2001:db8:1:2::1' }), rateLimitKey({ ip: '2001:db8:1:2::beef' }))
   assert.equal(rateLimitKey({ ip: '2001:0db8:0001:0002:aaaa:bbbb:cccc:dddd' }), rateLimitKey({ ip: '2001:db8:1:2::1' }))
   assert.notEqual(rateLimitKey({ ip: '2001:db8:1:2::1' }), rateLimitKey({ ip: '2001:db8:1:3::1' }))
-  assert.equal(rateLimitKey({ ip: '::1' }), rateLimitKey({ ip: '::ffff:0:1' }))
+  // The old assertion fixed the bug: ::ffff:0:1 is the mapped spelling of 0.0.0.1,
+  // not the loopback IPv6 address ::1, and both mapped spellings name one bucket.
+  assert.equal(rateLimitKey({ ip: '::ffff:0:1' }), '0.0.0.1')
+  assert.equal(rateLimitKey({ ip: '::ffff:0:1' }), rateLimitKey({ ip: '::ffff:0.0.0.1' }))
+  assert.notEqual(rateLimitKey({ ip: '::ffff:0:1' }), rateLimitKey({ ip: '::1' }))
+})
+
+test('IPv4-mapped hex spellings share the rate-limit bucket in both orders', () => {
+  const dottedFirst = new RateLimiter(1, 60_000)
+  assert.equal(dottedFirst.take(rateLimitKey({ ip: '203.0.113.9' })), true)
+  assert.equal(dottedFirst.take(rateLimitKey({ ip: '::ffff:cb00:7109' })), false)
+  const hexFirst = new RateLimiter(1, 60_000)
+  assert.equal(hexFirst.take(rateLimitKey({ ip: '::ffff:cb00:7109' })), true)
+  assert.equal(hexFirst.take(rateLimitKey({ ip: '203.0.113.9' })), false)
+  const other = new RateLimiter(1, 60_000)
+  assert.equal(other.take(rateLimitKey({ ip: '203.0.113.10' })), true)
+  assert.equal(other.take(rateLimitKey({ ip: '::ffff:cb00:710a' })), false)
 })
 
 test('a malformed address cannot crash the bucket key or mint a bucket per spelling', () => {

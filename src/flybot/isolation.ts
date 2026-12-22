@@ -79,11 +79,35 @@ function optionValues(args: string[], name: string): string[] {
   return values
 }
 
+// Docker resolves a numeric user/group value by parsing it as an unsigned
+// integer after the name lookup fails, so `00`, `000`, `+0` and `-0` are root
+// just like `0`. The guard must reject the numeric-zero spellings, not only the
+// exact strings the builder happens to avoid.
+function isZeroNumericId(value: string): boolean {
+  return /^[+-]?\d+$/.test(value) && Number(value) === 0
+}
+
 function assertUnprivilegedUser(user: string): void {
-  const name = user.split(':')[0] ?? ''
-  if (name === '' || name === '0' || name === 'root') {
+  const parts = user.split(':')
+  const name = parts[0] ?? ''
+  if (name === '' || name === 'root' || isZeroNumericId(name)) {
     throw new Error(`FlyBot container must run as an unprivileged user, got "${name}"`)
   }
+  if (parts.length > 2) {
+    throw new Error(`FlyBot container must run as an unprivileged user, got "${user}"`)
+  }
+  const group = parts[1]
+  if (group !== undefined && (group === '' || group === 'root' || isZeroNumericId(group))) {
+    throw new Error(`FlyBot container must run as an unprivileged group, got "${group}"`)
+  }
+}
+
+// Docker's boolean options accept an attached value, so a later
+// `--read-only=false` or `--read-only=0` overrides the builder's bare
+// `--read-only` under last-wins. Only a value that still means true keeps the
+// root read-only.
+function isDockerTrue(value: string): boolean {
+  return ['true', '1', 't'].includes(value.toLowerCase())
 }
 
 // Docker's shorthand syntax clusters boolean flags before a value-taking one:
@@ -170,6 +194,11 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
   if (!args.includes('--read-only')) {
     throw new Error('FlyBot container arguments must start from a read-only root')
   }
+  for (const argument of args) {
+    if (argument.startsWith('--read-only=') && !isDockerTrue(argument.slice('--read-only='.length))) {
+      throw new Error(`FlyBot container arguments must not disable the read-only root, got "${argument}"`)
+    }
+  }
   if (!dropsAllCapabilities(args)) {
     throw new Error('FlyBot container arguments must drop every capability')
   }
@@ -223,8 +252,19 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
     if (argument === '--cap-add' || argument.startsWith('--cap-add=')) {
       throw new Error(`FlyBot container arguments must not add a capability, got "${argument}"`)
     }
+    if (argument === '--group-add' || argument.startsWith('--group-add=')) {
+      throw new Error(`FlyBot container arguments must not add a supplementary group, got "${argument}"`)
+    }
     if (argument === '--volumes-from' || argument.startsWith('--volumes-from=')) {
       throw new Error(`FlyBot container arguments must not use --volumes-from to import volumes, got "${argument}"`)
+    }
+    // Docker reads these files on the host in the client, not through a bind,
+    // so either option would hand the tenant a host file it never mounted.
+    if (argument === '--env-file' || argument.startsWith('--env-file=')) {
+      throw new Error(`FlyBot container arguments must not read host files with --env-file, got "${argument}"`)
+    }
+    if (argument === '--label-file' || argument.startsWith('--label-file=')) {
+      throw new Error(`FlyBot container arguments must not read host files with --label-file, got "${argument}"`)
     }
     for (const [name, message] of [
       ['--pid', "FlyBot container must not share the host PID namespace or join another container's PID namespace"],

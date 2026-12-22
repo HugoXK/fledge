@@ -208,6 +208,35 @@ test('the guard refuses extra boundary options in long, equals and short spellin
     ['-u attached name', ['-uroot'], /unprivileged user/],
     ['-v attached in a cluster', ['-iv/etc:/host'], /must not add a bind|exactly one host path/],
     ['-u attached in a cluster', ['-iu0'], /unprivileged user/],
+    // #2100: numeric UID zero spellings are root to Docker.
+    ['--user 00', ['--user', '00'], /unprivileged user/],
+    ['--user 000', ['--user', '000'], /unprivileged user/],
+    ['--user +0', ['--user', '+0'], /unprivileged user/],
+    ['--user -0', ['--user', '-0'], /unprivileged user/],
+    ['--user 00:1000', ['--user', '00:1000'], /unprivileged user/],
+    ['--user=00', ['--user=00'], /unprivileged user/],
+    ['--user=+0', ['--user=+0'], /unprivileged user/],
+    ['-u00', ['-u00'], /unprivileged user/],
+    ['-u+0', ['-u+0'], /unprivileged user/],
+    // #2108: root group in --user and every --group-add spelling.
+    ['--user 1000:0', ['--user', '1000:0'], /group|unprivileged user/],
+    ['--user 1000:root', ['--user', '1000:root'], /group|unprivileged user/],
+    ['--user 1000:00', ['--user', '1000:00'], /group|unprivileged user/],
+    ['--user 1000:000', ['--user', '1000:000'], /group|unprivileged user/],
+    ['--user 1000:+0', ['--user', '1000:+0'], /group|unprivileged user/],
+    ['--user=1000:0', ['--user=1000:0'], /group|unprivileged user/],
+    ['-u1000:0', ['-u1000:0'], /group|unprivileged user/],
+    ['--group-add 0', ['--group-add', '0'], /group/],
+    ['--group-add=0', ['--group-add=0'], /group/],
+    ['--group-add root', ['--group-add', 'root'], /group/],
+    // #2109: --env-file / --label-file read host files in the client.
+    ['--env-file /tmp/x', ['--env-file', '/tmp/x'], /env-file|host file/],
+    ['--env-file=/tmp/x', ['--env-file=/tmp/x'], /env-file|host file/],
+    ['--label-file /tmp/x', ['--label-file', '/tmp/x'], /label-file|host file/],
+    ['--label-file=/tmp/x', ['--label-file=/tmp/x'], /label-file|host file/],
+    // #2102: a later boolean assignment must not disable the read-only root.
+    ['--read-only=false', ['--read-only=false'], /read-only|must start from/],
+    ['--read-only=0', ['--read-only=0'], /read-only|must start from/],
     ['--pid=host', ['--pid=host'], /host PID|must not share the host PID/],
     ['--pid host', ['--pid', 'host'], /host PID|must not share the host PID/],
     ['--ipc=host', ['--ipc=host'], /host IPC|must not share the host IPC/],
@@ -322,6 +351,18 @@ test('the guard treats --net and -m as the same network and memory options', () 
   assert.doesNotThrow(
     () => assertContainerBoundary(withFlags(args, '-e', 'FLEDGE_TEST=-m 0'), UNIT_DATA_DIR),
     'an -e value that looks like a flag must not be parsed as one',
+  )
+  assert.doesNotThrow(
+    () => assertContainerBoundary(withFlags(args, '--read-only=true'), UNIT_DATA_DIR),
+    'an explicit true read-only assignment keeps the root read-only',
+  )
+  assert.doesNotThrow(
+    () => assertContainerBoundary(withFlags(args, '-e', 'FLEDGE_TEST=--env-file'), UNIT_DATA_DIR),
+    'an -e assignment whose text names --env-file is data, not an option',
+  )
+  assert.doesNotThrow(
+    () => assertContainerBoundary(withFlags(args, '--user', '1000:1000'), UNIT_DATA_DIR),
+    'a non-root uid and gid remain legal',
   )
 })
 

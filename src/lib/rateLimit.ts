@@ -11,13 +11,30 @@ interface Bucket {
 export const OPAQUE_ADDRESS_KEY = 'unparseable-address'
 
 function ipv6Groups(ip: string): string[] {
-  const [head = '', tail = ''] = ip.split('::')
-  const headGroups = head === '' ? [] : head.split(':')
-  const tailGroups = tail === '' ? [] : tail.split(':')
+  const parts = ip.toLowerCase().split('::')
+  const normalize = (segment: string): string[] => {
+    if (segment === '') return []
+    const groups: string[] = []
+    for (const token of segment.split(':')) {
+      if (token.includes('.')) {
+        // A valid IPv6 address may embed a dotted IPv4 tail; it occupies the
+        // last two groups (for example ::ffff:203.0.113.9 is 0:0:0:0:0:ffff:cb00:7109).
+        const octets = token.split('.').map(Number)
+        const high = ((octets[0] ?? 0) << 8) | (octets[1] ?? 0)
+        const low = ((octets[2] ?? 0) << 8) | (octets[3] ?? 0)
+        groups.push(high.toString(16).replace(/^0+(?=.)/, ''), low.toString(16).replace(/^0+(?=.)/, ''))
+      } else {
+        groups.push(token.replace(/^0+(?=.)/, ''))
+      }
+    }
+    return groups
+  }
+  const head = normalize(parts[0] ?? '')
+  const tail = parts.length > 1 ? normalize(parts[1] ?? '') : []
   // Floored as well as guarded by the isIP call below, so no caller can hand
   // this a group count that indexes out of range.
-  const zeros = Math.max(0, 8 - headGroups.length - tailGroups.length)
-  return [...headGroups, ...Array<string>(zeros).fill('0'), ...tailGroups].map((group) => group.toLowerCase().replace(/^0+(?=.)/, ''))
+  const zeros = parts.length > 1 ? Math.max(0, 8 - head.length - tail.length) : 0
+  return [...head, ...Array<string>(zeros).fill('0'), ...tail]
 }
 
 // A bucket has to be keyed on an identity the client cannot mint per request.
@@ -31,13 +48,18 @@ export function rateLimitKey(request: { ip: string }): string {
   const version = isIP(ip)
   if (version === 4) return ip
   if (version === 0) return OPAQUE_ADDRESS_KEY
-  // The pattern below checks digit shape only, so a spelling like
-  // ::ffff:1.2.3.999 matches it without being an address. Validity decides the
-  // fold: an invalid mapped spelling keeps the opaque key instead of minting a
-  // bucket per spelling.
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip)
-  if (mapped !== null) return isIP(mapped[1]!) === 4 ? mapped[1]! : OPAQUE_ADDRESS_KEY
-  return `${ipv6Groups(ip).slice(0, 4).join(':')}::/64`
+  const groups = ipv6Groups(ip)
+  // #2118: ::ffff:0:0/96 names an IPv4 client whatever its spelling (dotted,
+  // hexadecimal, expanded or mixed case). Folding every valid mapped address to
+  // the canonical dotted IPv4 key keeps one client in one bucket and keeps two
+  // mapped clients from sharing the /64 bucket. Validity is already decided by
+  // isIP above, so an invalid mapped spelling stays on OPAQUE_ADDRESS_KEY.
+  if (groups.slice(0, 5).every((group) => group === '0') && groups[5] === 'ffff') {
+    const high = Number.parseInt(groups[6] ?? '0', 16)
+    const low = Number.parseInt(groups[7] ?? '0', 16)
+    return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.')
+  }
+  return `${groups.slice(0, 4).join(':')}::/64`
 }
 
 export class RateLimiter {
