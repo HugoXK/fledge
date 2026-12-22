@@ -1,1 +1,0 @@
-Repository `max_revisions` overrides now accept only a positive canonical decimal integer; blank, zero, negative, fractional, exponent, signed, radix-prefixed and trailing-garbage values fall back to the default of three instead of being coerced by JavaScript number parsing.
