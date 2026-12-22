@@ -79,25 +79,68 @@ function optionValues(args: string[], name: string): string[] {
   return values
 }
 
-// Docker's `-m` memory alias accepts a detached value, `=`, and an attached
-// value (`-m0`). The boundary must count every spelling, not just `--memory`.
-function shortOptionValues(args: string[], name: string): string[] {
-  const values: string[] = []
+// Docker's shorthand syntax clusters boolean flags before a value-taking one:
+// `-dm 0` is parsed as `-d -m 0`, and `-dm=0` / `-dm0` carry the value in the
+// cluster. The value-taking shorthand consumes the rest of the cluster (with an
+// optional leading `=`) or the next argument, so every single-dash argument is
+// scanned character by character. `-m` (memory) and `-v` (volume) are the two
+// boundary shorthands this guard must count. Only the safe booleans `d`, `i`
+// and `t` may precede them in a cluster; any other shorthand is ambiguous
+// (`-em 0` could be `-e` with an attached value or `-m 0`) and is refused.
+const SAFE_CLUSTER_BOOLEANS = new Set(['d', 'i', 't'])
+
+// These standalone shorthands take the next argument as a value; that value is
+// data, not a flag, so the scan skips it instead of parsing it.
+const STANDALONE_VALUE_SHORTHANDS = new Set(['e', 'p', 'c'])
+
+interface ShorthandValue {
+  shorthand: string
+  value: string
+  argument: string
+  /** True when the shorthand was the whole argument (`-m`, `-v`), not clustered or attached. */
+  standalone: boolean
+}
+
+function shorthandValues(args: string[]): ShorthandValue[] {
+  const values: ShorthandValue[] = []
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? ''
-    if (argument === name) {
-      values.push(args[index + 1] ?? '')
-    } else if (argument.startsWith(`${name}=`)) {
-      values.push(argument.slice(name.length + 1))
-    } else if (argument.startsWith(name) && argument.length > name.length) {
-      values.push(argument.slice(name.length))
+    if (argument.length < 2 || argument[0] !== '-' || argument[1] === '-') continue
+    // A negative number is an option value, not a shorthand cluster.
+    if (/^-\d/.test(argument)) continue
+    const only = argument.length === 2 ? argument[1] : undefined
+    if (only !== undefined && STANDALONE_VALUE_SHORTHANDS.has(only)) {
+      index += 1
+      continue
+    }
+    const body = argument.slice(1)
+    for (let position = 0; position < body.length; position += 1) {
+      const shorthand = body[position] ?? ''
+      if (SAFE_CLUSTER_BOOLEANS.has(shorthand)) continue
+      if (shorthand !== 'm' && shorthand !== 'v') {
+        throw new Error(`FlyBot container arguments must not use an ambiguous or unknown shorthand cluster, got "${argument}"`)
+      }
+      let value = body.slice(position + 1)
+      if (value.startsWith('=')) {
+        value = value.slice(1)
+      } else if (value === '') {
+        value = args[index + 1] ?? ''
+        index += 1
+      }
+      values.push({ shorthand, value, argument, standalone: argument === `-${shorthand}` })
+      break
     }
   }
   return values
 }
 
 function memoryOptionValues(args: string[]): string[] {
-  return [...optionValues(args, '--memory'), ...shortOptionValues(args, '-m')]
+  return [
+    ...optionValues(args, '--memory'),
+    ...shorthandValues(args)
+      .filter((occurrence) => occurrence.shorthand === 'm')
+      .map((occurrence) => occurrence.value),
+  ]
 }
 
 function isPositiveNumber(value: string): boolean {
@@ -140,6 +183,14 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
   if (network === '' || network === 'host' || network.startsWith('container:')) {
     throw new Error(`FlyBot container must not add a network or use the host network, got "${network}"`)
   }
+  const volumeFlags = shorthandValues(args).filter((occurrence) => occurrence.shorthand === 'v')
+  for (const occurrence of volumeFlags) {
+    // The builder only ever emits the single detached `-v dataDir:/data`; any
+    // other spelling (`-v=...`, `-v...`, `-dv ...`) is refused outright.
+    if (!occurrence.standalone) {
+      throw new Error(`FlyBot container arguments must not add a bind, got "${occurrence.argument}"`)
+    }
+  }
   const binds: string[] = []
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? ''
@@ -147,8 +198,7 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
       argument === '--volume' ||
       argument.startsWith('--volume=') ||
       argument === '--mount' ||
-      argument.startsWith('--mount=') ||
-      argument.startsWith('-v=')
+      argument.startsWith('--mount=')
     ) {
       throw new Error(`FlyBot container arguments must not add a bind, got "${argument}"`)
     }
@@ -190,8 +240,8 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
       const spelled = argument === '--cap-drop' ? `${argument} ${capabilityDrop}` : argument
       throw new Error(`FlyBot container arguments must drop every capability, got "${spelled}"`)
     }
-    if (argument === '-v') binds.push(args[index + 1] ?? '')
   }
+  for (const occurrence of volumeFlags) binds.push(occurrence.value)
   // Only a mount can reach the host socket; the probe command that proves it is
   // absent from inside names the path on purpose, so argument text is not a
   // mount and must not be refused.

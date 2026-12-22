@@ -64,7 +64,14 @@ a mount or a network:
   values, so a later argument edit cannot remove them. It counts the Docker CLI
   aliases too: `--memory` and `-m` in detached, `=` and attached forms, and
   `--network` and `--net` in space and `=` forms, so an alias cannot add a second
-  ceiling or a second network.
+  ceiling or a second network. A single-dash Docker shorthand cluster is scanned
+  left to right; only the safe booleans `d`, `i` and `t` may precede a
+  value-taking `-m` or `-v`, which consumes the rest of the cluster or the next
+  argument (`-dm 0`, `-dm=0`, `-dm0`, `-itm 0`, `-dv /etc:/host`). Any other
+  shorthand in a cluster (`-em 0`, `-x`) is ambiguous and refused, while the
+  exact standalone `-d`, `-p`, `-e` and `-v` stay legal and `-e`/`-p` values are
+  never parsed as flags. The guard accepts only its single detached
+  `-v dataDir:/data` bind and refuses every clustered or attached `-v` spelling.
 - **Guard rejects widening.** `assertContainerBoundary` also refuses any added
   `--pid`, `--ipc`, `--uts` or `--cgroupns` namespace option, a second
   `--network` or `--net` alias, the host network, `--volumes-from`, and a missing

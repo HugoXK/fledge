@@ -236,11 +236,40 @@ test('the guard refuses extra boundary options in long, equals and short spellin
     ['-m4g', ['-m4g'], /memory|ceiling/],
     ['-m second', ['-m', '4g'], /memory|ceiling/],
     ['-m 1m after --memory 1g', ['-m', '1m'], /memory|ceiling/],
+    ['-dm 0 after --memory 1g', ['-dm', '0'], /memory|ceiling/],
+    ['-dm=0 after --memory 1g', ['-dm=0'], /memory|ceiling/],
+    ['-dm0 after --memory 1g', ['-dm0'], /memory|ceiling/],
+    ['-im 0 after --memory 1g', ['-im', '0'], /memory|ceiling/],
+    ['-tm 0 after --memory 1g', ['-tm', '0'], /memory|ceiling/],
+    ['-itm 0 after --memory 1g', ['-itm', '0'], /memory|ceiling/],
+    ['-dm 1g after --memory 1g', ['-dm', '1g'], /memory|ceiling/],
     ['--cpus 0', ['--cpus', '0'], /cpu|ceiling/],
     ['--cpus -1', ['--cpus', '-1'], /cpu|ceiling/],
     ['--pids-limit second', ['--pids-limit', '256'], /pids|ceiling/],
     ['--memory second', ['--memory', '4g'], /memory|ceiling/],
     ['--cpus second', ['--cpus', '2'], /cpu|ceiling/],
+  ]
+  for (const [label, flags, message] of refused) {
+    assert.throws(
+      () => assertContainerBoundary(withFlags(args, ...flags), UNIT_DATA_DIR),
+      message,
+      label,
+    )
+  }
+})
+
+test('the guard refuses clustered -v binds and ambiguous shorthand clusters', () => {
+  const args = unitArgs()
+  const refused: Array<[string, string[], RegExp]> = [
+    ['-dv /etc:/host', ['-dv', '/etc:/host'], /must not add a bind/],
+    ['-dv /var/run/docker.sock:/x', ['-dv', '/var/run/docker.sock:/x'], /must not add a bind|Docker socket/],
+    ['-iv /etc:/host', ['-iv', '/etc:/host'], /must not add a bind/],
+    ['-tv /etc:/host', ['-tv', '/etc:/host'], /must not add a bind/],
+    ['-itv /etc:/host', ['-itv', '/etc:/host'], /must not add a bind/],
+    ['-dv/etc:/host', ['-dv/etc:/host'], /must not add a bind/],
+    ['-em 0 ambiguous cluster', ['-em', '0'], /ambiguous|must not/],
+    ['-ep 80 ambiguous cluster', ['-ep', '80'], /ambiguous|must not/],
+    ['unknown shorthand cluster', ['-x', 'value'], /ambiguous|must not/],
   ]
   for (const [label, flags, message] of refused) {
     assert.throws(
@@ -261,6 +290,14 @@ test('the guard treats --net and -m as the same network and memory options', () 
     () => assertContainerBoundary(withFlags(withoutPair(args, '--memory'), '-m', '1g'), UNIT_DATA_DIR),
     'a sole positive -m must count as the memory ceiling',
   )
+  assert.doesNotThrow(
+    () =>
+      assertContainerBoundary(
+        withFlags(withoutPair(withoutPair(args, '--network'), '--memory'), '--net', 'fledge-other', '-m', '1g'),
+        UNIT_DATA_DIR,
+      ),
+    'a sole private --net with a sole positive -m is a legal boundary',
+  )
   assert.throws(
     () => assertContainerBoundary(withFlags(withoutPair(args, '--network'), '--net=host'), UNIT_DATA_DIR),
     /host network|must not add a network/,
@@ -270,6 +307,14 @@ test('the guard treats --net and -m as the same network and memory options', () 
     () => assertContainerBoundary(withFlags(withoutPair(args, '--memory'), '-m=0'), UNIT_DATA_DIR),
     /memory|ceiling/,
     'a sole -m may not remove the memory ceiling',
+  )
+  assert.doesNotThrow(
+    () => assertContainerBoundary(args, UNIT_DATA_DIR),
+    'the builder argv with its exact standalone -d, -p and -v stays legal',
+  )
+  assert.doesNotThrow(
+    () => assertContainerBoundary(withFlags(args, '-e', 'FLEDGE_TEST=-m 0'), UNIT_DATA_DIR),
+    'an -e value that looks like a flag must not be parsed as one',
   )
 })
 
