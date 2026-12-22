@@ -94,3 +94,66 @@ test('#2060: null, absent and zero requirement fields keep their legal defaults'
     }
   }
 })
+
+test('#2114: a required_status_checks.checks list that contradicts contexts is refused', async () => {
+  const bodies: unknown[] = [
+    { required_status_checks: { contexts: [], checks: [{ context: 'ci-ok', app_id: 1 }] } },
+    { required_status_checks: { contexts: ['ci-ok'], checks: [{ context: 'lint' }] } },
+    { required_status_checks: { contexts: ['ci-ok'], checks: 'ci-ok' } },
+    { required_status_checks: { contexts: ['ci-ok'], checks: [{ context: '' }] } },
+    { required_status_checks: { contexts: ['ci-ok'], checks: [{ context: 42 }] } },
+    { required_status_checks: { contexts: ['ci-ok'], checks: [null] } },
+    { required_status_checks: { contexts: ['ci-ok'], checks: [['ci-ok']] } },
+  ]
+  for (const body of bodies) {
+    const github = await protectionServer(body)
+    try {
+      const client = new GithubClient('token', github.url)
+      await assert.rejects(
+        () => client.getBranchProtection(OWNER, NAME, BRANCH),
+        refused,
+        `body ${JSON.stringify(body)} was mapped instead of refused`,
+      )
+    } finally {
+      await github.close()
+    }
+  }
+})
+
+test('#2114: checks consistent with contexts keep today\'s mapping', async () => {
+  const cases: Array<{ body: unknown; expected: { protected: boolean; requiredChecks: string[]; requiredApprovals: number } }> = [
+    {
+      body: { required_status_checks: { contexts: ['ci-ok'], checks: [{ context: 'ci-ok', app_id: 1 }] } },
+      expected: { protected: true, requiredChecks: ['ci-ok'], requiredApprovals: 0 },
+    },
+    {
+      body: { required_status_checks: { contexts: ['ci-ok'] } },
+      expected: { protected: true, requiredChecks: ['ci-ok'], requiredApprovals: 0 },
+    },
+    {
+      body: { required_status_checks: { contexts: [], checks: [] } },
+      expected: { protected: true, requiredChecks: [], requiredApprovals: 0 },
+    },
+    {
+      body: { required_status_checks: null },
+      expected: { protected: true, requiredChecks: [], requiredApprovals: 0 },
+    },
+    {
+      body: { required_status_checks: { contexts: ['ci-ok', 'lint'], checks: null } },
+      expected: { protected: true, requiredChecks: ['ci-ok', 'lint'], requiredApprovals: 0 },
+    },
+  ]
+  for (const { body, expected } of cases) {
+    const github = await protectionServer(body)
+    try {
+      const client = new GithubClient('token', github.url)
+      assert.deepEqual(
+        await client.getBranchProtection(OWNER, NAME, BRANCH),
+        expected,
+        `legal body ${JSON.stringify(body)} changed its mapping`,
+      )
+    } finally {
+      await github.close()
+    }
+  }
+})

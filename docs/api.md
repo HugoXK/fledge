@@ -524,7 +524,11 @@ integer. Reading `{}` or a missing count as `0` skipped the approvals sub-gate,
 and returning `['ci-ok', 42, '']` as `requiredChecks` broke the `string[]`
 contract the merge gate matches. A body that carries `checks: [...]` and no
 `contexts` is refused rather than mapped from `checks[].context`: GitHub always
-sends `contexts`, so refusing it fails closed instead of merging on a guess.
+sends `contexts`, so refusing it fails closed instead of merging on a guess. A
+present non-null `checks` list is validated too (#2114): it must be an array of
+plain objects with a non-empty string `context`, every context it names must also
+appear in `contexts`, and `contexts` stays the source of `requiredChecks`; a
+disagreement is refused instead of reading as "protected, no required checks".
 
 Five walks refuse a page whose payload is not the array the client maps: the two
 reads that feed the merge gate (check runs and reviews, #1756), the two
@@ -1398,7 +1402,15 @@ a Contents body instead of returning `null` (a directory listing still maps to
 `file` body whose `content` is not a string, whose non-absent `encoding` is not
 `base64`, or whose present `sha` is not a non-empty string or present `size` is
 not a non-negative safe integer is refused as unmappable instead of read as an
-empty file (#2052).
+empty file (#2052). Three rules keep a corrupt body from becoming rule text:
+a `base64` `content` is validated before decoding — standard alphabet, length and
+padding, with GitHub's line-wrapping newlines stripped — instead of being decoded
+to empty or partial content (#2110); invalid UTF-8 bytes (and lone surrogates on
+a non-`base64` body) are refused instead of decoded to replacement text (#2113);
+and a present `size` must equal the mapped body's actual byte length, the decoded
+bytes for `base64` or `Buffer.byteLength(content)` otherwise, so an understated
+size cannot bypass the rule/skill ceiling (#2112). `size` stays the decoded byte
+count and a missing `size` keeps the body-length fallback.
 `compareCommits` (`GET /compare/{base}...{head}`) and `getBranchProtection` (the
 `contexts` of `GET /branches/{branch}/protection`) are part of the same
 contract: an unmappable body throws instead of mapping to an empty answer
@@ -1554,9 +1566,11 @@ date looks; its merge commit is then not printed again as a bare commit, so ever
 source appears exactly once. `total_commits` greater than the returned commits,
 or a pull-request walk that hit its page cap, marks the notes partial and the body
 says so instead of describing a smaller release. A compare body that carries no
-`commits` array, or no finite `total_commits`, is a failed read rather than an
-empty range (#1888): the fallback to `commits.length` made "the range was read
-whole" true by construction, so it is refused and no draft is written from it. A
+`commits` array, or whose `total_commits` is not a non-negative safe integer or
+is smaller than the returned commits, is a failed read rather than an empty range
+(#1888, #2111): the fallback to `commits.length` made "the range was read whole"
+true by construction, and an impossible count made the completeness test true, so
+it is refused and no draft is written from it. A
 commit entry that is not a plain object with a non-empty string `sha`, or whose
 non-null `commit` is not an object or whose present `commit.message` is not a
 string, is refused rather than dropped (#2053), so a short mapped range cannot be

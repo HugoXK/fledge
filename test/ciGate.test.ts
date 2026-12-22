@@ -71,7 +71,8 @@ async function withCiGateRepo(
   facts: { protection: boolean; trigger: string; overrides?: CiGateOverrides },
   run: (built: Awaited<ReturnType<typeof buildApp>>, cookie: string, url: string) => Promise<void>,
 ): Promise<void> {
-  const content = Buffer.from(workflow(facts.trigger, 'npm test')).toString('base64')
+  const workflowText = workflow(facts.trigger, 'npm test')
+  const content = Buffer.from(workflowText).toString('base64')
   const overrides = facts.overrides ?? {}
   const server = await startFakeServer((request, response) => {
     const url = request.url ?? ''
@@ -80,7 +81,7 @@ async function withCiGateRepo(
       return
     }
     if (url === '/repos/o/r/contents/.github/workflows/ci.yml?ref=main') {
-      json(response, 200, overrides.workflowFile ?? { type: 'file', name: 'ci.yml', path: '.github/workflows/ci.yml', sha: 'b', size: 120, content, encoding: 'base64' })
+      json(response, 200, overrides.workflowFile ?? { type: 'file', name: 'ci.yml', path: '.github/workflows/ci.yml', sha: 'b', size: Buffer.byteLength(workflowText), content, encoding: 'base64' })
       return
     }
     if (url === '/repos/o/r/branches/main/protection') {

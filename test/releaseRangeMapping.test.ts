@@ -209,3 +209,81 @@ test('#2053: release notes refuse a compare entry without a sha instead of repor
     await server.close()
   }
 })
+
+test('#2111: a non-integer, negative or under-counted total_commits is refused', async () => {
+  const bodies: unknown[] = [
+    { status: 'ahead', ahead_by: 0, total_commits: -1, commits: [] },
+    { status: 'ahead', ahead_by: 0, total_commits: 1.5, commits: [{ sha: 'b'.repeat(40), commit: { message: 'x' } }] },
+    {
+      status: 'ahead',
+      ahead_by: 0,
+      total_commits: 1,
+      commits: [
+        { sha: 'b'.repeat(40), commit: { message: 'x' } },
+        { sha: 'c'.repeat(40), commit: { message: 'y' } },
+      ],
+    },
+  ]
+  for (const body of bodies) {
+    const { client, close } = await clientFor(body)
+    try {
+      await assert.rejects(
+        () => client.compareReleaseRange(OWNER, NAME, BASE, HEAD),
+        (error: unknown) => error instanceof GithubError
+          && error.status === 500
+          && error.reason === 'unmappable'
+          && /could not be mapped/.test(error.message),
+        `body ${JSON.stringify(body)} was mapped instead of refused`,
+      )
+    } finally {
+      await close()
+    }
+  }
+})
+
+test('#2111: legal total_commits values keep their completeness meaning', async () => {
+  const one = [{ sha: 'b'.repeat(40), commit: { message: 'x' } }]
+  const three = [
+    { sha: 'b'.repeat(40), commit: { message: 'x' } },
+    { sha: 'c'.repeat(40), commit: { message: 'y' } },
+    { sha: 'd'.repeat(40), commit: { message: 'z' } },
+  ]
+  const cases: Array<{ body: unknown; total: number; count: number; complete: boolean }> = [
+    { body: { status: 'ahead', ahead_by: 0, total_commits: 0, commits: [] }, total: 0, count: 0, complete: true },
+    { body: { status: 'ahead', ahead_by: 3, total_commits: 3, commits: three }, total: 3, count: 3, complete: true },
+    { body: { status: 'ahead', ahead_by: 3, total_commits: 3, commits: one }, total: 3, count: 1, complete: false },
+  ]
+  for (const { body, total, count, complete } of cases) {
+    const { client, close } = await clientFor(body)
+    try {
+      const range = await client.compareReleaseRange(OWNER, NAME, BASE, HEAD)
+      assert.equal(range.totalCommits, total)
+      assert.equal(range.commits.length, count)
+      assert.equal(range.totalCommits <= range.commits.length, complete)
+    } finally {
+      await close()
+    }
+  }
+})
+
+test('#2111: release notes refuse an impossible total_commits instead of writing a complete empty draft', async () => {
+  const { collectReleaseNotes } = await import('../src/releases/notes.js')
+  const server = await startFakeServer((request, response) => {
+    const url = request.url ?? ''
+    if (url.startsWith(`/repos/${OWNER}/${NAME}/compare/`)) return json(response, 200, { status: 'ahead', ahead_by: 0, total_commits: -1, commits: [] })
+    if (url.startsWith(`/repos/${OWNER}/${NAME}/commits/`)) return json(response, 200, { sha: 'e'.repeat(40), commit: { committer: { date: '2026-10-01T00:00:00Z' } } })
+    if (url.startsWith(`/repos/${OWNER}/${NAME}/pulls?`)) return json(response, 200, [])
+    return json(response, 404, { message: 'Not Found' })
+  })
+  try {
+    const { GithubClient } = await import('../src/repos/github.js')
+    const client = new GithubClient('gh-token', server.url)
+    await assert.rejects(
+      () => collectReleaseNotes(client, { owner: OWNER, name: NAME, previousTag: BASE, targetSha: HEAD }),
+      /could not be mapped/,
+      'release notes were written from a range with total_commits -1',
+    )
+  } finally {
+    await server.close()
+  }
+})

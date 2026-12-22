@@ -283,6 +283,22 @@ export function mapRelease(release: ReleasePayload): GithubReleaseInfo {
 // #2052: a contents read answers with a file, a directory listing or a 404.
 // Anything else is a refusal; reading an unreadable body as an empty file hides
 // a missing rule or source from the caller.
+const BASE64_BODY = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+      index += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
 export function mapContentAtRef(
   data: unknown,
   path: string,
@@ -310,11 +326,37 @@ export function mapContentAtRef(
     if ((rawSize ?? 0) > 0) throw new GithubError(500, `${path} is ${String(rawSize)} bytes; the contents API returned no base64 content`, 'unmappable')
     if (rawContent !== '') throw unreadable()
   }
-  const content = encoding === 'base64' ? Buffer.from(rawContent, 'base64').toString('utf8') : rawContent
+  const invalidUtf8 = (): GithubError => new GithubError(500, `file ${path} at ${ref} could not be mapped; refusing to read an invalid UTF-8 file body`, 'unmappable')
+  let content: string
+  let bodyBytes: number
+  if (encoding === 'base64') {
+    // #2110: Node's base64 decoder silently drops non-alphabet characters and
+    // accepts short input, so validate first. GitHub wraps base64 at 60 columns;
+    // the line breaks are transport formatting, not payload.
+    const compact = rawContent.replace(/[\r\n]/g, '')
+    if (!BASE64_BODY.test(compact)) throw unreadable()
+    const decoded = Buffer.from(compact, 'base64')
+    try {
+      // #2113: a strict UTF-8 decode refuses replacement text as rule content.
+      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(decoded)
+    } catch {
+      throw invalidUtf8()
+    }
+    bodyBytes = decoded.length
+  } else {
+    if (hasLoneSurrogate(rawContent)) throw invalidUtf8()
+    content = rawContent
+    bodyBytes = Buffer.byteLength(rawContent, 'utf8')
+  }
+  // #2112: a declared size must describe the mapped body; a small claim must
+  // not bypass the rule/skill size ceiling.
+  if (rawSize !== undefined && rawSize !== bodyBytes) {
+    throw new GithubError(500, `file ${path} at ${ref} could not be mapped; refusing a file whose size does not match its body`, 'unmappable')
+  }
   return {
     type: 'file',
     sha: rawSha === undefined ? sha256Hex(content) : rawSha,
-    size: rawSize === undefined ? Buffer.byteLength(content) : rawSize,
+    size: rawSize === undefined ? bodyBytes : rawSize,
     content,
   }
 }
@@ -334,8 +376,20 @@ export function mapBranchProtection(
   let requiredChecks: string[] = []
   if (statusChecks !== undefined && statusChecks !== null) {
     if (typeof statusChecks !== 'object' || Array.isArray(statusChecks)) throw unmappable
-    const contexts = (statusChecks as { contexts?: unknown }).contexts
+    const subfields = statusChecks as { contexts?: unknown; checks?: unknown }
+    const contexts = subfields.contexts
     if (!Array.isArray(contexts) || !contexts.every((context) => typeof context === 'string' && context !== '')) throw unmappable
+    // #2114: a checks list that disagrees with contexts could read as "no
+    // required checks" and skip the merge gate; validate it without mapping it.
+    const checks = subfields.checks
+    if (checks !== undefined && checks !== null) {
+      if (!Array.isArray(checks)) throw unmappable
+      for (const check of checks) {
+        const entry = plainRecord(check)
+        if (entry === null || typeof entry.context !== 'string' || entry.context === '') throw unmappable
+        if (!contexts.includes(entry.context)) throw unmappable
+      }
+    }
     requiredChecks = contexts
   }
   const reviews = record.required_pull_request_reviews
@@ -362,7 +416,10 @@ export function mapCompareReleaseRange(
   if (typeof result !== 'object' || result === null || Array.isArray(result)) throw unreadable()
   const record = result as { status?: string; ahead_by?: number; total_commits?: unknown; commits?: unknown }
   const totalCommits = record.total_commits
-  if (!Array.isArray(record.commits) || typeof totalCommits !== 'number' || !Number.isFinite(totalCommits)) throw unreadable()
+  // #2111: an impossible total would make `totalCommits <= commits.length`
+  // claim a partial range was read whole.
+  if (!Array.isArray(record.commits) || typeof totalCommits !== 'number' || !Number.isSafeInteger(totalCommits) || totalCommits < 0) throw unreadable()
+  if (record.commits.length > totalCommits) throw unreadable()
   const unreadableEntry = (): GithubError => new GithubError(500, `compare ${base}...${head} could not be mapped; refusing to describe a release from an unreadable commit list`, 'unmappable')
   const commits: Array<{ sha: string; title: string; url: string }> = []
   for (const entry of record.commits) {
