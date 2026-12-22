@@ -2,7 +2,7 @@ import type { Config } from '../config.js'
 import { translator, type Locale } from '../i18n.js'
 import { csrfField, escapeHtml, layout, type Viewer } from './layout.js'
 import type { StrategyBundleRow, StrategyPointers } from '../db.js'
-import { diffStrategies, type StrategySections } from '../strategy/bundle.js'
+import { diffStrategies, parseStrategySections, type StrategySections } from '../strategy/bundle.js'
 
 // #433 slice 1: the strategy page. It shows which strategy version and hash a
 // repository is on, what each section is derived from, and one action: freeze the
@@ -26,14 +26,10 @@ export function strategyPage(input: {
   const candidate = pointers.candidate
   const stable = pointers.stable
   const canary = pointers.canary
-  const sections = (bundle: StrategyBundleRow | undefined): Array<[string, string]> => {
-    if (bundle === undefined) return []
-    try {
-      const parsed = JSON.parse(bundle.sections_json) as Record<string, string>
-      return Object.entries(parsed).sort(([left], [right]) => left.localeCompare(right))
-    } catch {
-      return []
-    }
+  const sections = (bundle: StrategyBundleRow | undefined): Array<[string, string]> | null => {
+    if (bundle === undefined) return null
+    const parsed = parseStrategySections(bundle.sections_json)
+    return parsed === null ? null : Object.entries(parsed)
   }
   const pointerRow = (name: string, version: string, hash: string): string =>
     `<tr><td><code>${escapeHtml(name)}</code></td><td>${version === '' ? `<span class="fine">${escapeHtml(t('未设置', 'none'))}</span>` : `<span class="fine">v${escapeHtml(version)}</span>`}</td><td>${hash === '' ? '' : `<code>${escapeHtml(hash.slice(0, 12))}</code>`}</td></tr>`
@@ -44,6 +40,13 @@ export function strategyPage(input: {
       return `<li><span class="fine">v${String(bundle.version)}</span> <code>${escapeHtml(bundle.hash.slice(0, 12))}</code>${current ? ` · <strong>${escapeHtml(t('当前 candidate', 'current candidate'))}</strong>` : ''}${bundle.parent_version === null ? '' : ` · ${escapeHtml(t('父版本', 'parent'))} v${String(bundle.parent_version)}`} <span class="fine">${escapeHtml(bundle.created_at)}</span></li>`
     }).join('')}</ul>`
   const sectionList = candidate === null ? [] : sections(bundles.find((bundle) => bundle.version === candidate.version))
+  const sectionsHtml = candidate === null
+    ? `<p class="fine">${escapeHtml(t('当前没有 candidate：冻结一次会得到 v1。', 'There is no candidate yet: freezing once produces v1.'))}</p>`
+    : sectionList === null
+      ? `<p class="fine">${t('当前 candidate 的节无法读取', "This candidate's sections could not be read")}</p>`
+      : sectionList.length === 0
+        ? `<p class="fine">${escapeHtml(t('当前 candidate 没有节', 'This candidate has no sections'))}</p>`
+        : `<ul class="list">${sectionList.map(([key, value]) => `<li><code>${escapeHtml(key)}</code> <span class="fine">${escapeHtml(value)}</span></li>`).join('')}</ul>`
   const body = `<a class="back" href="/repos/${escapeHtml(repoId)}">← ${escapeHtml(t('返回仓库', 'Back to the repository'))}</a>
     <section class="card" data-strategy>
       <div class="eyebrow">${escapeHtml(t('开发策略', 'DEVELOPMENT STRATEGY'))}</div>
@@ -61,9 +64,7 @@ export function strategyPage(input: {
         </tbody>
       </table>
       <h2>${escapeHtml(t('当前 candidate 的节', 'Sections of the current candidate'))}</h2>
-      ${sectionList.length === 0
-        ? `<p class="fine">${escapeHtml(t('当前没有 candidate：冻结一次会得到 v1。', 'There is no candidate yet: freezing once produces v1.'))}</p>`
-        : `<ul class="list">${sectionList.map(([key, value]) => `<li><code>${escapeHtml(key)}</code> <span class="fine">${escapeHtml(value)}</span></li>`).join('')}</ul>`}
+      ${sectionsHtml}
       <form method="post" action="/repos/${escapeHtml(repoId)}/strategy" class="form">
         ${csrfField(viewer)}
         <input type="hidden" name="base" value="${escapeHtml(candidate === null ? '0' : String(candidate.version))}" />

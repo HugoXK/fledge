@@ -1764,7 +1764,15 @@ five minutes, and a recent-activity list; SSE updates it every second. When a
 job finishes, Fledge captures a per-role call snapshot into
 `jobs.team_stats_json`. The admin metrics page aggregates those snapshots into
 jobs with stats, average participating roles, Lead-only jobs and calls per role,
-and the job page shows the same per-role table.
+and the job page shows the same per-role table. A stored snapshot can outlive the
+process that wrote it, so both readers treat a corrupt value as missing rather
+than letting it fail the page: `teamState` drops a timeline entry whose `at` is
+outside the Date range, ignores an ended entry with an invalid timestamp when
+computing the last activity, and normalizes a call count to a non-negative
+integer; `teamTimeline` prints `—` for an invalid timestamp; the job page's
+`jobTeamStats` skips null and non-object entries, falls back to the empty state
+when no valid entry remains, clamps an invalid call count to `0` and prints `—`
+for an invalid `lastActivityAt`.
 
 ### Delivery metrics, job timeline and learning ledger
 
@@ -3065,7 +3073,12 @@ the `users` row so the repo-scoped cascade fires, and writes one `trial.purged`
 retention row with `user_id` NULL so it survives. The page's purge section reads
 those rows (`Store.recentPurgeAudits`) and renders the reason, the operator, the
 row total and the per-currency spend — the aggregate never folds buckets, because
-`cost_usd` is in each row's own currency.
+`cost_usd` is in each row's own currency. The renderer reads a stored audit
+defensively: row counts and `unknownRequests` count only non-negative integers,
+and a spend bucket is skipped as a whole unless it is an object with a string
+currency, a finite non-negative amount and a non-negative integer request count;
+a malformed `spend` or `rows` value is ignored instead of rendering `NaN`,
+`Infinity` or a fraction.
 
 The superadmin deletion (#691) sits on the same delete path. `GET
 /admin/users/:id/delete` is a read-only preview that renders the purge's own
@@ -4383,7 +4396,14 @@ need the promotion decision of a later slice, and a freeze that could move them
 would ship a strategy without the human approval this epic requires.
 
 `GET /repos/:id/strategy` (owner only) renders the three pointers, the sections of
-the current candidate and their sources, and the version history. The form it
+the current candidate and their sources, and the version history. Sections are
+read only through `parseStrategySections`: the stored JSON must be a plain object
+whose values are all strings (an array, scalar, malformed JSON or a non-string
+value is unreadable). The page keeps three distinct states — no candidate, a
+candidate whose sections cannot be read (`This candidate's sections could not be
+read` / `当前 candidate 的节无法读取`), and a valid candidate with an empty map
+(`This candidate has no sections` / `当前 candidate 没有节`) — and lists the
+sections in canonical order otherwise. The form it
 carries includes the candidate version it rendered, and `POST /repos/:id/strategy`
 (owner only, CSRF, maintainer role) compares that base with the current candidate
 inside one transaction: a stale form is refused naming both versions and writes

@@ -67,3 +67,49 @@ export function reconstructAttributionGround(recorded: Attribution | null, obser
   }
   return steps.length === 0 ? null : { steps }
 }
+
+// Bridge snapshots and stored stats can outlive the process that wrote them.
+// A timestamp outside the Date range or a negative/fractional call count is a
+// corrupt value, not something the page should throw on or print verbatim.
+const MAX_DATE_MS = 8.64e15
+
+export function validTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_DATE_MS
+}
+
+export function nonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0
+}
+
+export interface JobTeamStatsEntry {
+  role: string
+  label: string
+  calls: number
+  activity: string
+  tool: string
+  step: string
+  lastActivityAt: number | null
+}
+
+export function parseJobTeamStats(json: string | null): JobTeamStatsEntry[] | null {
+  if (json === null) return null
+  try {
+    const parsed: unknown = JSON.parse(json)
+    if (!Array.isArray(parsed)) return null
+    const entries = parsed
+      .filter((entry): entry is Record<string, unknown> =>
+        entry !== null && typeof entry === 'object' && !Array.isArray(entry) && typeof (entry as Record<string, unknown>).role === 'string')
+      .map((entry) => ({
+        role: String(entry.role),
+        label: typeof entry.label === 'string' ? entry.label : String(entry.role),
+        calls: nonNegativeInteger(entry.calls) ? entry.calls : 0,
+        activity: typeof entry.activity === 'string' ? entry.activity : 'idle',
+        tool: typeof entry.tool === 'string' ? entry.tool : '',
+        step: typeof entry.step === 'string' ? entry.step : '',
+        lastActivityAt: validTimestamp(entry.lastActivityAt) ? entry.lastActivityAt : null,
+      }))
+    return entries.length === 0 ? null : entries
+  } catch {
+    return null
+  }
+}
