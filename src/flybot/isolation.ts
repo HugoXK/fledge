@@ -79,14 +79,22 @@ function optionValues(args: string[], name: string): string[] {
   return values
 }
 
+function assertUnprivilegedUser(user: string): void {
+  const name = user.split(':')[0] ?? ''
+  if (name === '' || name === '0' || name === 'root') {
+    throw new Error(`FlyBot container must run as an unprivileged user, got "${name}"`)
+  }
+}
+
 // Docker's shorthand syntax clusters boolean flags before a value-taking one:
 // `-dm 0` is parsed as `-d -m 0`, and `-dm=0` / `-dm0` carry the value in the
 // cluster. The value-taking shorthand consumes the rest of the cluster (with an
 // optional leading `=`) or the next argument, so every single-dash argument is
-// scanned character by character. `-m` (memory) and `-v` (volume) are the two
-// boundary shorthands this guard must count. Only the safe booleans `d`, `i`
-// and `t` may precede them in a cluster; any other shorthand is ambiguous
-// (`-em 0` could be `-e` with an attached value or `-m 0`) and is refused.
+// scanned character by character. `-m` (memory), `-v` (volume) and `-u` (user)
+// are the boundary shorthands this guard must parse. Only the safe booleans
+// `d`, `i` and `t` may precede them in a cluster; any other shorthand is
+// ambiguous (`-em 0` could be `-e` with an attached value or `-m 0`) and is
+// refused.
 const SAFE_CLUSTER_BOOLEANS = new Set(['d', 'i', 't'])
 
 // These standalone shorthands take the next argument as a value; that value is
@@ -117,7 +125,7 @@ function shorthandValues(args: string[]): ShorthandValue[] {
     for (let position = 0; position < body.length; position += 1) {
       const shorthand = body[position] ?? ''
       if (SAFE_CLUSTER_BOOLEANS.has(shorthand)) continue
-      if (shorthand !== 'm' && shorthand !== 'v') {
+      if (shorthand !== 'm' && shorthand !== 'v' && shorthand !== 'u') {
         throw new Error(`FlyBot container arguments must not use an ambiguous or unknown shorthand cluster, got "${argument}"`)
       }
       let value = body.slice(position + 1)
@@ -183,7 +191,11 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
   if (network === '' || network === 'host' || network.startsWith('container:')) {
     throw new Error(`FlyBot container must not add a network or use the host network, got "${network}"`)
   }
-  const volumeFlags = shorthandValues(args).filter((occurrence) => occurrence.shorthand === 'v')
+  const shorthands = shorthandValues(args)
+  const volumeFlags = shorthands.filter((occurrence) => occurrence.shorthand === 'v')
+  for (const occurrence of shorthands) {
+    if (occurrence.shorthand === 'u') assertUnprivilegedUser(occurrence.value)
+  }
   for (const occurrence of volumeFlags) {
     // The builder only ever emits the single detached `-v dataDir:/data`; any
     // other spelling (`-v=...`, `-v...`, `-dv ...`) is refused outright.
@@ -225,12 +237,7 @@ export function assertContainerBoundary(args: string[], dataDir: string): string
       }
     }
     const user = optionValue(args, index, '--user')
-    if (user !== undefined) {
-      const name = user.split(':')[0] ?? ''
-      if (name === '' || name === '0' || name === 'root') {
-        throw new Error(`FlyBot container must run as an unprivileged user, got "${name}"`)
-      }
-    }
+    if (user !== undefined) assertUnprivilegedUser(user)
     const securityOpt = optionValue(args, index, '--security-opt')
     if (securityOpt !== undefined && securityOpt !== 'no-new-privileges') {
       throw new Error(`FlyBot container must keep no-new-privileges, got "${securityOpt}"`)
