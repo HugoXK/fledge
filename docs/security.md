@@ -43,9 +43,14 @@ a mount or a network:
 - **Read-only root.** `--read-only` plus one tmpfs at `/tmp`
   (`rw,noexec,nosuid,size=64m`). Only the repository's own data directory is a
   host bind; the container cannot rewrite the image the next job starts from.
+  A later boolean assignment that disables it (`--read-only=false`,
+  `--read-only=0`) is refused.
 - **No capabilities.** `--cap-drop ALL` with `--security-opt no-new-privileges`
   and a non-root `--user`, so a process inside cannot gain one back through a
-  setuid binary.
+  setuid binary. The `--user` check normalizes numeric IDs, so root spellings
+  such as `--user 00`, `000`, `+0` or `00:1000` are refused, and so are a root
+  group (`--user 1000:0`, `1000:root`, `1000:00`) and every `--group-add`
+  option.
 - **No host Docker socket.** The arguments never carry `/var/run/docker.sock`;
   the socket is root on the host, so mounting it into a tenant container would
   make every other tenant reachable.
@@ -74,9 +79,10 @@ a mount or a network:
   `-v dataDir:/data` bind and refuses every clustered or attached `-v` spelling.
 - **Guard rejects widening.** `assertContainerBoundary` also refuses any added
   `--pid`, `--ipc`, `--uts` or `--cgroupns` namespace option, a second
-  `--network` or `--net` alias, the host network, `--volumes-from`, and a missing
-  `--security-opt no-new-privileges`, so a future argument edit fails in
-  `npm test` before it starts a container.
+  `--network` or `--net` alias, the host network, `--volumes-from`,
+  `--env-file` and `--label-file` (Docker reads those host files in the client,
+  outside any bind), and a missing `--security-opt no-new-privileges`, so a
+  future argument edit fails in `npm test` before it starts a container.
 
 `npm run isolation:check` starts a throwaway container with exactly those
 arguments and asserts each fact from inside it: the root refuses a write, the
@@ -284,6 +290,11 @@ tracked as `sessions.recent_auth_at`:
   over the address `TRUST_PROXY` resolves, so a caller cannot mint a new bucket
   with a header or a form field, and a refused attempt answers the plugin's 429
   before the handler — and therefore before anything is written or audited.
+  `rateLimitKey` folds every valid IPv4-mapped IPv6 address (`::ffff:0:0/96`,
+  whether written dotted, hexadecimal, expanded or in mixed case) into the
+  canonical dotted IPv4 key, so one client cannot rotate spellings for extra
+  buckets and two mapped clients never share a `/64` bucket; non-mapped IPv6
+  addresses still key on their `/64` prefix.
 
 The literal buckets are fixed constants in `src/app.ts`: `destructiveLimit` is
 `max: 60` in a `timeWindow` of `60_000` ms, and `feedbackLimit` /
