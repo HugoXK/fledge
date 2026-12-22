@@ -18,12 +18,16 @@ export const MAX_ACTIVE_JOBS_SETTING = 'runner.max_active_jobs'
  */
 export const LEADER_LEASE_MS = 3 * 60_000
 
-/** A stored value wins when it is a whole number of at least zero: zero is a
- *  real setting (admit nothing) and `atCapacity` reads it that way, so clamping
- *  it to one would quietly accept a job an operator meant to refuse. */
+/** A stored value wins when it is a canonical decimal whole number of at least
+ *  zero: zero is a real setting (admit nothing) and `atCapacity` reads it that
+ *  way, so clamping it to one would quietly accept a job an operator meant to
+ *  refuse. Surrounding whitespace is ignored; signs, fractions, exponents and
+ *  radix prefixes are not decimal settings and fall back to the env seed. */
 function usable(value: string | undefined): number | undefined {
   if (value === undefined) return undefined
-  const parsed = Number(value)
+  const trimmed = value.trim()
+  if (!/^\d+$/.test(trimmed)) return undefined
+  const parsed = Number(trimmed)
   if (!Number.isSafeInteger(parsed) || parsed < 0) return undefined
   return parsed
 }
@@ -42,8 +46,8 @@ export function storedMaxActiveJobs(store: SettingsStore, fallback: number): num
  * number and the environment is the documented knob, so a restart re-seeds it
  * even when another process left a different value there; an operator's edit to
  * the row applies from the next tick until that restart. Returns the value it
- * wrote and the value that stood before it (undefined when the row was absent),
- * so the caller can name a replacement instead of guessing.
+ * wrote and the value that stood before it (undefined when the row was absent
+ * or unreadable), so the caller can name a replacement instead of guessing.
  */
 export function seedMaxActiveJobs(store: SettingsStore, fallback: number): { previous: number | undefined; seeded: number } {
   const previous = usable(store.getSetting(MAX_ACTIVE_JOBS_SETTING))

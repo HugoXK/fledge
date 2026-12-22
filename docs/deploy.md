@@ -422,7 +422,9 @@ To change the cap on a running host without restarting:
 sqlite3 data/fledge.db "UPDATE settings SET value = '3' WHERE key = 'runner.max_active_jobs'"
 ```
 
-The next tick reads the new value. An unreadable value in the row falls back to
+The next tick reads the new value. The value must be a decimal non-negative
+integer; surrounding whitespace is ignored. An absent, blank, signed, fractional,
+exponent, radix-prefixed, or otherwise unreadable value falls back to
 `PLATFORM_MAX_ACTIVE_JOBS`.
 
 ### Weekly release pull request
