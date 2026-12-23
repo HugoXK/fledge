@@ -65,3 +65,94 @@ test('chief transcript keeps human turns and redacts internal job prompts', () =
   assert.equal(messages.some((message) => message.text.includes('Internal job reply')), false)
   assert.equal(redactChiefText('ghp_123456789012345678901234567890'), '[redacted-github-token]')
 })
+
+function makeMultiZip(entries: { name: string; text: string; compress?: boolean }[]): Buffer {
+  const localParts: Buffer[] = []
+  const centralParts: Buffer[] = []
+  let localOffset = 0
+  for (const entry of entries) {
+    const filename = Buffer.from(entry.name)
+    const plain = Buffer.from(entry.text)
+    const data = entry.compress ? deflateRawSync(plain) : plain
+    const method = entry.compress ? 8 : 0
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(method, 8)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(plain.length, 22)
+    local.writeUInt16LE(filename.length, 26)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(method, 10)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(plain.length, 24)
+    central.writeUInt16LE(filename.length, 28)
+    central.writeUInt32LE(localOffset, 42)
+    localParts.push(local, filename, data)
+    centralParts.push(central, filename)
+    localOffset += local.length + filename.length + data.length
+  }
+  const centralDirectory = Buffer.concat(centralParts)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(entries.length, 8)
+  eocd.writeUInt16LE(entries.length, 10)
+  eocd.writeUInt32LE(centralDirectory.length, 12)
+  eocd.writeUInt32LE(localOffset, 16)
+  return Buffer.concat([...localParts, centralDirectory, eocd])
+}
+
+test('zip reader returns null for corrupt deflate data', () => {
+  const zip = makeZip('session.jsonl', 'hello', true)
+  const dataStart = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28)
+  zip.writeUInt8(zip.readUInt8(dataStart) ^ 0xff, dataStart)
+  assert.doesNotThrow(() => readZipText(zip, /^session\.jsonl$/))
+  assert.equal(readZipText(zip, /^session\.jsonl$/), null)
+})
+
+test('zip reader returns null when a stored size claims central-directory bytes', () => {
+  const text = 'hello'
+  const zip = makeZip('session.jsonl', text)
+  const dataStart = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28)
+  const eocd = zip.length - 22
+  const cdOffset = zip.readUInt32LE(eocd + 16)
+  assert.equal(cdOffset - dataStart, text.length)
+  zip.writeUInt32LE(text.length + 16, cdOffset + 20)
+  assert.ok(dataStart + text.length + 16 < zip.length)
+  assert.equal(readZipText(zip, /^session\.jsonl$/), null)
+})
+
+test('zip reader returns null when a stored size runs past the buffer', () => {
+  const text = 'hello'
+  const zip = makeZip('session.jsonl', text)
+  const dataStart = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28)
+  const eocd = zip.length - 22
+  const cdOffset = zip.readUInt32LE(eocd + 16)
+  assert.equal(cdOffset - dataStart, text.length)
+  zip.writeUInt32LE(text.length + 1_000, cdOffset + 20)
+  assert.ok(dataStart + text.length + 1_000 > zip.length)
+  assert.equal(readZipText(zip, /^session\.jsonl$/), null)
+})
+
+test('zip reader returns null when a stored size claims the next entry', () => {
+  const zip = makeMultiZip([
+    { name: 'session.jsonl', text: 'hello' },
+    { name: 'other.txt', text: 'world' },
+  ])
+  const eocd = zip.length - 22
+  const cdOffset = zip.readUInt32LE(eocd + 16)
+  zip.writeUInt32LE(Buffer.byteLength('hello') + 3, cdOffset + 20)
+  assert.equal(readZipText(zip, /^session\.jsonl$/), null)
+})
+
+test('zip reader accepts entries that end exactly at the next boundary', () => {
+  const zip = makeMultiZip([
+    { name: 'session.jsonl', text: 'hello' },
+    { name: 'other.txt', text: 'world', compress: true },
+  ])
+  assert.equal(readZipText(zip, /^session\.jsonl$/), 'hello')
+  assert.equal(readZipText(zip, /^other\.txt$/), 'world')
+})
