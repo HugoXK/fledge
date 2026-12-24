@@ -3535,10 +3535,11 @@ export class Jobs {
         // #1865: a corrupt counter is read as zero — `NaN >= 5` is false forever,
         // which would switch the bound off, and `String(NaN)` wrote that poison
         // back. `Infinity` fired the bound on the first try and `-3` moved it.
-        // This is `discoveryPromotion`'s rule, applied to the last counter without
-        // it; the write-back stays a plain non-negative integer.
-        const stored = Number(this.store.getSetting(triesKey) ?? '0')
-        const previous = Number.isFinite(stored) && stored > 0 ? Math.floor(stored) : 0
+        // #2098: `Number()` also accepted `0x4`, `1e2`, `4.0` and `+4`, which
+        // fired the bound early or wrote a shifted count. Only a canonical
+        // ASCII-decimal non-negative safe integer is a count; the write-back
+        // stays a plain non-negative integer.
+        const previous = parseCounter(this.store.getSetting(triesKey))
         const tries = previous + 1
         if (tries >= FOLLOWUP_REFUSAL_BOUND) {
           this.store.deleteSetting(triesKey)
