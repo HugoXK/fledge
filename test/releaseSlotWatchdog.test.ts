@@ -24,6 +24,9 @@ const driverScript = fileURLToPath(new URL('../scripts/release-slot-watchdog.mjs
 const NOW = '2026-11-20T20:10:00.000Z'
 const SLOT = '2026-11-20T12:00:00.000Z'
 const GRACE_ENDS = '2026-11-20T13:00:00.000Z'
+// #2101: the no-run alarm waits one day after grace so a late run is read before
+// the slot is called "no run". These dates stay inside the same Friday slot.
+const SETTLED_NOW = '2026-11-21T13:00:00.000Z'
 
 function release(publishedAt: string, tag = 'v0.4.2'): SlotRelease {
   return { tag_name: tag, published_at: publishedAt, html_url: `https://github.com/o/r/releases/tag/${tag}` }
@@ -75,7 +78,7 @@ test('a release published before the slot does not cover the week', () => {
   // 11:17Z is the manual dispatch that produced v0.4.0 on 2026-11-20 in the
   // card's evidence; it belongs to the previous slot's day.
   const decision = decideSlotWatchdog({
-    now: NOW,
+    now: SETTLED_NOW,
     releases: [release('2026-11-20T11:17:44Z', 'v0.4.0')],
     runs: [run(43785416662, 'workflow_dispatch', '2026-11-20T11:17:44Z')],
     issues: [],
@@ -106,18 +109,18 @@ test('a missed week opens exactly one card naming the week, the slot, the grace 
 })
 
 test('the card records the API Date it used instead of a host clock reading', () => {
-  const decision = decideSlotWatchdog({ now: NOW, releases: [], runs: [], issues: [] })
+  const decision = decideSlotWatchdog({ now: SETTLED_NOW, releases: [], runs: [], issues: [] })
   assert.equal(decision.action, 'missed')
-  assert.match(decision.issue?.body ?? '', /API Date used: 2026-11-20T20:10:00\.000Z/)
+  assert.match(decision.issue?.body ?? '', /API Date used: 2026-11-21T13:00:00\.000Z/)
   assert.notEqual(decision.checkedAt, undefined)
-  assert.equal(decision.checkedAt, NOW)
+  assert.equal(decision.checkedAt, SETTLED_NOW)
 })
 
 test('a rerun of the same week opens no second card', () => {
-  const first = decideSlotWatchdog({ now: NOW, releases: [], runs: [], issues: [] })
+  const first = decideSlotWatchdog({ now: SETTLED_NOW, releases: [], runs: [], issues: [] })
   const marker = markerFor(SLOT)
   const again = decideSlotWatchdog({
-    now: '2026-11-20T21:10:00.000Z',
+    now: '2026-11-21T14:00:00.000Z',
     releases: [],
     runs: [],
     issues: [issue(`${first.issue?.body ?? ''}`)],
@@ -126,6 +129,59 @@ test('a rerun of the same week opens no second card', () => {
   assert.equal(again.existingIssueNumber, 900)
   assert.equal(again.issue, undefined)
   assert.match(marker, /2026-11-20T12:00:00\.000Z/)
+})
+
+test('a no-run tick before the settle window defers instead of freezing a no-run card', () => {
+  const decision = decideSlotWatchdog({ now: NOW, releases: [], runs: [], issues: [] })
+  assert.equal(decision.action, 'defer')
+  assert.equal(decision.issue, undefined)
+  assert.equal(decision.alarm, undefined)
+  assert.match(decision.reason, /no run observed as of 2026-11-20T20:10:00\.000Z/)
+  assert.match(decision.reason, /2026-11-21T13:00:00\.000Z/)
+})
+
+test('a no-run tick followed by late failing runs names the runs and the failed Decide step, and still opens one card', () => {
+  // #2101: the 12-18 slot ticked before its late runs arrived. The first tick
+  // must stay open; the later tick must name the runs and why `Decide` failed.
+  const first = decideSlotWatchdog({ now: '2026-12-18T14:37:00.000Z', releases: [], runs: [], issues: [] })
+  assert.equal(first.action, 'defer')
+  assert.equal(first.issue, undefined)
+
+  const lateRuns: SlotRun[] = [
+    { ...run(50344033467, 'schedule', '2026-12-18T16:58:35Z'), conclusion: 'failure', head_sha: 'ffae70cd11cc' },
+    { ...run(50355403545, 'schedule', '2026-12-18T17:59:24Z'), conclusion: 'failure', head_sha: 'ffae70cd11cc' },
+  ]
+  const failedDecide = {
+    decision: 'failed',
+    shouldRelease: true,
+    ciOkReads: [],
+    reason: 'report-blocked: release PR #1837 is not the mechanical release: release PR #1837 has no file list to judge',
+  }
+  const late = decideSlotWatchdog({
+    now: '2026-12-18T18:10:00.000Z',
+    releases: [],
+    runs: lateRuns,
+    issues: [],
+    decision: failedDecide,
+  })
+  assert.equal(late.action, 'missed')
+  assert.equal(late.alarm, 'workflow-failed')
+  const body = late.issue?.body ?? ''
+  assert.match(body, /50344033467/)
+  assert.match(body, /50355403545/)
+  assert.match(body, /`Decide` step recorded `failed`: report-blocked: release PR #1837/)
+  assert.match(body, /#1837/)
+  assert.doesNotMatch(body, /did not run for this slot/)
+
+  const again = decideSlotWatchdog({
+    now: '2026-12-18T19:10:00.000Z',
+    releases: [],
+    runs: lateRuns,
+    issues: [issue(body, 1200)],
+    decision: failedDecide,
+  })
+  assert.equal(again.action, 'already-open')
+  assert.equal([first.issue, late.issue, again.issue].filter(Boolean).length, 1, 'one card for the slot')
 })
 
 test('#1325 AC7 — the early-read shape is a fixture, not a story', () => {
@@ -280,7 +336,9 @@ test('the driver posts nothing on a day that shipped, and nothing on a dry run',
     await shipped.close()
   }
 
-  const empty = await serve(recorded, {})
+  const empty = await serve(recorded, {
+    runs: [{ ...run(45006001541, 'schedule', '2026-11-20T12:00:30Z'), conclusion: 'failure' }],
+  })
   try {
     const result = await drive(empty.url, ['--dry-run'])
     assert.equal(result.code, 0, result.stderr)
@@ -288,6 +346,20 @@ test('the driver posts nothing on a day that shipped, and nothing on a dry run',
     assert.match(result.stdout, /missed/)
   } finally {
     await empty.close()
+  }
+})
+
+test('the driver posts nothing while the no-run settle window is open (#2101)', async () => {
+  const recorded: Recorded = { posts: [] }
+  const server = await serve(recorded, {})
+  try {
+    const result = await drive(server.url)
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(recorded.posts.length, 0)
+    assert.match(result.stdout, /defer/)
+    assert.match(result.stdout, /no run observed as of 2026-11-20T20:10:00\.000Z/)
+  } finally {
+    await server.close()
   }
 })
 
@@ -444,10 +516,11 @@ test('a failed run and no run at all are two alarms, told apart in the decision 
   assert.match(failed.issue?.body ?? '', /failure/)
   assert.match(failed.issue?.body ?? '', /[Aa]larm/)
 
-  const silent = decideSlotWatchdog({ now: NOW, releases: [], runs: [], issues: [] })
+  const silent = decideSlotWatchdog({ now: SETTLED_NOW, releases: [], runs: [], issues: [] })
   assert.equal(silent.action, 'missed')
   assert.equal(silent.alarm, 'no-run')
-  assert.match(silent.issue?.body ?? '', /did not run for this slot/)
+  assert.match(silent.issue?.body ?? '', /no run observed as of 2026-11-21T13:00:00\.000Z/)
+  assert.doesNotMatch(silent.issue?.body ?? '', /did not run for this slot/)
   assert.match(silent.issue?.body ?? '', /[Aa]larm/)
   assert.notEqual(silent.issue?.body, failed.issue?.body)
 })

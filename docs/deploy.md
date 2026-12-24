@@ -542,19 +542,23 @@ The hourly `ci-watchdog` workflow also judges the Friday `12:00Z` slot. Once the
 slot's 60-minute grace window has passed, `scripts/release-slot-watchdog.mjs`
 reads that week's releases, the `daily-release` runs, their `release-plan`
 artifacts and the recent issues from the API and opens exactly one card when the
-week should have shipped a release and did not. The card
-names the week, the expected slot, the grace window, the observed run ids (with
-the `event` that fired each one) and the API `Date` it used; the clock is the
-API's `Date` header, never the host's. A rerun of the same week opens nothing,
-because the card carries a marker built from the slot. A week the planner
-declined — a green run whose own `release-plan` says `shouldRelease: false` —
-opens no card, while a failed run, no run at all, and a plan that cannot be read
-still do, and the card names which alarm it is. A run that has not finished yet
-is not a miss (#1439): while any run for the slot is still `queued` or
-`in_progress` the tick reports `defer` with that run's id and state and opens no
-card, because a run is only judged once it concludes — the decline check waits
-for the same reason, so one green run beside a live one is not read as a
-declined week. The detector writes nothing else:
+week should have shipped a release and did not. A tick that sees no run does not
+open a no-run card immediately: the slot waits a 24-hour settle window after
+grace, because runs have arrived up to 16h37m after the slot, and the card then
+says "no run observed as of <API Date>" rather than that the workflow never ran.
+The card names the week, the expected slot, the grace window, the observed run
+ids (with the `event` that fired each one), the API `Date` it used and, when the
+run's `Decide` artifact recorded `failed`, that failed step and reason; the
+clock is the API's `Date` header, never the host's. A rerun of the same week
+opens nothing, because the card carries a marker built from the slot. A week the
+planner declined — a green run whose own `release-plan` says
+`shouldRelease: false` — opens no card, while a failed run, no run after the
+settle window, and a plan that cannot be read still do, and the card names which
+alarm it is. A run that has not finished yet is not a miss (#1439): while any run
+for the slot is still `queued` or `in_progress` the tick reports `defer` with
+that run's id and state and opens no card, because a run is only judged once it
+concludes — the decline check waits for the same reason, so one green run beside
+a live one is not read as a declined week. The detector writes nothing else:
 it dispatches no workflow and creates no tag, release or deploy.
 
 A run that publishes nothing also says why, in its own record (#1432): the

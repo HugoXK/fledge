@@ -28,6 +28,11 @@
 //     the card names separately. A successful run whose plan cannot be read is
 //     still `missed`: silence would hide a real miss, so the alarm is the safe
 //     direction.
+//   - a no-run tick is not a verdict while a late run may still land (#2101):
+//     after grace the slot waits NO_RUN_SETTLE_MINUTES before saying no run, so
+//     the 12-18 runs (4h58m and 5h59m late) and the 12-11 run (16h37m late) are
+//     read before the card calls it no-run. The card records what its tick
+//     measured, "no run observed as of <time>", not that the workflow never ran.
 //   - a run that has not finished has not missed anything (#1439). While any
 //     observed run is not `completed` its conclusion is empty, and a card that
 //     called that a failure would say "concluded `no conclusion`" about a night
@@ -45,10 +50,15 @@ import { readReleaseDecision } from './release-decision.mjs'
 export const SLOT_WEEKDAY_UTC = 5
 export const SLOT_HOUR_UTC = 12
 export const GRACE_MINUTES = 60
+// #2101: late runs are normal. The 12-18 runs arrived 4h58m and 5h59m after the
+// slot; the 12-11 run arrived 16h37m late. A full day after grace keeps the
+// no-run card from freezing a cause that the next tick would contradict.
+export const NO_RUN_SETTLE_MINUTES = 24 * 60
 export const SLOT_MARKER_PREFIX = 'release-slot-watchdog'
 
 const MINUTE_MS = 60_000
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+const NO_RUN_SETTLE_MS = NO_RUN_SETTLE_MINUTES * MINUTE_MS
 
 function parseTime(value) {
   if (typeof value !== 'string' || value === '') return null
@@ -118,16 +128,19 @@ function runLine(run) {
  */
 export const ALARMS = ['workflow-failed', 'no-run', 'plan-unavailable', 'release-not-shipped', 'blocked-missing-ci-ok']
 
-function alarmText(alarm, observed, planReason = '') {
+function alarmText(alarm, observed, planReason = '', checkedAt = '', decisionReason = '') {
   if (alarm === 'no-run') {
-    return 'the `daily-release` workflow did not run for this slot: the window holds no run at all, so nothing could have shipped.'
+    return `no run observed as of ${checkedAt}: this tick sees no \`daily-release\` run in the slot's window, and a late run may still arrive.`
   }
   if (alarm === 'workflow-failed') {
     const failed = observed.filter((run) => run.conclusion !== 'success')
     const named = failed
       .map((run) => `run ${run.id} concluded \`${run.conclusion === '' ? 'no conclusion' : run.conclusion}\``)
       .join(', ')
-    return `the \`daily-release\` workflow ran for this slot and did not finish green: ${named}. The gate may never have been asked, so this is the workflow, not the rule.`
+    const decide = decisionReason === ''
+      ? ''
+      : ` Its \`Decide\` step recorded \`failed\`: ${decisionReason}.`
+    return `the \`daily-release\` workflow ran for this slot and did not finish green: ${named}.${decide} The gate may never have been asked, so this is the workflow, not the rule.`
   }
   if (alarm === 'blocked-missing-ci-ok') {
     return 'the `daily-release` workflow ran for this slot and its own `Decide` step recorded `blocked-missing-ci-ok`: the rule was met, but the run waited for a `ci-ok` conclusion that never settled, so nothing was pushed. The gate was never asked; the planner did not decline.'
@@ -250,7 +263,7 @@ function zipEntry(buffer, wanted) {
   return null
 }
 
-function cardBody({ window, checkedAt, observed, alarm, planReason = '' }) {
+function cardBody({ window, checkedAt, observed, alarm, planReason = '', decisionReason = '' }) {
   const lines = [
     `release-watchdog: the ${window.day} 12:00Z slot shipped no release`,
     '',
@@ -263,11 +276,13 @@ function cardBody({ window, checkedAt, observed, alarm, planReason = '' }) {
     `- Releases seen in the window: none`,
     '',
     '`daily-release` runs observed in the window:',
-    ...(observed.length === 0 ? ['- none: the workflow did not run for this slot'] : observed.map(runLine)),
+    ...(observed.length === 0
+      ? [`- no run observed as of ${checkedAt}: no \`daily-release\` run in this slot is visible to this tick`]
+      : observed.map(runLine)),
     '',
     ...(planReason === '' ? [] : [`- Plan reason: ${planReason}`]),
     '',
-    `Alarm: ${alarmText(alarm, observed, planReason)}`,
+    `Alarm: ${alarmText(alarm, observed, planReason, checkedAt, decisionReason)}`,
     '',
     'The detector is read-only: this card is its only write. A rerun of the same week/slot opens no second card because the marker below already exists.',
     '',
@@ -288,7 +303,8 @@ function cardBody({ window, checkedAt, observed, alarm, planReason = '' }) {
  * and it also names its `alarm` (`workflow-failed`, `no-run`, `plan-unavailable`
  * or `release-not-shipped`). `declined` is a successful run whose `release-plan`
  * said `shouldRelease: false` (#1222). `defer` is a slot that still has a run in
- * flight (#1439): it names the run and its state, and opens nothing.
+ * flight (#1439), or a slot with no observed run inside the no-run settle
+ * window (#2101): it names why it is waiting and opens nothing.
  */
 export function decideSlotWatchdog(input = {}) {
   const { now = '', graceMinutes = GRACE_MINUTES, releases = [], runs = [], issues = [], plan = null, decision = null } = input
@@ -354,6 +370,18 @@ export function decideSlotWatchdog(input = {}) {
       observedRuns: observed,
     }
   }
+  // #2101: a quiet window early in the day is not a no-run verdict. A run that
+  // lands late still answers this slot, so the alarm waits for the settle window
+  // and the card records only what the tick actually saw.
+  const settleEndsMs = graceMs + NO_RUN_SETTLE_MS
+  if (observed.length === 0 && nowMs < settleEndsMs) {
+    return {
+      ...base,
+      action: 'defer',
+      reason: `no run observed as of ${base.checkedAt} for the \`daily-release\` workflow; the slot's no-run settle window ends at ${iso(settleEndsMs)}`,
+      observedRuns: observed,
+    }
+  }
   const failed = observed.filter((run) => run.status === 'completed' && run.conclusion !== 'success')
   const readPlan = planOf(plan)
 
@@ -388,6 +416,12 @@ export function decideSlotWatchdog(input = {}) {
   const alarm = baseAlarm === 'workflow-failed' && readDecision?.ok === true && readDecision.decision === 'blocked-missing-ci-ok'
     ? 'blocked-missing-ci-ok'
     : baseAlarm
+  // A failed `Decide` call has its own reason (the drive refuses to act rather
+  // than retry). Carry it so the card names why the workflow went red.
+  const decisionReason =
+    baseAlarm === 'workflow-failed' && readDecision?.ok === true && readDecision.decision === 'failed'
+      ? (readDecision.reason === '' ? 'no reason recorded' : readDecision.reason)
+      : ''
 
   return {
     ...base,
@@ -398,7 +432,7 @@ export function decideSlotWatchdog(input = {}) {
     observedRuns: observed,
     issue: {
       title: `release-watchdog: the ${window.day} 12:00Z slot shipped no release`,
-      body: cardBody({ window, checkedAt: base.checkedAt, observed, alarm, planReason: refusal }),
+      body: cardBody({ window, checkedAt: base.checkedAt, observed, alarm, planReason: refusal, decisionReason }),
     },
   }
 }
