@@ -105,7 +105,9 @@ function addPullRequestTrigger(content: string): string | null {
   if (block.some((line) => /^\s+(pull_request|pull_request_target)\s*:/.test(line) || /^\s+-\s*pull_request\s*$/.test(line))) return content
   let insertAt = end
   while (insertAt > onIndex + 1 && lines[insertAt - 1]!.trim() === '') insertAt -= 1
-  lines.splice(insertAt, 0, '  pull_request:')
+  const firstItem = block.find((line) => line.trim() !== '' && !line.trim().startsWith('#'))
+  const sequenceIndent = firstItem === undefined ? null : /^(\s+)-\s+\S/.exec(firstItem)?.[1] ?? null
+  lines.splice(insertAt, 0, sequenceIndent === null ? '  pull_request:' : `${sequenceIndent}- pull_request`)
   return lines.join('\n')
 }
 

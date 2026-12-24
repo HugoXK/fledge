@@ -300,6 +300,93 @@ test('an existing ci.yml keeps its unrelated jobs and triggers and gains only th
   assert.doesNotMatch(dedicated.content, /fledge-gate-pr-ready/)
 })
 
+test('a block-sequence trigger list gains pull_request as another list item', () => {
+  const plan = basePlan()
+  const existingCi = [
+    'name: CI',
+    'on:',
+    '  - push',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: npm test',
+    '',
+  ].join('\n')
+  const result = composeGatePullRequest({
+    plan,
+    planHash: planHash(plan),
+    baseBranch: 'main',
+    existing: [{ path: '.github/workflows/ci.yml', content: existingCi, sha: 'blob-ci' }],
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+
+  const ci = result.files.find((file) => file.path === '.github/workflows/ci.yml')
+  assert.ok(ci !== undefined)
+  assert.equal(ci.mode, 'update')
+  assert.equal(ci.sha, 'blob-ci', 'an update names the blob it replaces')
+  assert.match(ci.content, /^  - push$/m, 'the existing list item is preserved byte for byte')
+  assert.match(ci.content, /^  - pull_request$/m, 'the gate trigger is appended as a list item')
+  assert.doesNotMatch(ci.content, /^  pull_request:/m, 'no mapping key is inserted into a sequence')
+  assert.equal((ci.content.match(/- pull_request\b/g) ?? []).length, 1, 'the trigger is added exactly once')
+  assert.match(ci.content, /^  build:$/m, 'the unrelated job is preserved')
+  assert.match(ci.content, /^  fledge-gate:$/m, 'the gate job is added')
+
+  const lines = ci.content.split('\n')
+  const onIndex = lines.indexOf('on:')
+  assert.notEqual(onIndex, -1)
+  let end = lines.length
+  for (let index = onIndex + 1; index < lines.length; index += 1) {
+    if (/^\S/.test(lines[index]!)) { end = index; break }
+  }
+  const onBlock = lines.slice(onIndex + 1, end)
+  assert.ok(onBlock.some((line) => /^\s+- /.test(line)), 'the on: block remains a block sequence')
+  assert.ok(!onBlock.some((line) => /^\s+pull_request:/.test(line)), 'no mapping key lands inside the on: sequence')
+  assert.ok(result.notes.some((note) => note.includes('byte-for-byte preserved')), 'the note still describes the byte-level change')
+})
+
+test('a block-sequence trigger list that already has pull_request is returned unchanged', () => {
+  const plan = basePlan()
+  const existingCi = [
+    'name: CI',
+    'on:',
+    '  - push',
+    '  - pull_request',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: npm test',
+    '',
+  ].join('\n')
+  const result = composeGatePullRequest({
+    plan,
+    planHash: planHash(plan),
+    baseBranch: 'main',
+    existing: [{ path: '.github/workflows/ci.yml', content: existingCi, sha: 'blob-ci' }],
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+
+  const ci = result.files.find((file) => file.path === '.github/workflows/ci.yml')
+  assert.ok(ci !== undefined)
+  assert.equal(ci.mode, 'update', 'the gate job is still added to the existing workflow')
+  assert.equal(ci.sha, 'blob-ci')
+  assert.equal((ci.content.match(/- pull_request\b/g) ?? []).length, 1, 'an existing list item is not duplicated')
+  assert.doesNotMatch(ci.content, /^  pull_request:/m, 'the sequence is not converted to a mapping')
+  const lines = ci.content.split('\n')
+  const jobsIndex = lines.findIndex((line) => /^jobs:\s*$/.test(line))
+  assert.notEqual(jobsIndex, -1)
+  assert.equal(
+    lines.slice(0, jobsIndex).join('\n'),
+    'name: CI\non:\n  - push\n  - pull_request',
+    'the trigger block is byte-identical to the input',
+  )
+  assert.match(ci.content, /^  build:$/m, 'the unrelated job is preserved')
+  assert.match(ci.content, /^  fledge-gate:$/m, 'the gate job is added')
+})
+
 test('a flow-style trigger list gains pull_request without rewriting the file shape', () => {
   const plan = basePlan()
   const existingCi = 'name: CI\non: [push, workflow_dispatch]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n'
