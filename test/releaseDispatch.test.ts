@@ -11,6 +11,16 @@ const TAG_TIME = '2026-11-16T01:20:00Z'
 
 interface Merge { number: number; title: string; labels: Array<{ name: string }>; merged_at: string }
 
+// Per-endpoint malformed responses for the shapes previewRelease consumes.
+interface BadPayloads {
+  main?: unknown
+  refs?: unknown
+  latest?: unknown
+  checks?: unknown
+  openPulls?: unknown
+  closedPulls?: unknown
+}
+
 // One entry per merged pull request, the shape `GET /pulls?state=closed` answers.
 function mergeFixture(titles: string[], labelled: string[] = []): Merge[] {
   return titles.map((title, index) => ({
@@ -47,8 +57,9 @@ function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
 }
 
-function fakeFetch(overrides: { ci?: string; pulls?: unknown[]; merges?: Merge[]; fragments?: number | null; tags?: string[]; packageContent?: string; refuseAt?: string } = {}): { fetch: typeof globalThis.fetch; calls: Array<{ url: string; method: string; body: string }> } {
+function fakeFetch(overrides: { ci?: string; pulls?: unknown[]; merges?: Merge[]; fragments?: number | null; tags?: string[]; packageContent?: string; refuseAt?: string; bad?: BadPayloads } = {}): { fetch: typeof globalThis.fetch; calls: Array<{ url: string; method: string; body: string }> } {
   const calls: Array<{ url: string; method: string; body: string }> = []
+  const bad = overrides.bad ?? {}
   const fetcher = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input)
     calls.push({ url, method: String(init?.method ?? 'GET'), body: String(init?.body ?? '') })
@@ -57,9 +68,9 @@ function fakeFetch(overrides: { ci?: string; pulls?: unknown[]; merges?: Merge[]
     if (overrides.refuseAt !== undefined && url.includes(overrides.refuseAt)) {
       return json({ message: 'Resource not accessible by personal access token' }, 403)
     }
-    if (url.endsWith('/repos/o/r/commits/main')) return json({ sha: MAIN, commit: { committer: { date: '2026-11-16T07:00:00Z' } } })
-    if (url.endsWith('/repos/o/r/git/matching-refs/tags/v')) return json((overrides.tags ?? ['v0.4.0']).map((tag) => ({ ref: `refs/tags/${tag}` })))
-    if (url.endsWith('/repos/o/r/commits/v0.4.0')) return json({ sha: TAG_SHA, commit: { committer: { date: TAG_TIME } } })
+    if (url.endsWith('/repos/o/r/commits/main')) return json('main' in bad ? bad.main : { sha: MAIN, commit: { committer: { date: '2026-11-16T07:00:00Z' } } })
+    if (url.endsWith('/repos/o/r/git/matching-refs/tags/v')) return json('refs' in bad ? bad.refs : (overrides.tags ?? ['v0.4.0']).map((tag) => ({ ref: `refs/tags/${tag}` })))
+    if (url.endsWith('/repos/o/r/commits/v0.4.0')) return json('latest' in bad ? bad.latest : { sha: TAG_SHA, commit: { committer: { date: TAG_TIME } } })
     // The old counting path reads the compare range, whose commit messages are
     // the merged pull requests' titles; the fix reads the merged pull requests
     // themselves.
@@ -67,7 +78,7 @@ function fakeFetch(overrides: { ci?: string; pulls?: unknown[]; merges?: Merge[]
       const messages = (overrides.merges ?? DEFAULT_MERGES).map((merge) => merge.title)
       return json({ total_commits: messages.length, commits: messages.map((message, index) => ({ sha: (index + 1).toString(16).padStart(40, '0'), commit: { message } })) })
     }
-    if (url.includes('/repos/o/r/pulls?state=closed')) return json(pageOf(url, overrides.merges ?? DEFAULT_MERGES))
+    if (url.includes('/repos/o/r/pulls?state=closed')) return json('closedPulls' in bad ? bad.closedPulls : pageOf(url, overrides.merges ?? DEFAULT_MERGES))
     if (url.includes('/repos/o/r/contents/package.json')) return json({ encoding: 'base64', content: base64(overrides.packageContent ?? JSON.stringify({ version: '0.4.0' })) })
     if (url.includes('/repos/o/r/contents/changelog.d')) {
       if (overrides.fragments === null) return json({ message: 'not a directory' })
@@ -75,9 +86,9 @@ function fakeFetch(overrides: { ci?: string; pulls?: unknown[]; merges?: Merge[]
       return json(Array.from({ length: count }, (_, index) => ({ name: `f${index}.fixed.md`, type: 'file' })).concat([{ name: 'README.md', type: 'file' }]))
     }
     if (url.includes('/repos/o/r/commits/') && url.includes('/check-runs')) {
-      return json({ check_runs: [{ id: 3, name: 'ci-ok', status: 'completed', conclusion: overrides.ci ?? 'success' }] })
+      return json('checks' in bad ? bad.checks : { check_runs: [{ id: 3, name: 'ci-ok', status: 'completed', conclusion: overrides.ci ?? 'success' }] })
     }
-    if (url.includes('/repos/o/r/pulls?state=open')) return json(overrides.pulls ?? [])
+    if (url.includes('/repos/o/r/pulls?state=open')) return json('openPulls' in bad ? bad.openPulls : overrides.pulls ?? [])
     if (url.includes('/repos/o/r/git/ref/heads/release/')) return new Response('', { status: 404 })
     if (url.includes('/repos/o/r/actions/workflows/daily-release.yml/dispatches')) return new Response('', { status: 202 })
     throw new Error(`unexpected fetch ${url}`)
@@ -293,4 +304,46 @@ test('the default branch still dispatches exactly one dry_run=false request', as
   const dispatches = fake.calls.filter((call) => call.method === 'POST' && call.url.includes('/dispatches'))
   assert.equal(dispatches.length, 1)
   assert.deepEqual(JSON.parse(dispatches[0]?.body ?? '{}'), { ref: 'main', inputs: { dry_run: 'false' } })
+})
+
+test('malformed GitHub payloads reject as plain Errors that name the endpoint and field', async () => {
+  const cases: Array<{ name: string; bad: BadPayloads; path: string; field: string }> = [
+    { name: 'commits/main returns null', bad: { main: null }, path: '/repos/o/r/commits/main', field: 'response' },
+    { name: 'matching-refs returns an object', bad: { refs: {} }, path: '/repos/o/r/git/matching-refs/tags/v', field: 'response' },
+    { name: 'open pulls returns an object', bad: { openPulls: {} }, path: '/repos/o/r/pulls?state=open', field: 'response' },
+    { name: 'closed pulls returns an object', bad: { closedPulls: {} }, path: '/repos/o/r/pulls?state=closed', field: 'response' },
+    { name: 'check-runs body is null', bad: { checks: null }, path: `/repos/o/r/commits/${MAIN}/check-runs`, field: 'response' },
+    { name: 'check_runs is an object', bad: { checks: { check_runs: {} } }, path: '/check-runs', field: 'check_runs' },
+    { name: 'latest-tag commit is empty', bad: { latest: {} }, path: '/repos/o/r/commits/v0.4.0', field: 'sha' },
+    { name: 'matching-refs contains null', bad: { refs: [null] }, path: '/git/matching-refs/tags/v', field: 'refs[0]' },
+    { name: 'open pulls contains null', bad: { openPulls: [null] }, path: '/pulls?state=open', field: 'pulls[0]' },
+    { name: 'closed pulls contains null', bad: { closedPulls: [null] }, path: '/pulls?state=closed', field: 'pulls[0]' },
+    { name: 'check_runs contains null', bad: { checks: { check_runs: [null] } }, path: '/check-runs', field: 'check_runs[0]' },
+  ]
+  for (const row of cases) {
+    for (const operation of ['preview', 'dispatch'] as const) {
+      const fake = fakeFetch({ bad: row.bad })
+      const run: Promise<unknown> = operation === 'preview'
+        ? previewRelease(options(fake.fetch))
+        : previewAndDispatch(options(fake.fetch))
+      const error = await run.then(() => null, (reason: unknown) => reason)
+      assert.ok(error instanceof Error, `${row.name} (${operation}): the preview fails`)
+      assert.notEqual(error.name, 'TypeError', `${row.name} (${operation}): ${error.name}: ${error.message}`)
+      assert.ok(error.message.includes(row.path), `${row.name} (${operation}): names ${row.path}: ${error.message}`)
+      assert.ok(error.message.includes(row.field), `${row.name} (${operation}): names ${row.field}: ${error.message}`)
+      assert.equal(
+        fake.calls.some((call) => call.method === 'POST' && call.url.includes('/dispatches')),
+        false,
+        `${row.name} (${operation}): no dispatch POST`,
+      )
+    }
+  }
+})
+
+test('preview still treats null or missing check_runs as missing CI', async () => {
+  for (const checks of [{ check_runs: null }, {}]) {
+    const preview = await previewRelease(options(fakeFetch({ bad: { checks } }).fetch))
+    assert.equal(preview.ciOk, 'missing')
+    assert.match(preview.reason, /ci-ok-missing/)
+  }
 })
