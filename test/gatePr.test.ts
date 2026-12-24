@@ -316,6 +316,71 @@ test('a flow-style trigger list gains pull_request without rewriting the file sh
   assert.match(ci.content, /^  build:$/m)
 })
 
+test('a block-style trigger sequence gains pull_request as another list item', () => {
+  const plan = basePlan()
+  const existingCi = [
+    'name: CI',
+    'on:',
+    '  - push',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: npm test',
+    '',
+  ].join('\n')
+  const result = composeGatePullRequest({
+    plan,
+    planHash: planHash(plan),
+    baseBranch: 'main',
+    existing: [{ path: '.github/workflows/ci.yml', content: existingCi, sha: 'blob-ci' }],
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const ci = result.files.find((file) => file.path === '.github/workflows/ci.yml')
+  assert.ok(ci !== undefined)
+  assert.equal(ci.mode, 'update')
+  assert.equal(ci.sha, 'blob-ci', 'an update names the blob it replaces')
+  assert.match(ci.content, /^on:\n  - push\n  - pull_request\njobs:/m, 'the block sequence keeps its item and gains pull_request')
+  assert.match(ci.content, /^  - push$/m)
+  assert.equal((ci.content.match(/^  - pull_request$/gm) ?? []).length, 1)
+  assert.doesNotMatch(ci.content, /^  pull_request:$/m, 'a block sequence must not gain a mapping key')
+  assert.match(ci.content, /^  build:$/m, 'the unrelated job is preserved')
+  assert.match(ci.content, /^  fledge-gate:$/m, 'the gate job is added')
+})
+
+test('a block-style trigger sequence that already has pull_request is not duplicated', () => {
+  const plan = basePlan()
+  const existingCi = [
+    'name: CI',
+    'on:',
+    '  - push',
+    '  - pull_request',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: npm test',
+    '',
+  ].join('\n')
+  const result = composeGatePullRequest({
+    plan,
+    planHash: planHash(plan),
+    baseBranch: 'main',
+    existing: [{ path: '.github/workflows/ci.yml', content: existingCi, sha: 'blob-ci' }],
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const ci = result.files.find((file) => file.path === '.github/workflows/ci.yml')
+  assert.ok(ci !== undefined)
+  assert.equal(ci.mode, 'update')
+  assert.equal(ci.sha, 'blob-ci')
+  assert.equal(ci.content.split('jobs:')[0], 'name: CI\non:\n  - push\n  - pull_request\n', 'the trigger block is left untouched')
+  assert.equal((ci.content.match(/^  - pull_request$/gm) ?? []).length, 1, 'the existing event is not duplicated')
+  assert.match(ci.content, /^  build:$/m, 'the unrelated job is preserved')
+  assert.match(ci.content, /^  fledge-gate:$/m, 'the gate job is added')
+})
+
 test('an empty lane is not_applicable, an observe failure is observe_fail, and the contract and script say so', () => {
   assert.equal(laneResult({ commands: [], observe: false, exitCode: 0 }), 'not_applicable')
   assert.equal(laneResult({ commands: [], observe: true, exitCode: 1 }), 'not_applicable')
