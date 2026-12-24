@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { Store } from '../src/db.js'
 import type { JobRow, RepoRow } from '../src/db.js'
 import { jobPage, repoPage } from '../src/views/pages.js'
+import { parsePathGuard, parseVerification } from '../src/lib/verification.js'
+import { reviewMergeState } from '../src/views/reviewMerge.js'
 import { makeTerminalJob, makeUser, testConfig } from './helpers.js'
 
 // #264: review -> merge is the riskiest step of the loop, and the console spread
@@ -228,4 +230,55 @@ test('the repository page links to the card instead of holding a second merge co
   } finally {
     close()
   }
+})
+
+test('bad snapshots reach the review states, never the merge state', () => {
+  const merge = {
+    job: { status: 'succeeded' as const, pr_url: 'https://github.com/o/r/pull/9', pr_state: 'open' },
+    role: 'maintainer',
+    adversarial: null,
+    tip: { headSha: SHA_TIP, state: 'open', draft: false, mergeableState: 'clean' },
+  }
+  const validVerification = parseVerification(verification({}))!
+  const validGuard = parsePathGuard(GUARD_OK)!
+
+  const noVerification = parseVerification('{"ok":true}')
+  assert.equal(noVerification, null)
+  const missingVerification = reviewMergeState({ ...merge, verification: noVerification, guard: validGuard })
+  assert.equal(missingVerification.kind, 'review')
+  assert.equal(missingVerification.reason, 'no-verdict')
+
+  const noGuard = parsePathGuard('{"ok":false}')
+  assert.equal(noGuard, null)
+  const missingGuard = reviewMergeState({ ...merge, verification: validVerification, guard: noGuard })
+  assert.equal(missingGuard.kind, 'review')
+  assert.equal(missingGuard.reason, 'path-guard-missing')
+})
+
+test('bad snapshot JSON renders the review state, never a merge action', () => {
+  const inputs: Array<{ verificationJson?: string; guardJson?: string }> = [
+    { verificationJson: '{"ok":true}' },
+    { verificationJson: '{"ok":false}' },
+    { guardJson: '{"ok":true}' },
+    { guardJson: '{"ok":false}' },
+  ]
+  for (const input of inputs) {
+    const html = render(input)
+    assert.equal(stateOf(html), 'review')
+    assert.equal(mergeForms(html).length, 0)
+  }
+})
+
+test('a legacy verification snapshot without testEvidence still renders the job page', () => {
+  const legacy = JSON.parse(verification({})) as Record<string, unknown>
+  delete legacy.testEvidence
+  delete legacy.draft
+  const parsed = parseVerification(JSON.stringify(legacy))
+  assert.equal(parsed?.ok, true)
+  assert.equal(parsed?.draft, false)
+  assert.equal(parsed?.testEvidence.state, 'unverified')
+  assert.equal(parsed?.testEvidence.claimed, false)
+  assert.deepEqual(parsed?.testEvidence.quarantinedChecks, [])
+  const html = render({ verificationJson: JSON.stringify(legacy) })
+  assert.match(html, /data-review-merge/)
 })

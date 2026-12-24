@@ -720,7 +720,20 @@ test('#1926 a developer member cannot take maintainer-only plan, acknowledgement
     const ackJob = succeededJob(h, repo.id, 'job1926-ack')
     h.store.updateJob(ackJob.id, {
       pr_url: 'https://github.com/HugoXK/repo1926-dev-deny/pull/1',
-      verification_json: JSON.stringify({ ok: true, sha: 'abc', ruleChange: { paths: ['src/a.ts'], acknowledged: false } }),
+      verification_json: JSON.stringify({
+        ok: true,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+        sha: 'abc',
+        prState: 'open',
+        draft: false,
+        mergeableState: 'clean',
+        checks: { total: 0, green: 0, failing: [], pending: [] },
+        combinedStatus: 'success',
+        reviews: { changesRequested: false, approvals: 0 },
+        testEvidence: { state: 'unverified', claimed: false, greenChecks: [], failingChecks: [], quarantinedChecks: [] },
+        reasons: [],
+        ruleChange: { paths: ['src/a.ts'], acknowledged: false },
+      }),
     })
     const ack = await postForm(h.built, session, `/repos/${repo.id}/jobs/${ackJob.id}/ack-rule-change`, {})
     assert.equal(ack.statusCode, 302)
@@ -880,7 +893,20 @@ test('#1926 the owner of a repo_role-less repository can use all twelve job, pla
     const ackJob = succeededJob(h, workRepo.id, 'job1926-owner-ack')
     h.store.updateJob(ackJob.id, {
       pr_url: 'https://github.com/HugoXK/repo1926-owner-work/pull/1',
-      verification_json: JSON.stringify({ ok: true, sha: 'abc', ruleChange: { paths: ['src/a.ts'], acknowledged: false } }),
+      verification_json: JSON.stringify({
+        ok: true,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+        sha: 'abc',
+        prState: 'open',
+        draft: false,
+        mergeableState: 'clean',
+        checks: { total: 0, green: 0, failing: [], pending: [] },
+        combinedStatus: 'success',
+        reviews: { changesRequested: false, approvals: 0 },
+        testEvidence: { state: 'unverified', claimed: false, greenChecks: [], failingChecks: [], quarantinedChecks: [] },
+        reasons: [],
+        ruleChange: { paths: ['src/a.ts'], acknowledged: false },
+      }),
     })
     const ack = await postForm(h.built, session, `/repos/${workRepo.id}/jobs/${ackJob.id}/ack-rule-change`, {})
     assert.equal(ack.statusCode, 302)
