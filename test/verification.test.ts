@@ -112,3 +112,59 @@ test('one recorded run cannot quarantine a test', () => {
   assert.equal(evidence.state, 'verified', 'a one-off failure is not enough to take a test out of the evidence')
   assert.deepEqual(evidence.quarantinedChecks, [])
 })
+
+test('partial snapshots are not verification or path-guard evidence', () => {
+  assert.equal(parseVerification('{"ok":true}'), null)
+  assert.equal(parseVerification('{"ok":false}'), null)
+  assert.equal(parsePathGuard('{"ok":true}'), null)
+  assert.equal(parsePathGuard('{"ok":false}'), null)
+})
+
+test('a verification snapshot with a malformed nested field is rejected', () => {
+  const full = {
+    ...okVerification,
+    testEvidence: { state: 'unverified', claimed: false, greenChecks: [], failingChecks: [] },
+    testImpact: { state: 'no impact map', selected: [], truncated: false, limit: 10 },
+    ruleChange: { paths: [], acknowledged: true },
+  }
+  assert.equal(parseVerification(JSON.stringify(full))?.ok, true)
+  const bad = [
+    { ...full, checkedAt: 1 },
+    { ...full, checks: { ...full.checks, failing: [1] } },
+    { ...full, reviews: { ...full.reviews, approvals: null } },
+    { ...full, reasons: [1] },
+    { ...full, testEvidence: { ...full.testEvidence, state: 'maybe' } },
+    { ...full, testImpact: { ...full.testImpact, selected: [{ path: 'a' }] } },
+    { ...full, ruleChange: { ...full.ruleChange, acknowledged: 'yes' } },
+  ]
+  for (const candidate of bad) assert.equal(parseVerification(JSON.stringify(candidate)), null)
+})
+
+test('a path-guard snapshot with a malformed field is rejected', () => {
+  const full = { ok: true, allow: ['src/'], deny: [], violations: [{ file: 'a', reason: 'denied' }], truncated: false, checkedFiles: 1, reportedFiles: 1 }
+  assert.equal(parsePathGuard(JSON.stringify(full))?.ok, true)
+  const bad = [
+    { ...full, allow: [1] },
+    { ...full, violations: [{ file: 'a' }] },
+    { ...full, truncated: 'no' },
+    { ...full, checkedFiles: null },
+  ]
+  for (const candidate of bad) assert.equal(parsePathGuard(JSON.stringify(candidate)), null)
+})
+
+test('partial snapshots never make merge readiness ready and never throw', () => {
+  const both = { ...base, path_guard_json: JSON.stringify(okGuard), verification_json: JSON.stringify(okVerification) }
+  assert.equal(mergeReadiness(both).state, 'ready')
+  for (const candidate of [
+    { ...base, path_guard_json: '{"ok":true}' },
+    { ...base, path_guard_json: '{"ok":false}' },
+    { ...base, verification_json: '{"ok":true}' },
+    { ...base, verification_json: '{"ok":false}' },
+    { ...both, path_guard_json: '{"ok":true}' },
+    { ...both, path_guard_json: '{"ok":false}' },
+    { ...both, verification_json: '{"ok":true}' },
+    { ...both, verification_json: '{"ok":false}' },
+  ]) {
+    assert.equal(mergeReadiness(candidate).state, 'unknown')
+  }
+})

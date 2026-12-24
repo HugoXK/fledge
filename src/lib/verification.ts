@@ -116,30 +116,89 @@ export function evaluateTestEvidence(claimed: boolean, checks: Array<{ name: str
   return { state: 'unverified', claimed: true, greenChecks, failingChecks, quarantinedChecks }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+// #2116: a stored snapshot is read by several consumers that dereference its
+// nested fields. A partial row used to pass because only `ok` was checked, so a
+// malformed writer could make the console throw or read an absent half as a
+// passing one. Accept the whole snapshot or return null. `draft`, `testEvidence`
+// and the path guard's later fields stay optional for rows written before they
+// existed.
 export function parseVerification(value: string | null): VerificationResult | null {
   if (value === null || value === '') return null
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(value) as VerificationResult
-    if (typeof parsed !== 'object' || parsed === null || typeof parsed.ok !== 'boolean') return null
-    // #378: a snapshot written before the quarantine field existed has no
-    // `quarantinedChecks`. Reading one must not throw on `undefined.length`, and
-    // "no field" means "nothing was quarantined when this was written", not an
-    // empty list invented by the reader.
-    if (parsed.testEvidence !== null && typeof parsed.testEvidence === 'object') parsed.testEvidence.quarantinedChecks ??= []
-    return parsed
+    parsed = JSON.parse(value)
   } catch {
     return null
   }
+  if (!isRecord(parsed) || typeof parsed.ok !== 'boolean') return null
+  if (typeof parsed.checkedAt !== 'string' || typeof parsed.sha !== 'string' || typeof parsed.prState !== 'string' || typeof parsed.mergeableState !== 'string' || typeof parsed.combinedStatus !== 'string') return null
+  const checks = parsed.checks
+  if (!isRecord(checks) || !isFiniteNumber(checks.total) || !isFiniteNumber(checks.green) || !isStringArray(checks.failing) || !isStringArray(checks.pending)) return null
+  const reviews = parsed.reviews
+  if (!isRecord(reviews) || typeof reviews.changesRequested !== 'boolean' || !isFiniteNumber(reviews.approvals)) return null
+  if (!isStringArray(parsed.reasons)) return null
+  if (parsed.draft !== undefined && typeof parsed.draft !== 'boolean') return null
+  const ruleChange = parsed.ruleChange
+  if (ruleChange !== undefined) {
+    if (!isRecord(ruleChange) || !isStringArray(ruleChange.paths) || typeof ruleChange.acknowledged !== 'boolean') return null
+  }
+  const testImpact = parsed.testImpact
+  if (testImpact !== undefined) {
+    if (!isRecord(testImpact) || typeof testImpact.state !== 'string' || !Array.isArray(testImpact.selected) || typeof testImpact.truncated !== 'boolean' || !isFiniteNumber(testImpact.limit)) return null
+    if (!testImpact.selected.every((selected) => isRecord(selected) && typeof selected.path === 'string' && typeof selected.reason === 'string')) return null
+  }
+  const evidence = parsed.testEvidence
+  let testEvidence: TestEvidence
+  if (evidence === undefined) {
+    testEvidence = { state: 'unverified', claimed: false, greenChecks: [], failingChecks: [], quarantinedChecks: [] }
+  } else {
+    if (!isRecord(evidence)) return null
+    const state = evidence.state
+    if (state !== 'verified' && state !== 'unverified' && state !== 'contradicted') return null
+    if (evidence.claimed !== undefined && typeof evidence.claimed !== 'boolean') return null
+    if (!isStringArray(evidence.greenChecks) || !isStringArray(evidence.failingChecks)) return null
+    if (evidence.quarantinedChecks !== undefined && !isStringArray(evidence.quarantinedChecks)) return null
+    testEvidence = {
+      state,
+      claimed: evidence.claimed === true,
+      greenChecks: evidence.greenChecks,
+      failingChecks: evidence.failingChecks,
+      quarantinedChecks: evidence.quarantinedChecks ?? [],
+    }
+  }
+  return { ...parsed, draft: parsed.draft === true, testEvidence } as unknown as VerificationResult
 }
 
 export function parsePathGuard(value: string | null): PathGuardResult | null {
   if (value === null || value === '') return null
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(value) as PathGuardResult
-    return typeof parsed === 'object' && parsed !== null && typeof parsed.ok === 'boolean' ? parsed : null
+    parsed = JSON.parse(value)
   } catch {
     return null
   }
+  if (!isRecord(parsed) || typeof parsed.ok !== 'boolean') return null
+  if (!isStringArray(parsed.allow) || !isStringArray(parsed.deny)) return null
+  if (!Array.isArray(parsed.violations)) return null
+  if (!parsed.violations.every((violation) => isRecord(violation) && typeof violation.file === 'string' && typeof violation.reason === 'string')) return null
+  if (parsed.checkedAt !== undefined && typeof parsed.checkedAt !== 'string') return null
+  if (parsed.files !== undefined && !isStringArray(parsed.files)) return null
+  if (parsed.truncated !== undefined && typeof parsed.truncated !== 'boolean') return null
+  if (parsed.checkedFiles !== undefined && !isFiniteNumber(parsed.checkedFiles)) return null
+  if (parsed.reportedFiles !== undefined && !isFiniteNumber(parsed.reportedFiles)) return null
+  return parsed as unknown as PathGuardResult
 }
 
 export function mergeReadiness(job: Pick<JobRow, 'pr_url' | 'path_guard_json' | 'verification_json' | 'status' | 'pr_state'>): MergeReadiness {

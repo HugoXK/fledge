@@ -243,16 +243,16 @@ test('the bundled recorder records an attempt with no check runs as missing, not
     assert.equal(metrics.evidence.missing, set.fixtures.length)
     assert.equal(metrics.evidence.none, 0)
   }
-  // Acceptance 3 and 4: the record carries a snapshot the same parser a job uses
-  // accepts, it says not-green, and it invents nothing only a pull-request read
-  // could have produced.
+  // Acceptance 3 and 4: the recorder's observation is deliberately not a
+  // complete verification snapshot, so the strict parser rejects it and the
+  // evidence stays missing; it says not-green, and it invents nothing only a
+  // pull-request read could have produced.
   assert.equal(recorded.length, set.fixtures.length * VERSIONS.length)
   for (const attempt of recorded) {
     assert.equal(typeof attempt.verificationJson, 'string')
-    const parsed = parseVerification(attempt.verificationJson)
-    assert.ok(parsed !== null, 'the recorder publishes a snapshot parseVerification accepts')
-    assert.equal(parsed.ok, false)
+    assert.equal(parseVerification(attempt.verificationJson), null, 'the recorder publishes only an observation, not a complete verification snapshot')
     const snapshot = JSON.parse(String(attempt.verificationJson)) as Record<string, unknown>
+    assert.equal(snapshot.ok, false)
     for (const key of PR_READ_ONLY_KEYS) {
       assert.equal(key in snapshot, false, `the snapshot carries ${key}, which only a pull-request read could produce`)
     }
