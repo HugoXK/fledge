@@ -189,3 +189,41 @@ test('a rolled-back discovery promotion is audited as an error, not as promoted'
     store.close()
   }
 })
+
+// #2095: Number() reads `0x2` as 2, `1e2` as 100 and `-1` as -1, so a corrupt
+// counter could either trigger the cap early or hand the day an extra
+// promotion. Only a canonical decimal non-negative integer is a count.
+test('a discovery counter that is not a canonical decimal non-negative integer counts as zero', () => {
+  const { store, user, repo } = fixture()
+  try {
+    const config = testConfig({ autoPromoteDiscovery: true, autoPromoteDiscoveryDailyCap: 2 })
+    const key = `discover-promote:${repo.id}:2026-11-15`
+    const promote = (n: number, stored: string) => {
+      store.setSetting(key, stored)
+      const result = promoteDiscoveredIssue(store, config, { repoId: repo.id, userId: user.id, issueUrl: issue(n), now })
+      return { result, counter: store.getSetting(key) }
+    }
+
+    let issueNumber = 100
+    for (const stored of ['0x2', '1e2', '-1', '', '   ', '1.9', '+1', '2x']) {
+      const { result, counter } = promote(issueNumber++, stored)
+      assert.equal(result.status, 'promoted', `${JSON.stringify(stored)} must count as zero, not as a cap`)
+      assert.ok(store.getWorkItem(result.workItemId ?? '') !== undefined, `${JSON.stringify(stored)} still creates its work item`)
+      assert.equal(counter, '1', `${JSON.stringify(stored)} must write the first promotion`)
+    }
+
+    const spaced = promote(issueNumber++, ' 1 ')
+    assert.equal(spaced.result.status, 'promoted', 'surrounding whitespace is ignored')
+    assert.equal(spaced.counter, '2', 'a readable count of one becomes two')
+
+    const one = promote(issueNumber++, '1')
+    assert.equal(one.result.status, 'promoted')
+    assert.equal(one.counter, '2')
+
+    const cap = promote(issueNumber++, '2')
+    assert.equal(cap.result.status, 'cap', 'a readable count at the cap still refuses')
+    assert.equal(cap.counter, '2', 'a refused promotion leaves the counter alone')
+  } finally {
+    store.close()
+  }
+})

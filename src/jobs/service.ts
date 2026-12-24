@@ -62,6 +62,7 @@ import { selectTests, type TestImpact } from '../lib/testImpact.js'
 import { groundAttribution, observedAttribution } from '../lib/teamStats.js'
 import { reviewInstructionLine } from '../lib/followUpInstruction.js'
 import { decideMention, mentionIdentity, mentionJobKind, type MentionTarget } from '../lib/mentionGovernance.js'
+import { parseCounter } from '../lib/counter.js'
 import { DEFAULT_MAX_REVISIONS, decideRevision, maxRevisionsSettingKey, parseMaxRevisions, revisionCounterKey, type ReviewAuthor } from '../lib/revisionBudget.js'
 import { followUpFingerprint, isCommitSha, mergeParkedFollowUp, mentionJobKey, parkedReviewAuthor, pendingFollowUpKey, pendingMentionKey, type ParkedFollowUpRequest } from './followUps.js'
 import { sweepExpiredTrials, type TrialSweepResult } from '../users/trial.js'
@@ -3859,16 +3860,16 @@ export class Jobs {
   // can never carry a stand-in id.
   private revisionBudget(repo: RepoRow, prUrl: string, headSha: string, author: ReviewAuthor): ReturnType<typeof decideRevision> {
     if (author === 'human') return decideRevision({ author, used: 0, limit: DEFAULT_MAX_REVISIONS })
-    const used = Number(this.store.getSetting(revisionCounterKey(author, repo.id, prUrl, headSha)) ?? '0')
+    const used = parseCounter(this.store.getSetting(revisionCounterKey(author, repo.id, prUrl, headSha)))
     const limit = parseMaxRevisions(this.store.getSetting(maxRevisionsSettingKey(repo.id)))
-    return decideRevision({ author, used: Number.isInteger(used) ? used : 0, limit })
+    return decideRevision({ author, used, limit })
   }
 
   private recordRevision(repo: RepoRow, prUrl: string, headSha: string, author: ReviewAuthor): void {
     if (author === 'human') return
     const key = revisionCounterKey(author, repo.id, prUrl, headSha)
-    const used = Number(this.store.getSetting(key) ?? '0')
-    this.store.setSetting(key, String((Number.isInteger(used) ? used : 0) + 1))
+    const used = parseCounter(this.store.getSetting(key))
+    this.store.setSetting(key, String(used + 1))
   }
 
   // #637: a mention is the third way a job starts, beside the scheduler and the

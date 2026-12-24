@@ -1,5 +1,6 @@
 import type { Config } from '../config.js'
 import type { Store } from '../db.js'
+import { parseCounter } from '../lib/counter.js'
 import { randomId } from '../lib/secrets.js'
 
 // #803: discovery stays issue-only. This is the explicit, opt-in bridge from a
@@ -37,8 +38,7 @@ export function promoteDiscoveredIssue(
     // The cap is per repository: a deployment-wide counter let one busy
     // repository spend every other repository's day. A corrupt value counts as
     // zero — `NaN >= cap` is false forever, which would switch the cap off.
-    const stored = Number(store.getSetting(key) ?? 0)
-    const used = Number.isFinite(stored) ? stored : 0
+    const used = parseCounter(store.getSetting(key))
     if (used >= config.autoPromoteDiscoveryDailyCap) return { status: 'cap' }
 
     const id = randomId('work')

@@ -344,3 +344,68 @@ test('a parked row written before the author lived at the top level still replay
     store.close()
   }
 })
+
+// #2097: Number() accepts `-1`, `0x3` and `1e1`, so a corrupt revision counter
+// either refused a review early or let a head spend one more revision. Only a
+// canonical decimal non-negative integer is a count.
+test('a revision counter that is not a canonical decimal non-negative integer counts as zero', async () => {
+  const store = new Store(':memory:')
+  const jobs = new Jobs(store, testConfig(), RUNNER, new MemoryMailer())
+  try {
+    const refusals = (): number => store.listAudit().filter((row) => row.action === 'trigger.revision_refused').length
+    const reviewerCases: Array<[string, 'ok' | 'refused', string, string]> = [
+      ['-1', 'ok', '1', 'a negative count is zero and the first fix writes one'],
+      ['0x3', 'ok', '1', 'a hex count is zero, not three'],
+      ['1e1', 'ok', '1', 'an exponent count is zero, not ten'],
+      ['2', 'ok', '3', 'a readable count of two becomes three'],
+      ['3', 'refused', '3', 'a readable count at the limit still refuses'],
+      ['', 'ok', '1', 'an empty count is zero'],
+      ['   ', 'ok', '1', 'a blank count is zero'],
+      [' 2 ', 'ok', '3', 'surrounding whitespace is ignored'],
+      ['2.0', 'ok', '1', 'a fractional spelling is zero'],
+      ['+2', 'ok', '1', 'a signed spelling is zero'],
+    ]
+    for (let i = 0; i < reviewerCases.length; i++) {
+      const [stored, expected, counter, why] = reviewerCases[i]!
+      const repo = repoFor(store, `repo_corrupt_counter_${i}`)
+      const prUrl = `https://github.com/o/${repo.name}/pull/${i + 1}`
+      const key = revisionCounterKey('reviewer', repo.id, prUrl, head('a'))
+      store.setSetting(key, stored)
+      const before = refusals()
+      const result = await jobs.followUp(repo, {
+        prUrl, branch: 'fledge/corrupt-counter', reason: `corrupt counter ${stored}`, headSha: head('a'), reviewAuthor: 'reviewer',
+      })
+      if (expected === 'ok') {
+        assert.equal(result.ok, true, `${JSON.stringify(stored)}: ${why}`)
+        assert.equal(refusals() - before, 0, `${JSON.stringify(stored)}: ${why} (no refusal audit)`)
+        finish(store, result.job?.id)
+      } else {
+        assert.equal(result.ok, false, `${JSON.stringify(stored)}: ${why}`)
+        assert.equal(result.code, 'REVISION_BUDGET', `${JSON.stringify(stored)}: ${why}`)
+        assert.equal(refusals() - before, 1, `${JSON.stringify(stored)}: ${why} (one refusal audit)`)
+      }
+      assert.equal(store.getSetting(key), counter, `${JSON.stringify(stored)}: ${why}`)
+    }
+
+    const botCases: Array<[string, 'ok' | 'refused', string]> = [
+      ['0x1', 'ok', '1'],
+      ['1', 'refused', '1'],
+    ]
+    for (let i = 0; i < botCases.length; i++) {
+      const [stored, expected, counter] = botCases[i]!
+      const repo = repoFor(store, `repo_corrupt_bot_${i}`)
+      const prUrl = `https://github.com/o/${repo.name}/pull/${i + 1}`
+      const key = revisionCounterKey('bot', repo.id, prUrl, head('b'))
+      store.setSetting(key, stored)
+      const result = await jobs.followUp(repo, {
+        prUrl, branch: 'fledge/corrupt-bot', reason: 'review requested changes', headSha: head('b'), reviewAuthor: 'bot',
+      })
+      assert.equal(result.ok, expected === 'ok', `bot ${JSON.stringify(stored)} is decided by its canonical count`)
+      if (expected === 'ok') finish(store, result.job?.id)
+      else assert.equal(result.code, 'REVISION_BUDGET')
+      assert.equal(store.getSetting(key), counter, `bot ${JSON.stringify(stored)} writes ${counter}`)
+    }
+  } finally {
+    store.close()
+  }
+})

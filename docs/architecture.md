@@ -2399,7 +2399,11 @@ create a work item by default; with `AUTO_PROMOTE_DISCOVERY` enabled, a
 work item through `promoteDiscoveredIssue`, deduped by issue URL and capped per
 repository per UTC day: the counter is keyed `discover-promote:<repoId>:<day>`,
 while the cap's value comes from the deployment-wide
-`AUTO_PROMOTE_DISCOVERY_DAILY_CAP`. A result the run digest classifies as a backlog report
+`AUTO_PROMOTE_DISCOVERY_DAILY_CAP`. The counter accepts only a canonical
+decimal non-negative integer; a blank, negative, fractional, exponent, signed,
+radix-prefixed or trailing-garbage value counts as zero, so a corrupt value can
+neither trigger the cap early nor widen it, and each promotion writes back a
+decimal non-negative integer. A result the run digest classifies as a backlog report
 is not promoted, and a failed run never promotes. It never creates a branch or a
 pull request. The job goal gets a bounded
 `Carry-over` block with the last three run digests and up to four open items; the
@@ -2807,7 +2811,11 @@ three by default, overridable per repository with the setting
 `repo:<id>:max_revisions`. The override accepts only a positive canonical
 decimal integer, ignoring leading and trailing whitespace; a blank, zero,
 negative, fractional, exponent, signed, radix-prefixed, trailing-garbage or
-otherwise unreadable value falls back to the default of three. The existing
+otherwise unreadable value falls back to the default of three. The revision
+counters accept only canonical decimal non-negative integers, ignoring leading
+and trailing whitespace; a blank, negative, fractional, exponent, signed,
+radix-prefixed or trailing-garbage value counts as zero, and each started fix
+writes back a decimal non-negative integer. The existing
 fingerprint dedupe answers before the
 budget, so a repeated request never spends it; the count follows the fix that
 actually starts, so a request parked behind a running job counts when it is
