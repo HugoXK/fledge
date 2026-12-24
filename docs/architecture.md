@@ -2663,7 +2663,13 @@ refusal (`JOB_ACTIVE`, a queue limit, a budget that may refill) writes the row
 back for the next pass, while a refusal that can never succeed (`BRANCH_INVALID`,
 `DUPLICATE_FOLLOWUP`, `REVISION_BUDGET`) drops it and writes one
 `trigger.follow_up_dropped` audit row naming the code, so a lost request is
-visible instead of being only a log line.
+visible instead of being only a log line. A retryable refusal may be replayed at
+most five times; each parked row keeps its attempt count as a decimal
+non-negative integer in `pending_followup_tries:<repo>:<pr>:<head>`, and a value
+that is unreadable, negative, fractional, exponential or radix-prefixed counts as
+zero instead of spending or extending the bound. The fifth retryable refusal
+drops the row, deletes the counter and writes `trigger.follow_up_dropped` with
+`code=bound:5`.
 
 ### Default-branch failure intake
 

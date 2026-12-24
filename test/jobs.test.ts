@@ -5242,10 +5242,11 @@ test('#1864: the tick keeps a parked routing while the repository is busy, then 
 
 // #1865: the replay bound reads its counter with `Number(...)`, so a corrupt
 // value switched the bound off (`NaN`), fired it on the first try (`Infinity`)
-// or moved it (`-3`) — and `String(NaN)` wrote the poison back. The rule already
-// exists next door in `discoveryPromotion`; this is the last counter without it.
-test('#1865: a corrupt attempt counter is read as zero, so the bound still drops the row on the fifth replay', async () => {
-  for (const [index, stored] of ['abc', 'NaN', 'Infinity', '-3', ''].entries()) {
+// or moved it (`-3`) — and `String(NaN)` wrote the poison back. #2098: `Number()`
+// also accepted hex, exponents, fractions and a leading sign (`0x4`, `1e2`,
+// `4.0`, `+4`), which fired the bound early or wrote a shifted count.
+test('#1865/#2098: a corrupt or non-decimal attempt counter is read as zero, so the bound still drops the row on the fifth replay', async () => {
+  for (const [index, stored] of ['abc', 'NaN', 'Infinity', '-3', '', '0x4', '1e2', '4.0', '4x', '+4', '0b100', '0o4', '99999999999999999999'].entries()) {
     const { store, jobs, repo } = releaseHarness(`followup-corrupt-${index}`)
     try {
       const key = `pending_followup:${repo.id}:corrupt`
@@ -5263,6 +5264,7 @@ test('#1865: a corrupt attempt counter is read as zero, so the bound still drops
         assert.equal(calls, pass, `${stored || '(empty)'}: pass ${pass} replays the request`)
         assert.equal(store.getSetting(key), value, `${stored || '(empty)'}: pass ${pass} keeps the row`)
         const written = store.getSetting(triesKey) ?? ''
+        assert.equal(written, String(pass), `${stored || '(empty)'}: pass ${pass} writes the attempt count, not ${written}`)
         assert.match(written, /^(0|[1-9][0-9]*)$/, `${stored || '(empty)'}: pass ${pass} writes a non-negative integer, not ${written}`)
       }
       await jobs.tick()
@@ -5274,6 +5276,58 @@ test('#1865: a corrupt attempt counter is read as zero, so the bound still drops
     } finally {
       store.close()
     }
+  }
+})
+
+test('#2098: a valid decimal counter counts up from its stored value, so the bound still lands on the fifth attempt', async () => {
+  for (const [stored, previous] of [['0', 0], ['003', 3]] as const) {
+    const { store, jobs, repo } = releaseHarness(`followup-valid-${stored}`)
+    try {
+      const key = `pending_followup:${repo.id}:valid`
+      const triesKey = `pending_followup_tries:${repo.id}:valid`
+      store.setSetting(key, JSON.stringify(parkedFollowUp()))
+      store.setSetting(triesKey, stored)
+      let calls = 0
+      jobs.followUp = async () => {
+        calls += 1
+        return { ok: false, error: 'disabled', code: 'REPO_DISABLED' } as FollowUpResult
+      }
+      for (let pass = 1; pass <= 4 - previous; pass += 1) {
+        await jobs.tick()
+        assert.equal(calls, pass, `${stored}: pass ${pass} replays the request`)
+        assert.equal(store.getSetting(triesKey), String(previous + pass), `${stored}: pass ${pass} writes the attempt count`)
+        assert.notEqual(store.getSetting(key), undefined, `${stored}: pass ${pass} keeps the row`)
+      }
+      await jobs.tick()
+      assert.equal(calls, 5 - previous, `${stored}: the next refusal is the bound`)
+      assert.equal(store.getSetting(key), undefined, `${stored}: the row is dropped at the bound`)
+      assert.equal(store.getSetting(triesKey), undefined, `${stored}: no attempt state outlives the row`)
+    } finally {
+      store.close()
+    }
+  }
+})
+
+test('#2098: a stored 4 has already spent four attempts, so the next refusal drops the row directly', async () => {
+  const { store, jobs, repo } = releaseHarness('followup-valid-four')
+  try {
+    const key = `pending_followup:${repo.id}:four`
+    const triesKey = `pending_followup_tries:${repo.id}:four`
+    store.setSetting(key, JSON.stringify(parkedFollowUp()))
+    store.setSetting(triesKey, '4')
+    let calls = 0
+    jobs.followUp = async () => {
+      calls += 1
+      return { ok: false, error: 'disabled', code: 'REPO_DISABLED' } as FollowUpResult
+    }
+    await jobs.tick()
+    assert.equal(calls, 1)
+    assert.equal(store.getSetting(key), undefined, 'the fifth refusal drops the row')
+    assert.equal(store.getSetting(triesKey), undefined, 'the counter goes with the row')
+    const dropped = store.listAudit(50).find((row) => row.action === 'trigger.follow_up_dropped')
+    assert.match(dropped?.detail ?? '', /code=bound:5/)
+  } finally {
+    store.close()
   }
 })
 
