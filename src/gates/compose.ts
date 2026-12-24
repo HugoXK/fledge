@@ -94,7 +94,7 @@ function addPullRequestTrigger(content: string): string | null {
     }
     return null
   }
-  // Block form: find the end of the `on:` mapping (the next top-level key).
+  // Block form: find the end of the `on:` block (the next top-level key).
   let end = lines.length
   for (let index = onIndex + 1; index < lines.length; index += 1) {
     const line = lines[index]!
@@ -105,6 +105,12 @@ function addPullRequestTrigger(content: string): string | null {
   if (block.some((line) => /^\s+(pull_request|pull_request_target)\s*:/.test(line) || /^\s+-\s*pull_request\s*$/.test(line))) return content
   let insertAt = end
   while (insertAt > onIndex + 1 && lines[insertAt - 1]!.trim() === '') insertAt -= 1
+  const first = block.find((line) => line.trim() !== '' && !line.trim().startsWith('#'))
+  if (first !== undefined && /^\s*-\s+/.test(first)) {
+    const indent = /^(\s*)-\s+/.exec(first)![1]
+    lines.splice(insertAt, 0, `${indent}- pull_request`)
+    return lines.join('\n')
+  }
   lines.splice(insertAt, 0, '  pull_request:')
   return lines.join('\n')
 }
