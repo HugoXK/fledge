@@ -54,7 +54,9 @@ export function parseChiefTranscript(jsonl: string, limit = 20): ChiefMessage[] 
     if (line.trim() === '') continue
     let event: Record<string, unknown>
     try {
-      event = JSON.parse(line) as Record<string, unknown>
+      const parsed: unknown = JSON.parse(line)
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+      event = parsed as Record<string, unknown>
     } catch {
       continue
     }

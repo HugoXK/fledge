@@ -66,6 +66,26 @@ test('chief transcript keeps human turns and redacts internal job prompts', () =
   assert.equal(redactChiefText('ghp_123456789012345678901234567890'), '[redacted-github-token]')
 })
 
+test('chief transcript skips a JSON null line instead of crashing', () => {
+  const user = JSON.stringify({ type: 'user/message', time: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please report progress.' }] } })
+  const reply = JSON.stringify({ type: 'assistant/message', time: 2, data: { message: { content: [{ type: 'text', text: 'Two tests, then a PR.' }] } } })
+  const baseline = parseChiefTranscript([user, reply].join('\n'))
+  assert.deepEqual(baseline.map((message) => message.role), ['user', 'chief'])
+  assert.deepEqual(parseChiefTranscript(['null', user, 'null', reply, 'null'].join('\n')), baseline)
+  assert.deepEqual(parseChiefTranscript([user, 'null', reply].join('\n')), baseline)
+  assert.deepEqual(parseChiefTranscript('null'), [])
+  assert.deepEqual(parseChiefTranscript(['null', 'null'].join('\n')), [])
+})
+
+test('chief transcript skips non-object JSON lines and keeps valid events', () => {
+  const user = JSON.stringify({ type: 'user/message', time: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '[Fledge owner message]\nWhat is left?' }] } })
+  const reply = JSON.stringify({ type: 'assistant/message', time: 2, data: { message: { content: [{ type: 'text', text: 'Two tests, then a PR.' }] } } })
+  const baseline = parseChiefTranscript([user, reply].join('\n'))
+  for (const line of ['"text"', '42', 'true', '[]', 'null']) {
+    assert.deepEqual(parseChiefTranscript([user, line, reply].join('\n')), baseline, `line ${line} is skipped`)
+  }
+})
+
 function makeMultiZip(entries: { name: string; text: string; compress?: boolean }[]): Buffer {
   const localParts: Buffer[] = []
   const centralParts: Buffer[] = []
