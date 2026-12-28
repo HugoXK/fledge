@@ -1481,22 +1481,27 @@ and not its data. The document is data beside the routes, and
 in both directions, so a new public route cannot ship undocumented. The gateway
 routes under `/v1/*` are not in it: they follow the OpenAI shape, not this one.
 
-`POST /mcp` is a read-only MCP sibling surface implemented in `src/mcp/server.ts`
-and registered from `src/app.ts`, deliberately outside the `/api/v1` OpenAPI
+`POST /mcp` is an MCP sibling surface implemented in `src/mcp/server.ts` and
+registered from `src/app.ts`, deliberately outside the `/api/v1` OpenAPI
 document. It accepts one stateless JSON-RPC 2.0 message per POST, authenticates
-with `jobs:read` through the same `authenticateApiToken`, and shares the API
-limiter under its own `mcp:` bucket. `list_jobs` reuses the `jobSummary` mapper
-and keyset paging, `get_openapi` returns the contract above, and each
-authenticated `tools/call` writes one `mcp.tool_call` audit row. The transport
-keeps no session, stream, resource or prompt, and its only tools read.
+with either `jobs:read` or `jobs:write` through the same `authenticateApiToken`,
+and shares the API limiter under its own `mcp:` bucket. `list_jobs` reuses the
+`jobSummary` mapper and keyset paging, `get_openapi` returns the contract above,
+and `enqueue_job` requires `jobs:write` and delegates to the shared guarded
+enqueue helper from `src/routes/jobsWrite.ts`, the same `management.run`
+`task.create` path as the HTTP route. Each authenticated `tools/call` writes
+exactly one `mcp.tool_call` audit row. The transport keeps no session, stream,
+resource or prompt; its two read tools stay under `jobs:read`, and
+`enqueue_job` is its only write tool.
 
 ### Model gateway
 
 `/v1/*` is OpenAI-compatible and authenticated with `flg_` tokens. A token
 carries a `scope` and an `expires_at`, and the scope is its whole capability:
-`gateway` reaches the model routes, `jobs:read` reaches `GET /api/v1/jobs`, and
-`jobs:write` reaches `POST /api/v1/jobs` and the three job-control routes, with
-no substitution between them. A personal token always gets a finite
+`gateway` reaches the model routes, `jobs:read` reaches `GET /api/v1/jobs` and
+the read MCP tools, and `jobs:write` reaches `POST /api/v1/jobs`, the three
+job-control routes and the MCP `enqueue_job` tool, with no substitution between
+them. A personal token always gets a finite
 lifetime (30/90/365 days, default `PAT_EXPIRY_DAYS` 90) and only an admin may
 create an operator token without one. Exactly one function decides what a token
 is — `authenticateApiToken` in `src/lib/apiToken.ts`, which the gateway and the

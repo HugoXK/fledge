@@ -127,7 +127,7 @@ test('tools/list and list_jobs expose only the caller jobs with stable keyset pa
     const raw = mint(store, user, 'jobs:read')
 
     const tools = (body(await rpc(built, raw, 'tools/list')).result as { tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> }).tools
-    assert.deepEqual(tools.map((tool) => tool.name).sort(), ['get_openapi', 'list_jobs'])
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), ['enqueue_job', 'get_openapi', 'list_jobs'])
     for (const tool of tools) {
       assert.equal(typeof tool.description, 'string')
       assert.equal(typeof tool.inputSchema, 'object')
@@ -186,6 +186,96 @@ test('tools/call returns the OpenAPI document, audits a call and refuses bad too
     const withAudits = store.listAudit(100).filter((row) => row.action === 'mcp.tool_call').length
     assert.equal((await call(built, 'not-a-token', 'list_jobs')).statusCode, 401)
     assert.equal(store.listAudit(100).filter((row) => row.action === 'mcp.tool_call').length, withAudits)
+  } finally {
+    await built.close()
+  }
+})
+
+test('enqueue_job is listed for jobs:write and refuses a jobs:read token', async () => {
+  const { built, store, user, repo } = await setup()
+  try {
+    const read = mint(store, user, 'jobs:read')
+    const write = mint(store, user, 'jobs:write')
+    const listed = await rpc(built, write, 'tools/list')
+    assert.equal(listed.statusCode, 200)
+    const tools = (((body(listed).result ?? {}) as { tools?: Array<{ name?: string }> }).tools ?? [])
+    assert.ok(tools.some((tool) => tool.name === 'enqueue_job'))
+
+    const denied = await call(built, read, 'enqueue_job', { repoId: repo.id, kind: 'iterate', idempotencyKey: 'read-key' })
+    assert.equal(denied.statusCode, 200)
+    assert.equal(resultOf(denied).isError, true)
+    assert.equal((JSON.parse(toolText(denied)) as { error: { type: string } }).error.type, 'insufficient_scope')
+    const audits = store.listAudit(100).filter((row) => row.action === 'mcp.tool_call' && row.detail === 'enqueue_job insufficient_scope')
+    assert.equal(audits.length, 1)
+
+    const reverse = await call(built, write, 'list_jobs')
+    assert.equal(resultOf(reverse).isError, true)
+    assert.equal((JSON.parse(toolText(reverse)) as { error: { type: string } }).error.type, 'insufficient_scope')
+    assert.equal(store.listAudit(100).filter((row) => row.action === 'mcp.tool_call' && row.detail === 'list_jobs insufficient_scope').length, 1)
+  } finally {
+    await built.close()
+  }
+})
+
+test('enqueue_job creates one guarded job, replays, and refuses conflicts, bad input and disabled repos', async () => {
+  const { built, store, user, repo, otherRepo } = await setup()
+  try {
+    const write = mint(store, user, 'jobs:write')
+    const first = await call(built, write, 'enqueue_job', { repoId: repo.id, kind: 'iterate', goal: 'fix the parser change', priority: 40, idempotencyKey: 'create-one' })
+    assert.equal(first.statusCode, 200)
+    assert.notEqual(resultOf(first).isError, true)
+    const firstText = JSON.parse(toolText(first)) as { jobId: string }
+    assert.match(firstText.jobId, /^job_/)
+    assert.deepEqual(Object.keys(firstText), ['jobId'])
+    assert.equal(store.listJobsForRepo(repo.id, 10).length, 1)
+    const row = store.getJob(firstText.jobId)!
+    assert.equal(row.kind, 'iterate')
+    assert.equal(row.goal, 'fix the parser change')
+    assert.equal(row.priority, 40)
+    assert.equal(row.user_id, user.id)
+    assert.equal(row.repo_id, repo.id)
+    assert.equal(store.listAudit(100).filter((audit) => audit.action === 'mcp.tool_call' && audit.detail === 'enqueue_job ok').length, 1)
+
+    const replay = await call(built, write, 'enqueue_job', { idempotencyKey: 'create-one', priority: 40, goal: 'fix the parser change', kind: 'iterate', repoId: repo.id })
+    assert.equal((JSON.parse(toolText(replay)) as { jobId: string }).jobId, firstText.jobId)
+    assert.equal(store.listJobsForRepo(repo.id, 10).length, 1)
+
+    const conflict = await call(built, write, 'enqueue_job', { repoId: repo.id, kind: 'iterate', goal: 'different', idempotencyKey: 'create-one' })
+    assert.equal(resultOf(conflict).isError, true)
+    assert.equal((JSON.parse(toolText(conflict)) as { error: { type: string } }).error.type, 'idempotency_conflict')
+    assert.equal(store.listJobsForRepo(repo.id, 10).length, 1)
+    assert.equal(store.listAudit(100).filter((audit) => audit.action === 'mcp.tool_call' && audit.detail === 'enqueue_job idempotency_conflict').length, 1)
+
+    for (const repoId of ['repo_missing', otherRepo.id]) {
+      const missing = await call(built, write, 'enqueue_job', { repoId, kind: 'iterate', idempotencyKey: `missing-${repoId}` })
+      assert.equal(resultOf(missing).isError, true)
+      assert.equal((JSON.parse(toolText(missing)) as { error: { type: string } }).error.type, 'project_not_found')
+    }
+    assert.equal(store.countJobs(), 1)
+
+    const invalid: Array<Record<string, unknown>> = [
+      { kind: 'iterate', idempotencyKey: 'bad-repo-missing' },
+      { repoId: repo.id, kind: 'iterate' },
+      { repoId: repo.id, kind: 'iterate', idempotencyKey: '   ' },
+      { repoId: repo.id, kind: 'iterate', idempotencyKey: 'k'.repeat(201) },
+      { repoId: repo.id, kind: 'iterate', idempotencyKey: 'bad-extra', branch: 'main' },
+      { repoId: repo.id, kind: 'deploy', idempotencyKey: 'bad-kind' },
+      { repoId: repo.id, kind: 'iterate', idempotencyKey: 'bad-priority', priority: 101 },
+      { repoId: repo.id, kind: 'iterate', idempotencyKey: 'bad-goal', goal: 5 },
+    ]
+    for (const args of invalid) assert.equal(rpcErrorCode(await call(built, write, 'enqueue_job', args)), -32602)
+    assert.equal(store.listJobsForRepo(repo.id, 10).length, 1)
+    assert.equal(store.listAudit(100).filter((audit) => audit.action === 'mcp.tool_call' && audit.detail === 'enqueue_job invalid_params').length, invalid.length)
+
+    const disabled = makeRepo(store, user.id, 'mcp-disabled')
+    store.updateRepo(disabled.id, { enabled: 0 })
+    const refused = await call(built, write, 'enqueue_job', { repoId: disabled.id, kind: 'iterate', goal: 'disabled check', idempotencyKey: 'disabled-repo' })
+    assert.equal(resultOf(refused).isError, true)
+    const refusedError = (JSON.parse(toolText(refused)) as { error: { type: string; code?: string } }).error
+    assert.equal(refusedError.type, 'task_not_queued')
+    assert.equal(refusedError.code, 'REPO_DISABLED')
+    assert.equal(store.listJobsForRepo(disabled.id, 10).length, 0)
+    assert.equal(store.listAudit(100).filter((audit) => audit.action === 'mcp.tool_call' && audit.detail === 'enqueue_job task_not_queued').length, 1)
   } finally {
     await built.close()
   }

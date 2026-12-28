@@ -1749,7 +1749,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   app.post('/api/v1/jobs/:id/resume', createJobsControlHandler({ apiLimiter, store, management }, 'resume'))
   app.post('/api/v1/jobs/:id/cancel', createJobsControlHandler({ apiLimiter, store, management }, 'cancel'))
   // #2157: read-only MCP sibling surface; scoped so its parser and auth hook stay off /api/v1.
-  app.register(async (app) => { app.post('/mcp', createMcpHandler(app, { store, apiLimiter })) })
+  app.register(async (app) => { app.post('/mcp', createMcpHandler(app, { store, apiLimiter, management })) })
   // #1243: the contract is public — it names the instance's routes, not its
   // data — so a control room can generate a client before it holds a token. It
   // sits beside the route it describes, and `test/openapi.test.ts` refuses a

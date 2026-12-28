@@ -11,6 +11,66 @@ import { commandJobId } from '../api/commandJobId.js'
 // #2152: the enqueue half of the public API v1. Ownership is checked before
 // the management command sees the target, so a foreign repository is
 // indistinguishable from one that does not exist and creates no job.
+export type EnqueueJobArgs = {
+  userId: string
+  requestId: string
+  repoId: string
+  kind: string
+  goal?: string
+  prUrl?: string
+  workItemId?: string
+  priority?: number
+  idempotencyKey: string
+}
+
+export type EnqueueJobResult =
+  | { ok: true; jobId: string }
+  | { ok: false; status: 404 | 409 | 500; error: { type: string; message: string; code?: string } }
+
+// #2158: POST /api/v1/jobs and the MCP enqueue_job tool share this guarded
+// step. Each surface owns its own request shape; ownership, the management
+// actor, the allowlisted arguments and the caller's idempotency key live here so
+// the two enqueue paths cannot drift.
+export async function enqueueJob(
+  deps: { store: Store; management: ManagementService },
+  input: EnqueueJobArgs,
+): Promise<EnqueueJobResult> {
+  const { store, management } = deps
+  const repo = store.getRepo(input.repoId)
+  if (repo === undefined || repo.user_id !== input.userId) {
+    return { ok: false, status: 404, error: { type: 'project_not_found', message: 'The repository was not found' } }
+  }
+  const actor = managementActor({ store, userId: input.userId, repo, channel: 'api', requestId: input.requestId })
+  const commandArgs: Record<string, unknown> = { kind: input.kind }
+  if (input.goal !== undefined) commandArgs.goal = input.goal
+  if (input.prUrl !== undefined) commandArgs.prUrl = input.prUrl
+  if (input.workItemId !== undefined) commandArgs.workItemId = input.workItemId
+  if (input.priority !== undefined) commandArgs.priority = input.priority
+  // A replay hashes expectedRevision, and the first create moved the project
+  // revision. Reuse the receipt's revision so the same key replays instead of
+  // answering a revision conflict; a different body still conflicts in the service.
+  const prior = store.commandReceiptByKey(`${actor.principalId}|${actor.tenantId ?? ''}|${repo.id}`, input.idempotencyKey)
+  const outcome = await management.run(actor, {
+    operation: 'task.create',
+    target: { projectId: repo.id },
+    arguments: commandArgs,
+    expectedRevision: prior?.expected_revision ?? management.revisionOf('project', repo.id),
+    idempotencyKey: input.idempotencyKey,
+  })
+  if (outcome.ok) {
+    const jobId = commandJobId(outcome)
+    if (jobId !== null) return { ok: true, jobId }
+    return { ok: false, status: 500, error: { type: 'internal_error', message: 'The job was queued but the reply has no job id' } }
+  }
+  if (outcome.code === 'management_revision_conflict' || outcome.code === 'command_in_progress' || outcome.code === 'idempotency_conflict') {
+    return { ok: false, status: 409, error: { type: outcome.code, message: outcome.message } }
+  }
+  if (outcome.code === 'project_not_found') {
+    return { ok: false, status: 404, error: { type: 'project_not_found', message: 'The repository was not found' } }
+  }
+  return { ok: false, status: 409, error: { type: 'task_not_queued', message: outcome.message, code: outcome.code } }
+}
+
 export function createJobsWriteHandler(deps: { apiLimiter: RateLimiter; store: Store; management: ManagementService }) {
   const { apiLimiter, store, management } = deps
   return async (request: FastifyRequest, reply: FastifyReply): Promise<unknown> => {
@@ -57,39 +117,19 @@ export function createJobsWriteHandler(deps: { apiLimiter: RateLimiter; store: S
       return reply.code(400).send({ error: { type: 'invalid_request', message: 'priority must be an integer between 0 and 100' } })
     }
 
-    const repo = store.getRepo(repoId)
-    if (repo === undefined || repo.user_id !== auth.user.id) {
-      return reply.code(404).send({ error: { type: 'project_not_found', message: 'The repository was not found' } })
-    }
-    const actor = managementActor({ store, userId: auth.user.id, repo, channel: 'api', requestId: request.id })
-    const commandArgs: Record<string, unknown> = { kind }
-    if (payload.goal !== undefined) commandArgs.goal = payload.goal
-    if (payload.prUrl !== undefined) commandArgs.prUrl = payload.prUrl
-    if (payload.workItemId !== undefined) commandArgs.workItemId = payload.workItemId
-    if (priority !== undefined) commandArgs.priority = priority
-    // A replay hashes expectedRevision, and the first create moved the project
-    // revision. Reuse the receipt's revision so the same key replays instead of
-    // answering a revision conflict; a different body still conflicts in the service.
-    const prior = store.commandReceiptByKey(`${actor.principalId}|${actor.tenantId ?? ''}|${repo.id}`, idempotencyKey)
-    const outcome = await management.run(actor, {
-      operation: 'task.create',
-      target: { projectId: repo.id },
-      arguments: commandArgs,
-      expectedRevision: prior?.expected_revision ?? management.revisionOf('project', repo.id),
+    const result = await enqueueJob({ store, management }, {
+      userId: auth.user.id,
+      requestId: request.id,
+      repoId,
+      kind,
+      goal: payload.goal as string | undefined,
+      prUrl: payload.prUrl as string | undefined,
+      workItemId: payload.workItemId as string | undefined,
+      priority,
       idempotencyKey,
     })
-    if (outcome.ok) {
-      const jobId = commandJobId(outcome)
-      if (jobId !== null) return reply.code(200).send({ jobId })
-      return reply.code(500).send({ error: { type: 'internal_error', message: 'The job was queued but the reply has no job id' } })
-    }
-    if (outcome.code === 'management_revision_conflict' || outcome.code === 'command_in_progress' || outcome.code === 'idempotency_conflict') {
-      return reply.code(409).send({ error: { type: outcome.code, message: outcome.message } })
-    }
-    if (outcome.code === 'project_not_found') {
-      return reply.code(404).send({ error: { type: 'project_not_found', message: 'The repository was not found' } })
-    }
-    return reply.code(409).send({ error: { type: 'task_not_queued', message: outcome.message, code: outcome.code } })
+    if (result.ok) return reply.code(200).send({ jobId: result.jobId })
+    return reply.code(result.status).send({ error: result.error })
   }
 }
 
