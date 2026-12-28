@@ -37,6 +37,7 @@ import { notifyEmail } from './email/recipient.js'
 import { authenticateApiToken } from './lib/apiToken.js'
 import { commandJobId } from './api/commandJobId.js'
 import { createJobsControlHandler, createJobsWriteHandler } from './routes/jobsWrite.js'
+import { createMcpHandler } from './mcp/server.js'
 import { EMPTY_POLICY_DOCUMENT, parseSettingsEnums } from './lib/policy.js'
 import { policyRouteHandlers } from './lib/policyRoutes.js'
 import { registerSettingsRoutes } from './routes/settings.js'
@@ -839,7 +840,6 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     extra,
   })
 
-
   // A stolen session cookie must not be enough for a destructive write: those
   // ask for a GitHub confirmation inside the configured window. On refusal the
   // action is audited and the browser is sent through /auth/github/reauthorize,
@@ -1067,7 +1067,6 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     sessions.setCookies(reply, raw, { sessionHash, user, csrfToken: sessions.csrfFor(sessionHash), recentAuthAt: new Date().toISOString() })
     sessions.setPreview(reply, false)
   }
-
 
   app.server.on('upgrade', (request, socket, head) => {
     const match = /^\/repos\/([^/]+)\/workspace\/app\/(.*)$/.exec(request.url ?? '')
@@ -1749,7 +1748,8 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   app.post('/api/v1/jobs/:id/pause', createJobsControlHandler({ apiLimiter, store, management }, 'pause'))
   app.post('/api/v1/jobs/:id/resume', createJobsControlHandler({ apiLimiter, store, management }, 'resume'))
   app.post('/api/v1/jobs/:id/cancel', createJobsControlHandler({ apiLimiter, store, management }, 'cancel'))
-
+  // #2157: read-only MCP sibling surface; scoped so its parser and auth hook stay off /api/v1.
+  app.register(async (app) => { app.post('/mcp', createMcpHandler(app, { store, apiLimiter })) })
   // #1243: the contract is public — it names the instance's routes, not its
   // data — so a control room can generate a client before it holds a token. It
   // sits beside the route it describes, and `test/openapi.test.ts` refuses a

@@ -161,6 +161,9 @@ const EXPENSIVE_ROUTE_LIST = [
 // ordinary" names no route and decides no route, so an unlimited route has to
 // appear here to be unlimited on purpose.
 const ORDINARY_ROUTE_LIST = [
+  // #2157: POST is only the JSON-RPC transport; both MCP tools read (the one
+  // audit row is the call's own record), so it starts or destroys nothing.
+  'POST /mcp',
   'POST /auth/token',
   'POST /auth/logout',
   'POST /apply',

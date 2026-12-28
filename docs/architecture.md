@@ -1481,6 +1481,15 @@ and not its data. The document is data beside the routes, and
 in both directions, so a new public route cannot ship undocumented. The gateway
 routes under `/v1/*` are not in it: they follow the OpenAI shape, not this one.
 
+`POST /mcp` is a read-only MCP sibling surface implemented in `src/mcp/server.ts`
+and registered from `src/app.ts`, deliberately outside the `/api/v1` OpenAPI
+document. It accepts one stateless JSON-RPC 2.0 message per POST, authenticates
+with `jobs:read` through the same `authenticateApiToken`, and shares the API
+limiter under its own `mcp:` bucket. `list_jobs` reuses the `jobSummary` mapper
+and keyset paging, `get_openapi` returns the contract above, and each
+authenticated `tools/call` writes one `mcp.tool_call` audit row. The transport
+keeps no session, stream, resource or prompt, and its only tools read.
+
 ### Model gateway
 
 `/v1/*` is OpenAI-compatible and authenticated with `flg_` tokens. A token

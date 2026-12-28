@@ -269,10 +269,15 @@ same words as the model gateway because both read the same authenticator
 | `429` | `rate_limited` | the shared API limiter refused the request |
 
 A token's scope is its whole capability. `gateway` reaches `/v1/models` and
-`/v1/chat/completions`; `jobs:read` reaches `GET /api/v1/jobs`; `jobs:write`
+`/v1/chat/completions`; `jobs:read` reaches `GET /api/v1/jobs` and the read-only
+MCP endpoint `POST /mcp`; `jobs:write`
 reaches `POST /api/v1/jobs` and the three job-control routes (`POST
 /api/v1/jobs/:id/pause`, `/resume` and `/cancel`). None substitutes for another,
 and `/settings` mints all three.
+
+`POST /mcp` is a sibling token surface, not part of the `/api/v1` OpenAPI
+document; it is listed here because it uses the same token, authenticator,
+error envelopes and API limiter.
 
 Routes on this surface:
 
@@ -284,6 +289,7 @@ Routes on this surface:
 | POST | `/api/v1/jobs/:id/resume` | `flg_` token, scope `jobs:write` | Resume a paused job of the caller |
 | POST | `/api/v1/jobs/:id/cancel` | `flg_` token, scope `jobs:write` | Cancel a queued or running job of the caller |
 | GET | `/api/v1/openapi.json` | public | The OpenAPI document for the v1 surface |
+| POST | `/mcp` | `flg_` token, scope `jobs:read` | Stateless read-only MCP JSON-RPC endpoint |
 
 ### `GET /api/v1/jobs`
 
@@ -416,6 +422,42 @@ curl 'http://localhost:8080/api/v1/openapi.json'
 - When a status code or a field changes, `src/api/openapi.ts` changes in the same
   pull request: a stale contract is worse than none, because a generated client
   would encode the stale one.
+
+### MCP server (`POST /mcp`)
+
+`POST /mcp` is a stateless, read-only Model Context Protocol server for an MCP
+client. It takes one JSON-RPC 2.0 message per request, uses only an `flg_` token
+with the `jobs:read` scope, and accepts no browser session. It keeps no session
+id, stream, resource or prompt, offers no write tool, and is not part of the
+`/api/v1` OpenAPI document.
+
+```bash
+curl -X POST -H "Authorization: Bearer flg_…" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+  'http://localhost:8080/mcp'
+```
+
+- `initialize` answers `protocolVersion: "2025-03-26"`, `capabilities: { tools: {} }`
+  and `serverInfo: { name: "fledge", version: "…" }`.
+- `notifications/initialized` (no `id`) answers HTTP `202` with an empty body.
+  `ping` answers `{}`; `tools/list` names exactly the two tools below.
+- Unknown methods answer `-32601`; malformed JSON answers `-32700` with HTTP
+  `400`; a non-object, missing `method` or wrong `jsonrpc` answers `-32600`;
+  an unknown tool or invalid arguments answers `-32602`. JSON-RPC errors carry
+  `{ "jsonrpc": "2.0", "id": …, "error": { "code": …, "message": … } }`, not the
+  API v1 envelope. Auth and rate-limit refusals keep the API v1 `401
+  invalid_api_key`, `403 insufficient_scope` and `429 rate_limited` shapes.
+- `tools/call` for `list_jobs` takes optional `limit` (`1`–`100`, default `50`)
+  and `cursor`, and returns the same ten-field rows and keyset paging as
+  `GET /api/v1/jobs` as JSON text. An unknown or another user's cursor is a tool
+  result with `isError: true` and an error envelope whose `type` is
+  `invalid_cursor`; it is never resolved against another account.
+- `tools/call` for `get_openapi` takes `{}` and returns the same OpenAPI 3.1
+  document as `GET /api/v1/openapi.json`, as JSON text.
+- Every authenticated `tools/call` writes one `mcp.tool_call` audit row with the
+  tool name and outcome (`ok` or the error type). The bearer token and request
+  headers are never audited. The route shares the API limiter in its own
+  `mcp:<rate-limit-key>` bucket.
 
 ## Read-only metrics
 
