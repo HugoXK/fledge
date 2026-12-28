@@ -212,7 +212,7 @@ test('GET /api/v1/jobs never returns another user jobs', async () => {
   }
 })
 
-test('the settings token form offers the jobs:read scope', async () => {
+test('the settings token form offers the read and write job scopes', async () => {
   const config = testConfig()
   const store = new Store(':memory:')
   const built = await buildApp({ config, store, mailer: new MemoryMailer(), runner: new MockRunner(), startScheduler: false })
@@ -222,11 +222,12 @@ test('the settings token form offers the jobs:read scope', async () => {
     const page = await built.app.inject({ method: 'GET', url: '/settings', headers: { cookie: session.cookie } })
     assert.equal(page.statusCode, 200)
     const html = page.body
-    // The scope is a choice now, not a hidden fixed value: both capabilities
-    // the code enforces are offered, and nothing else is.
+    // The scope is a choice now, not a hidden fixed value: all three
+    // capabilities the code enforces are offered, and nothing else is.
     assert.match(html, /<select name="scope"/)
     assert.match(html, /<option value="gateway"/)
     assert.match(html, /<option value="jobs:read"/)
+    assert.match(html, /<option value="jobs:write"/)
     assert.equal(/<input type="hidden" name="scope" value="gateway"/.test(html), false)
   } finally {
     await built.close()

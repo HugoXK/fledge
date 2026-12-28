@@ -123,12 +123,40 @@ test('the contract names the bearer scheme and every error shape the route can a
     assert.equal(components.securitySchemes?.bearerAuth?.type, 'http')
     assert.equal(components.securitySchemes?.bearerAuth?.scheme, 'bearer')
     const types = components.schemas?.Error?.properties?.error?.properties?.type?.enum ?? []
-    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited']) {
-      assert.ok(types.includes(shape), `the gateway answers ${shape}, so the contract must name it`)
+    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited', 'invalid_request', 'project_not_found', 'idempotency_conflict', 'task_not_queued']) {
+      assert.ok(types.includes(shape), `the API answers ${shape}, so the contract must name it`)
     }
     const documented = JSON.stringify(document.paths)
-    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited']) {
+    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited', 'invalid_request', 'project_not_found', 'idempotency_conflict', 'task_not_queued']) {
       assert.ok(!documented.includes(`"${shape}`), 'the shapes are declared once, in components, not restated inline')
+    }
+  } finally {
+    await app.close()
+  }
+})
+
+test('the contract declares POST /api/v1/jobs with its key header, body schema and responses', async () => {
+  const { app, document } = await serveContract()
+  try {
+    const paths = document.paths as Record<string, Record<string, unknown>>
+    const post = paths['/api/v1/jobs']?.post as
+      | {
+          operationId?: string
+          parameters?: Array<{ name?: string; in?: string; required?: boolean }>
+          requestBody?: { required?: boolean; content?: Record<string, { schema?: { required?: string[]; properties?: Record<string, unknown>; additionalProperties?: boolean } }> }
+          responses?: Record<string, unknown>
+        }
+      | undefined
+    assert.equal(post?.operationId, 'createJob')
+    assert.ok(post?.parameters?.some((entry) => entry.name === 'Idempotency-Key' && entry.in === 'header' && entry.required === true), 'POST must declare the required Idempotency-Key header')
+    const schema = post?.requestBody?.content?.['application/json']?.schema
+    assert.equal(schema?.additionalProperties, false)
+    assert.deepEqual(schema?.required, ['repoId', 'kind'])
+    for (const field of ['repoId', 'kind', 'goal', 'prUrl', 'workItemId', 'priority']) {
+      assert.ok(schema?.properties?.[field] !== undefined, `the body schema names ${field}`)
+    }
+    for (const status of ['200', '400', '401', '403', '404', '409', '429']) {
+      assert.ok(post?.responses?.[status] !== undefined, `POST must declare ${status}`)
     }
   } finally {
     await app.close()

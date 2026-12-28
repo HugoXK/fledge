@@ -149,6 +149,8 @@ const EXPENSIVE_ROUTE_LIST = [
   'POST /errors/:ref/report',
   'POST /repos/:id/security-findings/:findingId/fix',
   'POST /admin/webhooks/:id/retry',
+  // #2152: enqueueing through the public API starts a job, so it is expensive.
+  'POST /api/v1/jobs',
 ] as const
 
 // Everything else that changes state. Listed rather than implied: "the rest are

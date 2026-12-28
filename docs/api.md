@@ -253,7 +253,8 @@ rewritten and the revision moves once per command.
 
 ## Public API v1
 
-Token-authenticated, versioned, and read-only today. A personal `flg_` token is
+Token-authenticated, versioned; job reads and enqueue are available today. A
+personal `flg_` token is
 the only credential; a browser session is not accepted here, and a token from
 this surface is not accepted as a session anywhere.
 
@@ -268,14 +269,16 @@ same words as the model gateway because both read the same authenticator
 | `429` | `rate_limited` | the shared API limiter refused the request |
 
 A token's scope is its whole capability. `gateway` reaches `/v1/models` and
-`/v1/chat/completions`; `jobs:read` reaches `/api/v1/jobs`. Neither substitutes
-for the other, and `/settings` mints both.
+`/v1/chat/completions`; `jobs:read` reaches `GET /api/v1/jobs`; `jobs:write`
+reaches `POST /api/v1/jobs`. None substitutes for another, and `/settings` mints
+all three.
 
 Routes on this surface:
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/v1/jobs` | `flg_` token, scope `jobs:read` | The caller's own jobs, newest first |
+| POST | `/api/v1/jobs` | `flg_` token, scope `jobs:write` | Enqueue one job for the caller's repository |
 | GET | `/api/v1/openapi.json` | public | The OpenAPI document for the v1 surface |
 
 ### `GET /api/v1/jobs`
@@ -309,8 +312,40 @@ Answers the caller's own jobs, newest first, as:
   holds a callback hash, a platform token hash and a callback secret, so the
   mapper in `src/app.ts` is the boundary that keeps them out; no body in this
   section contains a token or a secret.
-- Write endpoints (`POST /api/v1/jobs`, `pause`, `resume`, `cancel`) are a later
-  slice and a separate scope, `jobs:write`. v1 is read-only today.
+- Enqueue is available through `POST /api/v1/jobs` with the `jobs:write` scope.
+  Pause, resume, cancel and the other write endpoints remain unbuilt.
+
+### `POST /api/v1/jobs`
+
+```bash
+curl -X POST -H "Authorization: Bearer flg_…" -H "Idempotency-Key: enqueue-1" \
+  -H "Content-Type: application/json" \
+  -d '{"repoId":"repo_…","kind":"iterate","goal":"Fix the flaky test"}' \
+  'http://localhost:8080/api/v1/jobs'
+```
+
+Enqueues one manual job for a repository owned by the token user through the
+management `task.create` command, and answers `200` with
+`{ "jobId": "job_…" }`.
+
+- The body is a JSON object. `repoId` and `kind` (one of `iterate`, `review`,
+  `plan`, `scope`, `verify`, `discover`, `triage`) are required; `goal`, `prUrl`,
+  `workItemId` and `priority` (`0`–`100`) are optional. Unknown top-level fields
+  and wrong types answer `400 invalid_request`; malformed JSON does too.
+- `Idempotency-Key` is required and at most 200 characters. Repeating the same
+  key with the same canonical request answers the original `jobId` and creates no
+  second job. Reusing the key for a different request answers
+  `409 idempotency_conflict`.
+- `repoId` must name a repository whose `user_id` is the token user. A missing
+  repository and another user's repository both answer `404 project_not_found`
+  and create no job.
+- Queue admission refusals (`JOB_ACTIVE`, `REPO_DISABLED`, `BRANCH_MISSING`, …)
+  answer `409` with `error.type: task_not_queued` and the original refusal code
+  in `error.code`. A moved project revision or an in-progress command answers
+  `409` with its own `error.type` (`management_revision_conflict`,
+  `command_in_progress`).
+- Session cookies are not accepted; only an `flg_` token with the `jobs:write`
+  scope can call this route.
 
 ### `GET /api/v1/openapi.json`
 
@@ -324,7 +359,8 @@ curl 'http://localhost:8080/api/v1/openapi.json'
   bearer scheme and the error envelopes, never a job, a user or a secret, so a
   client can be generated before one is minted.
 - The paths it declares are exactly the `/api/v1/*` routes `src/app.ts`
-  registers — `GET /api/v1/jobs` and this route. The document lives in
+  registers — `GET /api/v1/jobs`, `POST /api/v1/jobs` and this route. The
+  document lives in
   `src/api/openapi.ts`, and `test/openapi.test.ts` fails in both directions: a
   registered route missing from the contract, and a contract path with no route.
   The check reads every registration verb and either quote style, through the
