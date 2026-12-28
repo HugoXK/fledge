@@ -2838,6 +2838,7 @@ export function settingsPage(input: {
         <select name="scope">
           <option value="gateway">${escapeHtml(t('网关：调用模型接口', 'Gateway: call the model endpoints'))}</option>
           <option value="jobs:read">${escapeHtml(t('任务读取：只读 /api/v1/jobs', 'Jobs: read /api/v1/jobs only'))}</option>
+          <option value="jobs:write">${escapeHtml(t('任务写入：仅可 POST /api/v1/jobs', 'Jobs: write: POST /api/v1/jobs only'))}</option>
         </select>
       </label>
       <label>${escapeHtml(t('有效期', 'Expires'))}${infoTip(t('个人 token 到期后网关直接拒绝。', 'The gateway refuses an expired personal token.'))}
@@ -2848,7 +2849,7 @@ export function settingsPage(input: {
       </label>
       <p class="fine">${escapeHtml(t('个人 token 必须有期限，到期后网关直接拒绝；永不过期只对管理员创建的运维 token 开放。', 'A personal token must expire and the gateway refuses it afterwards; a token without an expiry is only for an operator token created by an admin.'))}</p>
       <button class="btn" type="submit">${escapeHtml(t('创建 token', 'Create token'))}</button></form>
-    <p class="fine">${escapeHtml(t('范围就是能力边界：gateway 只能调用 /v1 模型接口，jobs:read 只能读 /api/v1/jobs，两者不通用。', 'The scope is the capability boundary: gateway may call /v1 only, jobs:read may read /api/v1/jobs only, and neither substitutes for the other.'))}</p>
+    <p class="fine">${escapeHtml(t('范围就是能力边界：gateway 只能调用 /v1 模型接口，jobs:read 只能读 /api/v1/jobs，jobs:write 只能通过 POST /api/v1/jobs 入队任务，三者不通用。', 'The scope is the capability boundary: gateway may call /v1 only, jobs:read may read /api/v1/jobs only, jobs:write may enqueue through POST /api/v1/jobs only, and none substitutes for another.'))}</p>
     </div>
 ${appearanceCard({ locale, user, csrfField: csrf(viewer) })}
 

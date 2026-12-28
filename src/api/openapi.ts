@@ -1,31 +1,45 @@
 // The published OpenAPI 3.1 contract for the token-authenticated API v1 (#1243).
 //
-// One route ships today: `GET /api/v1/jobs` (#392). Until this file the only
-// machine-readable description of it was prose in docs/api.md, which a control
-// room has to read by hand. The contract lives here as data, next to the routes
-// it describes, and `test/openapi.test.ts` pins it to what `src/app.ts` actually
-// registers — a new `/api/v1/*` route with no entry here fails that test.
+// Two job operations ship today: `GET /api/v1/jobs` (#392) and `POST /api/v1/jobs`
+// (#2152), alongside the contract itself. The contract lives here as data, next
+// to the routes it describes, and `test/openapi.test.ts` pins it to what
+// `src/app.ts` actually registers — a new `/api/v1/*` route with no entry here
+// fails that test.
 //
 // The document is deliberately hand-written rather than generated from the whole
 // route table: this is the public, token-authenticated surface only. Session
 // routes, callbacks and the console pages are not part of the contract and must
 // never appear in it.
 
-export type Operation = { method: 'get'; path: string }
+import { JOB_KINDS } from '../jobs/runner.js'
+
+export type Operation = { method: 'get' | 'post'; path: string }
 
 // What the contract claims the app registers. The test compares this list with
 // the `/api/v1/*` routes found in src/app.ts and with the document's own paths,
 // so the three cannot drift apart silently.
 export const API_V1_OPERATIONS: readonly Operation[] = [
   { method: 'get', path: '/api/v1/jobs' },
+  { method: 'post', path: '/api/v1/jobs' },
   { method: 'get', path: '/api/v1/openapi.json' },
 ]
 
-const ERROR_TYPES = ['invalid_api_key', 'insufficient_scope', 'rate_limited', 'invalid_cursor']
+const ERROR_TYPES = [
+  'invalid_api_key',
+  'insufficient_scope',
+  'rate_limited',
+  'invalid_cursor',
+  'invalid_request',
+  'project_not_found',
+  'idempotency_conflict',
+  'management_revision_conflict',
+  'command_in_progress',
+  'task_not_queued',
+  'internal_error',
+]
 
-// The three shapes the gateway answers with (#392): the same authenticator is
-// used by both surfaces, so the contract names the same three type strings the
-// jobs route can return.
+// The shared authenticator answers the same three shapes on every route, so the
+// contract names one error schema instead of restating it inline.
 const ERROR_RESPONSE = (description: string): Record<string, unknown> => ({
   description,
   content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
@@ -37,9 +51,9 @@ export function openApiDocument(): Record<string, unknown> {
     info: {
       title: 'Fledge API',
       version: '1.0.0',
-      summary: 'The token-authenticated read API for a Fledge instance.',
+      summary: 'The token-authenticated API for a Fledge instance.',
       description:
-        'Every route here needs a Fledge API token (`flg_…`) with the `jobs:read` scope, sent as `Authorization: Bearer <token>`. ' +
+        'Every route here needs a Fledge API token (`flg_…`) whose scope matches the operation: `jobs:read` reads the caller’s jobs and `jobs:write` enqueues them through `POST /api/v1/jobs`. ' +
         'The contract itself is public: it names no instance data and is served without a token so a client can be generated before one exists. ' +
         'Session-cookie routes, callbacks and console pages are not part of this API.',
     },
@@ -82,6 +96,56 @@ export function openApiDocument(): Record<string, unknown> {
             '429': ERROR_RESPONSE('The per-caller API rate limit is exhausted.'),
           },
         },
+        post: {
+          tags: ['jobs'],
+          operationId: 'createJob',
+          summary: 'Enqueue a job for one of the caller’s repositories.',
+          description:
+            'Queues one manual job through the management command contract. The same `Idempotency-Key` with the same request replays the original `jobId` and creates no second job; the same key with a different request answers `idempotency_conflict`. A repository that is missing or belongs to another account answers `project_not_found`. Queue admission refusals answer `task_not_queued` with the original refusal code in `error.code`.',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'Idempotency-Key',
+              in: 'header',
+              required: true,
+              description: 'A caller-chosen key of at most 200 characters, scoped to the caller and target repository.',
+              schema: { type: 'string', minLength: 1, maxLength: 200 },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['repoId', 'kind'],
+                  properties: {
+                    repoId: { type: 'string', description: 'The id of a repository owned by the token user.' },
+                    kind: { type: 'string', enum: [...JOB_KINDS] },
+                    goal: { type: 'string' },
+                    prUrl: { type: 'string' },
+                    workItemId: { type: 'string' },
+                    priority: { type: 'integer', minimum: 0, maximum: 100 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'The job was queued, or the original request was replayed.',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/JobCreated' } } },
+            },
+            '400': ERROR_RESPONSE('The Idempotency-Key header or request body is missing, malformed, or contains an unknown field.'),
+            '401': ERROR_RESPONSE('The token is missing, unknown, revoked or expired.'),
+            '403': ERROR_RESPONSE('The token is valid but lacks the `jobs:write` scope.'),
+            '404': ERROR_RESPONSE('The repository is missing or belongs to another account.'),
+            '409': ERROR_RESPONSE('The idempotency key conflicts with another request, the command revision moved, a command is in progress, or queue admission refused the job (`task_not_queued`, with `error.code`).'),
+            '429': ERROR_RESPONSE('The per-caller API rate limit is exhausted.'),
+            '500': ERROR_RESPONSE('The job was queued but the reply could not be formed.'),
+          },
+        },
       },
       '/api/v1/openapi.json': {
         get: {
@@ -104,7 +168,7 @@ export function openApiDocument(): Record<string, unknown> {
         bearerAuth: {
           type: 'http',
           scheme: 'bearer',
-          description: 'A Fledge API token (`flg_…`) with the `jobs:read` scope.',
+          description: 'A Fledge API token (`flg_…`) with the scope named by the operation (`jobs:read` or `jobs:write`).',
         },
       },
       schemas: {
@@ -118,6 +182,7 @@ export function openApiDocument(): Record<string, unknown> {
               properties: {
                 type: { type: 'string', enum: ERROR_TYPES },
                 message: { type: 'string' },
+                code: { type: 'string', description: 'The original admission refusal code when `type` is `task_not_queued`.' },
               },
             },
           },
@@ -144,6 +209,13 @@ export function openApiDocument(): Record<string, unknown> {
           properties: {
             data: { type: 'array', items: { $ref: '#/components/schemas/JobSummary' } },
             next_cursor: { type: ['string', 'null'], description: 'The id to pass as `cursor` for the next page, or null on the last page.' },
+          },
+        },
+        JobCreated: {
+          type: 'object',
+          required: ['jobId'],
+          properties: {
+            jobId: { type: 'string' },
           },
         },
       },

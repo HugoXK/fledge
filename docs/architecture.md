@@ -1460,13 +1460,16 @@ and a skipped check never read the same. The writer of that field is the drill's
 
 ### Public API v1
 
-`/api/v1/*` is the token-authenticated read surface for a control room or an
-editor. `GET /api/v1/jobs` answers the caller's own jobs through the `jobs:read`
-scope, newest first, keyed by `(created_at, rowid)` rather than an offset, so a
-job created between two requests cannot shift a row across pages. The item
-mapper is the boundary: the row also holds a callback hash, a platform token
-hash and a callback secret, and none of them is in the response. See
-`docs/api.md` for the contract.
+`/api/v1/*` is the token-authenticated read/enqueue surface for a control room or
+an editor. `GET /api/v1/jobs` answers the caller's own jobs through the
+`jobs:read` scope, newest first, keyed by `(created_at, rowid)` rather than an
+offset, so a job created between two requests cannot shift a row across pages.
+The item mapper is the boundary: the row also holds a callback hash, a platform
+token hash and a callback secret, and none of them is in the response.
+`POST /api/v1/jobs` enqueues one job through the `jobs:write` scope and the
+management `task.create` command, with ownership checked before the command and
+idempotent replay keyed to the caller and target repository; pause, resume and
+cancel remain unbuilt. See `docs/api.md` for the contract.
 
 `GET /api/v1/openapi.json` serves that contract as an OpenAPI 3.1 document
 (`src/api/openapi.ts`) without a token, because it names the instance's routes
@@ -1479,15 +1482,15 @@ routes under `/v1/*` are not in it: they follow the OpenAI shape, not this one.
 
 `/v1/*` is OpenAI-compatible and authenticated with `flg_` tokens. A token
 carries a `scope` and an `expires_at`, and the scope is its whole capability:
-`gateway` reaches the model routes and `jobs:read` reaches `GET /api/v1/jobs`,
-with no substitution between them. A personal token always gets a finite
+`gateway` reaches the model routes, `jobs:read` reaches `GET /api/v1/jobs`, and
+`jobs:write` reaches `POST /api/v1/jobs`, with no substitution between them. A personal token always gets a finite
 lifetime (30/90/365 days, default `PAT_EXPIRY_DAYS` 90) and only an admin may
 create an operator token without one. Exactly one function decides what a token
 is — `authenticateApiToken` in `src/lib/apiToken.ts`, which the gateway and the
-public read API both call — and it answers `401 invalid_api_key` for an unknown,
+public API v1 both call — and it answers `401 invalid_api_key` for an unknown,
 revoked, expired or non-approved token and `403 insufficient_scope` for a live
 token outside the required scope, decided before `last_used_at` is written;
-neither refusal echoes the token. The settings page offers both scopes, lists
+neither refusal echoes the token. The settings page offers all three scopes, lists
 each token's scope, expiry and last use, and revoke stays one click.
 
 - If the user has an own model configured, Fledge proxies to it and does **not**

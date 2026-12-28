@@ -35,6 +35,8 @@ import { triageProblems } from './feedback/lifecycle.js'
 import { notifyFeedbackReporter, notifyReleasedFeedback } from './feedback/notify.js'
 import { notifyEmail } from './email/recipient.js'
 import { authenticateApiToken } from './lib/apiToken.js'
+import { commandJobId } from './api/commandJobId.js'
+import { createJobsWriteHandler } from './routes/jobsWrite.js'
 import { EMPTY_POLICY_DOCUMENT, parseSettingsEnums } from './lib/policy.js'
 import { policyRouteHandlers } from './lib/policyRoutes.js'
 import { registerSettingsRoutes } from './routes/settings.js'
@@ -65,7 +67,7 @@ import { getReviewRouting } from './db/reviewRouting.js'
 import { ownershipBlock } from './lib/mergeOwnership.js'
 import { parseIssueUrl, parsePrUrl } from './jobs/prUrl.js'
 import { githubWebOrigin } from './lib/githubWebOrigin.js'
-import { createRunner, type Runner } from './jobs/runner.js'
+import { createRunner, type JobKind, type Runner } from './jobs/runner.js'
 import { log } from './lib/log.js'
 import type { PriorityLevel } from './lib/priority.js'
 import { decisionKindLabel, isDecisionKind } from './lib/taskDecision.js'
@@ -175,7 +177,6 @@ import { playbookFor, playbookTextHash, teamLabelFor } from './flybot/playbook.j
 import { dshCookie, proxyWorkspaceHttp, proxyWorkspaceUpgrade } from './flybot/workspace.js'
 import { managementActor } from './management/actor.js'
 import { ManagementService, type CommandOutcome, type ManagementCode } from './management/service.js'
-import type { JobKind } from './jobs/runner.js'
 import { actorRoleForRepo, identityPrincipalId, listEffectiveScopes, platformCapabilitiesForRole, resolveUserActor, type Capability } from './identity/authorization.js'
 
 export interface BuildOptions {
@@ -446,15 +447,6 @@ function commandParts(body: Record<string, string>, currentRevision: number): { 
   const expectedRevision = Number.isFinite(rendered) && rendered >= 1 ? rendered : currentRevision
   const idempotencyKey = body.idempotency_key !== undefined && body.idempotency_key !== '' ? body.idempotency_key : randomId('cmd')
   return { expectedRevision, idempotencyKey }
-}
-
-// A succeeded command names what it wrote. A create says `jobId`; a resume or a
-// retry says the job it queued. Anything else is a contract bug, so the caller
-// falls back to the page it came from rather than inventing a link.
-function commandJobId(outcome: CommandOutcome): string | null {
-  if (!outcome.ok) return null
-  const jobId = outcome.result.jobId
-  return typeof jobId === 'string' && jobId !== '' ? jobId : null
 }
 
 function formList(request: FastifyRequest, key: string): string[] {
@@ -1749,6 +1741,11 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const last = page[page.length - 1]
     return { data: page.map(jobSummary), next_cursor: rows.length > limit && last !== undefined ? last.id : null }
   })
+
+  // #2152: the enqueue half of the public API v1. Ownership is checked before
+  // the management command sees the target, so a foreign repository is
+  // indistinguishable from one that does not exist and creates no job.
+  app.post('/api/v1/jobs', createJobsWriteHandler({ apiLimiter, store, management }))
 
   // #1243: the contract is public — it names the instance's routes, not its
   // data — so a control room can generate a client before it holds a token. It
@@ -7392,6 +7389,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     const code = failure.code ?? 'ERROR'
     const message = failure.message ?? 'Unknown error'
     if (status >= 500) log.error('request failed', { url: routePattern(request), error: redact(String(error)) })
+    if (request.url.startsWith('/api/v1/') && code === 'FST_ERR_CTP_INVALID_JSON_BODY') {
+      return reply.code(400).send({ error: { type: 'invalid_request', message: 'The request body must be valid JSON' } })
+    }
     if (request.url.startsWith('/v1') || request.url.startsWith('/api/')) {
       return reply.code(status).send({ error: { type: code, message } })
     }
