@@ -23,14 +23,14 @@ function withoutComments(source: string): string {
 // comment opener inside one file cannot close on the next.
 const APP_SOURCE = routeSourceFiles().map(({ text }) => withoutComments(text)).join('\n')
 
-// `/repos/:id/instance` and `/repos/:repo/instance` are the same route: the
-// parameter name is documentation, not contract. A trailing slash is not a
-// different route either.
+// `/repos/:id/instance`, `/repos/:repo/instance` and the OpenAPI
+// `/api/v1/jobs/{id}/pause` are the same route: the parameter name is
+// documentation, not contract. A trailing slash is not a different route either.
 export function normalisePath(path: string): string {
   const trimmed = path.trim().replace(/\/+$/, '')
   const segments = trimmed
     .split('/')
-    .map((segment) => (segment.startsWith(':') ? ':' : segment))
+    .map((segment) => (segment.startsWith(':') || /^\{[^}]+\}$/.test(segment) ? ':' : segment))
   return segments.join('/') || '/'
 }
 

@@ -36,7 +36,7 @@ import { notifyFeedbackReporter, notifyReleasedFeedback } from './feedback/notif
 import { notifyEmail } from './email/recipient.js'
 import { authenticateApiToken } from './lib/apiToken.js'
 import { commandJobId } from './api/commandJobId.js'
-import { createJobsWriteHandler } from './routes/jobsWrite.js'
+import { createJobsControlHandler, createJobsWriteHandler } from './routes/jobsWrite.js'
 import { EMPTY_POLICY_DOCUMENT, parseSettingsEnums } from './lib/policy.js'
 import { policyRouteHandlers } from './lib/policyRoutes.js'
 import { registerSettingsRoutes } from './routes/settings.js'
@@ -1746,6 +1746,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
   // the management command sees the target, so a foreign repository is
   // indistinguishable from one that does not exist and creates no job.
   app.post('/api/v1/jobs', createJobsWriteHandler({ apiLimiter, store, management }))
+  app.post('/api/v1/jobs/:id/pause', createJobsControlHandler({ apiLimiter, store, management }, 'pause'))
+  app.post('/api/v1/jobs/:id/resume', createJobsControlHandler({ apiLimiter, store, management }, 'resume'))
+  app.post('/api/v1/jobs/:id/cancel', createJobsControlHandler({ apiLimiter, store, management }, 'cancel'))
 
   // #1243: the contract is public — it names the instance's routes, not its
   // data — so a control room can generate a client before it holds a token. It

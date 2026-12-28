@@ -151,6 +151,10 @@ const EXPENSIVE_ROUTE_LIST = [
   'POST /admin/webhooks/:id/retry',
   // #2152: enqueueing through the public API starts a job, so it is expensive.
   'POST /api/v1/jobs',
+  // #2153: pausing, resuming or cancelling touches the job's bridge and row.
+  'POST /api/v1/jobs/:id/pause',
+  'POST /api/v1/jobs/:id/resume',
+  'POST /api/v1/jobs/:id/cancel',
 ] as const
 
 // Everything else that changes state. Listed rather than implied: "the rest are

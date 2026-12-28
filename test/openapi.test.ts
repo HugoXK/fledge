@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { registeredRoutes } from './apiDocReader.js'
+import { normalisePath, registeredRoutes } from './apiDocReader.js'
 import { buildApp } from '../src/app.js'
 import { Store } from '../src/db.js'
 import { randomToken, sha256Hex } from '../src/lib/secrets.js'
@@ -56,8 +56,10 @@ test('the contract is served at GET /api/v1/openapi.json as OpenAPI 3.1', async 
 test('every /api/v1 route src/app.ts registers appears exactly once in the contract', async () => {
   const { app, document } = await serveContract()
   try {
+    // The contract uses OpenAPI `{id}` parameter names while the app registers
+    // `:id`; normalise both to `:` so the comparison is about routes, not names.
     const paths = Object.entries((document.paths ?? {}) as Record<string, Record<string, unknown>>).flatMap(([path, item]) =>
-      Object.keys(item).map((method) => `${method.toUpperCase()} ${path}`),
+      Object.keys(item).map((method) => `${method.toUpperCase()} ${normalisePath(path)}`),
     )
     const registered = [...registeredRoutes(APP_SOURCE)].filter((route) => route.slice(route.indexOf(' ') + 1).startsWith('/api/v1/'))
     assert.ok(registered.length > 0, 'the app registers at least one public API route')
@@ -123,11 +125,11 @@ test('the contract names the bearer scheme and every error shape the route can a
     assert.equal(components.securitySchemes?.bearerAuth?.type, 'http')
     assert.equal(components.securitySchemes?.bearerAuth?.scheme, 'bearer')
     const types = components.schemas?.Error?.properties?.error?.properties?.type?.enum ?? []
-    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited', 'invalid_request', 'project_not_found', 'idempotency_conflict', 'task_not_queued']) {
+    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited', 'invalid_request', 'project_not_found', 'job_not_found', 'job_not_pausable', 'job_not_cancellable', 'job_not_resumable', 'idempotency_conflict', 'task_not_queued']) {
       assert.ok(types.includes(shape), `the API answers ${shape}, so the contract must name it`)
     }
     const documented = JSON.stringify(document.paths)
-    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited', 'invalid_request', 'project_not_found', 'idempotency_conflict', 'task_not_queued']) {
+    for (const shape of ['invalid_api_key', 'insufficient_scope', 'rate_limited', 'invalid_request', 'project_not_found', 'job_not_found', 'job_not_pausable', 'job_not_cancellable', 'job_not_resumable', 'idempotency_conflict', 'task_not_queued']) {
       assert.ok(!documented.includes(`"${shape}`), 'the shapes are declared once, in components, not restated inline')
     }
   } finally {
@@ -157,6 +159,36 @@ test('the contract declares POST /api/v1/jobs with its key header, body schema a
     }
     for (const status of ['200', '400', '401', '403', '404', '409', '429']) {
       assert.ok(post?.responses?.[status] !== undefined, `POST must declare ${status}`)
+    }
+  } finally {
+    await app.close()
+  }
+})
+
+test('the contract declares the three job-control operations with their path id, key header, body and responses', async () => {
+  const { app, document } = await serveContract()
+  try {
+    const paths = document.paths as Record<string, Record<string, unknown>>
+    for (const action of ['pause', 'resume', 'cancel']) {
+      const post = paths[`/api/v1/jobs/{id}/${action}`]?.post as
+        | {
+            operationId?: string
+            parameters?: Array<{ name?: string; in?: string; required?: boolean }>
+            requestBody?: { required?: boolean; content?: Record<string, { schema?: { additionalProperties?: boolean; properties?: Record<string, { maxLength?: number }> } }> }
+            responses?: Record<string, { content?: { 'application/json'?: { schema?: { $ref?: string } } } }>
+          }
+        | undefined
+      assert.equal(post?.operationId, `${action}Job`)
+      assert.ok(post?.parameters?.some((entry) => entry.name === 'id' && entry.in === 'path' && entry.required === true), `${action} must declare the required path id`)
+      assert.ok(post?.parameters?.some((entry) => entry.name === 'Idempotency-Key' && entry.in === 'header' && entry.required === true), `${action} must declare the required Idempotency-Key header`)
+      const schema = post?.requestBody?.content?.['application/json']?.schema
+      assert.equal(schema?.additionalProperties, false)
+      if (action === 'cancel') assert.equal(schema?.properties?.reason?.maxLength, 500)
+      else assert.deepEqual(schema?.properties, {})
+      assert.equal(post?.responses?.['200']?.content?.['application/json']?.schema?.$ref, action === 'resume' ? '#/components/schemas/JobResumed' : '#/components/schemas/JobStopped')
+      for (const status of ['200', '400', '401', '403', '404', '409', '429', '500']) {
+        assert.ok(post?.responses?.[status] !== undefined, `${action} must declare ${status}`)
+      }
     }
   } finally {
     await app.close()
