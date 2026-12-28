@@ -92,3 +92,91 @@ export function createJobsWriteHandler(deps: { apiLimiter: RateLimiter; store: S
     return reply.code(409).send({ error: { type: 'task_not_queued', message: outcome.message, code: outcome.code } })
   }
 }
+
+// #2153: pause, resume and cancel of one of the caller's own jobs. The three
+// routes share one handler and one validation path; the operation, rate-limit
+// bucket and refusal fallback are the only differences. Ownership is checked
+// first, so a foreign job is indistinguishable from a missing one and the
+// management command never sees a target outside the token user's account.
+export type JobControlAction = 'pause' | 'resume' | 'cancel'
+
+const JOB_CONTROL: Record<JobControlAction, { operation: 'task.pause' | 'task.resume' | 'task.cancel'; bucket: string }> = {
+  pause: { operation: 'task.pause', bucket: 'api-v1-jobs-pause' },
+  resume: { operation: 'task.resume', bucket: 'api-v1-jobs-resume' },
+  cancel: { operation: 'task.cancel', bucket: 'api-v1-jobs-cancel' },
+}
+
+export function createJobsControlHandler(deps: { apiLimiter: RateLimiter; store: Store; management: ManagementService }, action: JobControlAction) {
+  const { apiLimiter, store, management } = deps
+  const spec = JOB_CONTROL[action]
+  return async (request: FastifyRequest, reply: FastifyReply): Promise<unknown> => {
+    if (!apiLimiter.take(`${spec.bucket}:${rateLimitKey(request)}`)) return reply.code(429).send({ error: { type: 'rate_limited', message: 'Too many API requests' } })
+    const auth = authenticateApiToken(request, store, JOBS_WRITE_SCOPE)
+    if (auth.kind === 'unauthorized') return reply.code(401).send({ error: { type: 'invalid_api_key', message: 'Missing or invalid Fledge API token' } })
+    if (auth.kind === 'forbidden') return reply.code(403).send({ error: { type: 'insufficient_scope', message: 'This Fledge API token is not allowed to control jobs' } })
+
+    const header = request.headers['idempotency-key']
+    const idempotencyKey = typeof header === 'string' ? header.trim() : ''
+    if (typeof header === 'string' && idempotencyKey.length > 200) {
+      return reply.code(400).send({ error: { type: 'invalid_request', message: 'Idempotency-Key must be at most 200 characters' } })
+    }
+    if (idempotencyKey === '') {
+      return reply.code(400).send({ error: { type: 'invalid_request', message: 'Idempotency-Key is required' } })
+    }
+
+    const rawBody = request.body
+    if (rawBody !== undefined && (rawBody === null || typeof rawBody !== 'object' || Array.isArray(rawBody))) {
+      return reply.code(400).send({ error: { type: 'invalid_request', message: 'The request body must be a JSON object' } })
+    }
+    const payload = (rawBody ?? {}) as Record<string, unknown>
+    const allowed = action === 'cancel' ? ['reason'] : []
+    const unknown = Object.keys(payload).find((key) => !allowed.includes(key))
+    if (unknown !== undefined) {
+      return reply.code(400).send({ error: { type: 'invalid_request', message: `Unknown field: ${unknown}` } })
+    }
+    const commandArgs: Record<string, unknown> = {}
+    if (action === 'cancel') {
+      const reason = payload.reason
+      if (reason !== undefined && (typeof reason !== 'string' || reason.length > 500)) {
+        return reply.code(400).send({ error: { type: 'invalid_request', message: 'reason must be a string of at most 500 characters' } })
+      }
+      if (reason !== undefined) commandArgs.reason = reason
+    }
+
+    const jobId = (request.params as { id?: unknown } | undefined)?.id
+    const job = typeof jobId === 'string' ? store.getJob(jobId) : undefined
+    const repo = job === undefined ? undefined : store.getRepo(job.repo_id)
+    if (job === undefined || repo === undefined || job.user_id !== auth.user.id || repo.user_id !== auth.user.id) {
+      return reply.code(404).send({ error: { type: 'job_not_found', message: 'The job was not found' } })
+    }
+    const actor = managementActor({ store, userId: auth.user.id, repo, channel: 'api', requestId: request.id })
+    // A replay hashes expectedRevision, and the first pause, resume or cancel
+    // moved the job revision. Reuse the receipt's revision so the same key
+    // replays instead of answering a revision conflict; a different target or
+    // body still conflicts in the service.
+    const prior = store.commandReceiptByKey(`${actor.principalId}|${actor.tenantId ?? ''}|${repo.id}`, idempotencyKey)
+    const outcome = await management.run(actor, {
+      operation: spec.operation,
+      target: { projectId: repo.id, jobId: job.id },
+      arguments: commandArgs,
+      expectedRevision: prior?.expected_revision ?? management.revisionOf('job', job.id),
+      idempotencyKey,
+    })
+    if (outcome.ok) {
+      const resultJobId = commandJobId(outcome)
+      if (resultJobId === null) return reply.code(500).send({ error: { type: 'internal_error', message: 'The command succeeded but the reply has no job id' } })
+      if (action === 'resume') return reply.code(200).send({ jobId: resultJobId })
+      const stopped = typeof outcome.result.stopped === 'number' && Number.isInteger(outcome.result.stopped) && outcome.result.stopped >= 0 ? outcome.result.stopped : 0
+      return reply.code(200).send({ jobId: resultJobId, stopped })
+    }
+    if (outcome.code === 'job_not_found' || outcome.code === 'project_not_found') {
+      return reply.code(404).send({ error: { type: 'job_not_found', message: 'The job was not found' } })
+    }
+    // A resume enqueues a new job, so it can refuse with the jobs service's
+    // admission code; keep that code verbatim in `error.code`, as create does.
+    if (/^[A-Z][A-Z0-9_]*$/.test(outcome.code)) {
+      return reply.code(409).send({ error: { type: 'task_not_queued', message: outcome.message, code: outcome.code } })
+    }
+    return reply.code(409).send({ error: { type: outcome.code, message: outcome.message } })
+  }
+}

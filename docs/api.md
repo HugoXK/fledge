@@ -270,8 +270,9 @@ same words as the model gateway because both read the same authenticator
 
 A token's scope is its whole capability. `gateway` reaches `/v1/models` and
 `/v1/chat/completions`; `jobs:read` reaches `GET /api/v1/jobs`; `jobs:write`
-reaches `POST /api/v1/jobs`. None substitutes for another, and `/settings` mints
-all three.
+reaches `POST /api/v1/jobs` and the three job-control routes (`POST
+/api/v1/jobs/:id/pause`, `/resume` and `/cancel`). None substitutes for another,
+and `/settings` mints all three.
 
 Routes on this surface:
 
@@ -279,6 +280,9 @@ Routes on this surface:
 |---|---|---|---|
 | GET | `/api/v1/jobs` | `flg_` token, scope `jobs:read` | The caller's own jobs, newest first |
 | POST | `/api/v1/jobs` | `flg_` token, scope `jobs:write` | Enqueue one job for the caller's repository |
+| POST | `/api/v1/jobs/:id/pause` | `flg_` token, scope `jobs:write` | Pause a queued or running job of the caller |
+| POST | `/api/v1/jobs/:id/resume` | `flg_` token, scope `jobs:write` | Resume a paused job of the caller |
+| POST | `/api/v1/jobs/:id/cancel` | `flg_` token, scope `jobs:write` | Cancel a queued or running job of the caller |
 | GET | `/api/v1/openapi.json` | public | The OpenAPI document for the v1 surface |
 
 ### `GET /api/v1/jobs`
@@ -312,8 +316,8 @@ Answers the caller's own jobs, newest first, as:
   holds a callback hash, a platform token hash and a callback secret, so the
   mapper in `src/app.ts` is the boundary that keeps them out; no body in this
   section contains a token or a secret.
-- Enqueue is available through `POST /api/v1/jobs` with the `jobs:write` scope.
-  Pause, resume, cancel and the other write endpoints remain unbuilt.
+- Enqueue and the job-control routes (`pause`, `resume`, `cancel`) are available
+  through the `jobs:write` scope.
 
 ### `POST /api/v1/jobs`
 
@@ -347,6 +351,44 @@ management `task.create` command, and answers `200` with
 - Session cookies are not accepted; only an `flg_` token with the `jobs:write`
   scope can call this route.
 
+### `POST /api/v1/jobs/:id/pause`, `POST /api/v1/jobs/:id/resume`, `POST /api/v1/jobs/:id/cancel`
+
+```bash
+curl -X POST -H "Authorization: Bearer flg_…" -H "Idempotency-Key: pause-1" \
+  'http://localhost:8080/api/v1/jobs/job_…/pause'
+curl -X POST -H "Authorization: Bearer flg_…" -H "Idempotency-Key: resume-1" \
+  'http://localhost:8080/api/v1/jobs/job_…/resume'
+curl -X POST -H "Authorization: Bearer flg_…" -H "Idempotency-Key: cancel-1" \
+  -H "Content-Type: application/json" -d '{"reason":"no longer needed"}' \
+  'http://localhost:8080/api/v1/jobs/job_…/cancel'
+```
+
+Pause, resume and cancel one of the token user's own jobs through the management
+`task.pause`, `task.resume` and `task.cancel` commands.
+
+- Each route has its own `apiLimiter` bucket. A session cookie is not accepted;
+  only an `flg_` token with the `jobs:write` scope can call these routes.
+- `Idempotency-Key` is required and at most 200 characters. Repeating the same
+  key with the same canonical request answers the same `200` body and performs
+  no second stop or audit; reusing the key for a different request answers
+  `409 idempotency_conflict`.
+- The job and its repository must both belong to the token user. A missing job,
+  another user's job and a job in another user's repository all answer
+  `404 job_not_found`, and no row changes.
+- Pause and resume take no body (an empty body or `{}` is accepted). Cancel
+  accepts an optional JSON object `{ "reason"?: string }` of at most 500
+  characters, passed as the management `reason` argument. Any other body shape,
+  non-string or over-length `reason`, unknown field or malformed JSON answers
+  `400 invalid_request`.
+- Pause and cancel answer `200` with `{ "jobId": "job_…", "stopped": <integer> }`.
+  Resume answers `200` with `{ "jobId": "job_…" }`, the id of the job the resume
+  queued; the paused source job becomes `cancelled`.
+- Management refusals answer `409` with `error.type` set to the management code
+  (`job_not_pausable`, `job_not_cancellable`, `job_not_resumable`,
+  `management_revision_conflict`, `command_in_progress`, …). A resume that the
+  queue refuses answers `409` with `error.type: task_not_queued` and the original
+  admission code in `error.code`, like enqueue. A refusal changes no row.
+
 ### `GET /api/v1/openapi.json`
 
 The machine-readable contract for this API, as an OpenAPI 3.1 document:
@@ -359,7 +401,8 @@ curl 'http://localhost:8080/api/v1/openapi.json'
   bearer scheme and the error envelopes, never a job, a user or a secret, so a
   client can be generated before one is minted.
 - The paths it declares are exactly the `/api/v1/*` routes `src/app.ts`
-  registers — `GET /api/v1/jobs`, `POST /api/v1/jobs` and this route. The
+  registers — `GET /api/v1/jobs`, `POST /api/v1/jobs`, the three job-control
+  routes (`POST /api/v1/jobs/{id}/pause`, `/resume`, `/cancel`) and this route. The
   document lives in
   `src/api/openapi.ts`, and `test/openapi.test.ts` fails in both directions: a
   registered route missing from the contract, and a contract path with no route.

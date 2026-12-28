@@ -1,7 +1,7 @@
 // The published OpenAPI 3.1 contract for the token-authenticated API v1 (#1243).
 //
-// Two job operations ship today: `GET /api/v1/jobs` (#392) and `POST /api/v1/jobs`
-// (#2152), alongside the contract itself. The contract lives here as data, next
+// Job reads (#392), enqueue (#2152) and pause, resume and cancel (#2153) ship
+// today, alongside the contract itself. The contract lives here as data, next
 // to the routes it describes, and `test/openapi.test.ts` pins it to what
 // `src/app.ts` actually registers — a new `/api/v1/*` route with no entry here
 // fails that test.
@@ -21,6 +21,9 @@ export type Operation = { method: 'get' | 'post'; path: string }
 export const API_V1_OPERATIONS: readonly Operation[] = [
   { method: 'get', path: '/api/v1/jobs' },
   { method: 'post', path: '/api/v1/jobs' },
+  { method: 'post', path: '/api/v1/jobs/{id}/pause' },
+  { method: 'post', path: '/api/v1/jobs/{id}/resume' },
+  { method: 'post', path: '/api/v1/jobs/{id}/cancel' },
   { method: 'get', path: '/api/v1/openapi.json' },
 ]
 
@@ -31,9 +34,14 @@ const ERROR_TYPES = [
   'invalid_cursor',
   'invalid_request',
   'project_not_found',
+  'job_not_found',
+  'job_not_pausable',
+  'job_not_cancellable',
+  'job_not_resumable',
   'idempotency_conflict',
   'management_revision_conflict',
   'command_in_progress',
+  'authorization_revoked',
   'task_not_queued',
   'internal_error',
 ]
@@ -45,6 +53,44 @@ const ERROR_RESPONSE = (description: string): Record<string, unknown> => ({
   content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
 })
 
+// The three job-control routes share their parameter, error and response shape;
+// only the request body and the success schema differ.
+function controlOperation(input: { operationId: string; summary: string; description: string; schema: 'JobStopped' | 'JobResumed'; reason: boolean }): Record<string, unknown> {
+  return {
+    tags: ['jobs'],
+    operationId: input.operationId,
+    summary: input.summary,
+    description: input.description,
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { name: 'id', in: 'path', required: true, description: 'The id of a job owned by the token user.', schema: { type: 'string' } },
+      { name: 'Idempotency-Key', in: 'header', required: true, description: 'A caller-chosen key of at most 200 characters, scoped to the caller and target repository.', schema: { type: 'string', minLength: 1, maxLength: 200 } },
+    ],
+    requestBody: {
+      required: false,
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            ...(input.reason ? { properties: { reason: { type: 'string', maxLength: 500 } } } : { properties: {} }),
+          },
+        },
+      },
+    },
+    responses: {
+      '200': { description: 'The job was controlled, or the original request was replayed.', content: { 'application/json': { schema: { $ref: `#/components/schemas/${input.schema}` } } } },
+      '400': ERROR_RESPONSE('The Idempotency-Key header or request body is missing, malformed, or contains an unknown field.'),
+      '401': ERROR_RESPONSE('The token is missing, unknown, revoked or expired.'),
+      '403': ERROR_RESPONSE('The token is valid but lacks the `jobs:write` scope.'),
+      '404': ERROR_RESPONSE('The job is missing or does not belong to the token user.'),
+      '409': ERROR_RESPONSE('The management command refused the request: the job state, revision, idempotency key, an in-progress command, or a queue admission refusal as `task_not_queued` with `error.code`.'),
+      '429': ERROR_RESPONSE('The per-caller API rate limit is exhausted.'),
+      '500': ERROR_RESPONSE('The command succeeded but the reply could not be formed.'),
+    },
+  }
+}
+
 export function openApiDocument(): Record<string, unknown> {
   return {
     openapi: '3.1.0',
@@ -53,7 +99,7 @@ export function openApiDocument(): Record<string, unknown> {
       version: '1.0.0',
       summary: 'The token-authenticated API for a Fledge instance.',
       description:
-        'Every route here needs a Fledge API token (`flg_…`) whose scope matches the operation: `jobs:read` reads the caller’s jobs and `jobs:write` enqueues them through `POST /api/v1/jobs`. ' +
+        'Every route here needs a Fledge API token (`flg_…`) whose scope matches the operation: `jobs:read` reads the caller’s jobs and `jobs:write` enqueues, pauses, resumes and cancels them. ' +
         'The contract itself is public: it names no instance data and is served without a token so a client can be generated before one exists. ' +
         'Session-cookie routes, callbacks and console pages are not part of this API.',
     },
@@ -147,6 +193,36 @@ export function openApiDocument(): Record<string, unknown> {
           },
         },
       },
+      '/api/v1/jobs/{id}/pause': {
+        post: controlOperation({
+          operationId: 'pauseJob',
+          summary: 'Pause one of the caller’s jobs.',
+          description:
+            'Pauses a queued or running job owned by the token user through the management `task.pause` command and answers `{ jobId, stopped }`. The same `Idempotency-Key` with the same request replays the original reply and stops nothing twice; the same key for a different request answers `idempotency_conflict`.',
+          schema: 'JobStopped',
+          reason: false,
+        }),
+      },
+      '/api/v1/jobs/{id}/resume': {
+        post: controlOperation({
+          operationId: 'resumeJob',
+          summary: 'Resume one of the caller’s paused jobs.',
+          description:
+            'Resumes a paused job owned by the token user through the management `task.resume` command and answers the id of the job the resume queued; the paused source job becomes `cancelled`. The same `Idempotency-Key` with the same request replays the original reply and queues no second job; the same key for a different request answers `idempotency_conflict`.',
+          schema: 'JobResumed',
+          reason: false,
+        }),
+      },
+      '/api/v1/jobs/{id}/cancel': {
+        post: controlOperation({
+          operationId: 'cancelJob',
+          summary: 'Cancel one of the caller’s jobs.',
+          description:
+            'Cancels a queued or running job owned by the token user through the management `task.cancel` command, passing an optional `reason` as the management `reason` argument, and answers `{ jobId, stopped }`. The same `Idempotency-Key` with the same request replays the original reply and stops nothing twice; the same key for a different request answers `idempotency_conflict`.',
+          schema: 'JobStopped',
+          reason: true,
+        }),
+      },
       '/api/v1/openapi.json': {
         get: {
           tags: ['contract'],
@@ -216,6 +292,21 @@ export function openApiDocument(): Record<string, unknown> {
           required: ['jobId'],
           properties: {
             jobId: { type: 'string' },
+          },
+        },
+        JobResumed: {
+          type: 'object',
+          required: ['jobId'],
+          properties: {
+            jobId: { type: 'string', description: 'The id of the job the resume queued.' },
+          },
+        },
+        JobStopped: {
+          type: 'object',
+          required: ['jobId', 'stopped'],
+          properties: {
+            jobId: { type: 'string' },
+            stopped: { type: 'integer', minimum: 0, description: 'How many bridge stops were sent.' },
           },
         },
       },
