@@ -5437,34 +5437,6 @@ export class Jobs {
     })
   }
 
-  // One row per decided instant. A schedule deleted between the plan and this
-  // write leaves nothing to key the row on, so the audit line above is the whole
-  // record for that instant rather than an occurrence under a schedule that no
-  // longer exists.
-  private recordScheduledOccurrence(
-    repo: RepoRow,
-    plan: TickPlan,
-    state: 'dispatched' | 'skipped',
-    detail: { reason?: string; jobId?: string; dispatchedAt?: number; lagMs?: number },
-  ): { id: string } | undefined {
-    if (plan.dueAt === null) return undefined
-    const schedule = this.store.scheduleForRepo(repo.id)
-    if (schedule === undefined) return undefined
-    return this.store.recordScheduleOccurrence({
-      id: randomId('occ'),
-      scheduleId: schedule.id,
-      repoId: repo.id,
-      logicalTime: plan.dueAt,
-      timingRevision: schedule.timing_revision,
-      state,
-      reason: detail.reason ?? null,
-      missed: plan.missed,
-      jobId: detail.jobId ?? null,
-      dispatchedAt: detail.dispatchedAt ?? null,
-      lagMs: detail.lagMs ?? null,
-    }).row
-  }
-
   // #265: the preview-trial sweep runs on its own clock rather than inside the
   // job tick, which can be skipped while a dispatch is in flight. The first
   // scheduled run is one interval after boot; an operator who needs it now runs
