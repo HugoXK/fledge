@@ -282,3 +282,299 @@ test('#1853: the leading v is optional, and --dry-run writes nothing', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// --- #1856: `release` published only the names that carry a kind, then deleted
+// and counted every file in `changelog.d/`. `check` refused such a name, but
+// `release` never called it, so one run destroyed an entry it never printed and
+// reported it as folded. The assertions below are the card's three halves: never
+// published, never deleted, and the count naming what the section holds.
+const changelogCli = fileURLToPath(new URL('../scripts/changelog.mjs', import.meta.url))
+
+function releaseFixture(): string {
+  const dir = scratch()
+  writeFileSync(join(dir, 'package.json'), '{"name":"fledge","version":"0.6.2"}\n')
+  writeFileSync(join(dir, 'package-lock.json'), '{"name":"fledge","version":"0.6.2","packages":{"":{"version":"0.6.2"}}}\n')
+  writeFileSync(join(dir, 'docker-compose.yml'), 'services:\n  fledge:\n    image: fledge:0.6.2\n')
+  writeFileSync(join(dir, 'README.md'), '> **Status:** `v0.6.2` is the latest release (2026-12-05) at <https://example.invalid/>.\n')
+  writeFileSync(join(dir, 'README.zh.md'), '> **状态：** 最新发布是 `v0.6.2`（2026-12-05）：<https://example.invalid/>。\n')
+  writeFileSync(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n## [0.6.2] — 2026-12-05\n\n### Fixed\n\n- old\n')
+  mkdirSync(join(dir, 'changelog.d'))
+  writeFileSync(join(dir, 'changelog.d/1856.fixed.md'), 'Refuse a fragment name that names no kind.\n')
+  return dir
+}
+
+function treeSnapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const walk = (rel: string): void => {
+    for (const entry of readdirSync(rel === '' ? dir : join(dir, rel), { withFileTypes: true })) {
+      const next = rel === '' ? entry.name : `${rel}/${entry.name}`
+      if (entry.isDirectory()) walk(next)
+      else out[next] = readFileSync(join(dir, next), 'utf8')
+    }
+  }
+  walk('')
+  return out
+}
+
+function runChangelogCli(dir: string, args: string[]) {
+  return spawnSync(process.execPath, [changelogCli, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, TZ: 'UTC' } })
+}
+
+function withUnclassifiableFragment(dir: string): void {
+  writeFileSync(join(dir, 'changelog.d/foo.md'), 'An entry whose file name matches no kind.\n')
+}
+
+test('#1856: a fragment name that names no kind refuses the release and leaves the tree byte-identical', () => {
+  const dir = releaseFixture()
+  try {
+    withUnclassifiableFragment(dir)
+    const before = treeSnapshot(dir)
+    const run = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14'])
+    assert.notEqual(run.status, 0, 'a fragment the tool cannot classify must not release')
+    assert.equal(run.stdout, '', 'a refusal prints no section and no "released" line')
+    assert.match(run.stderr, /bad name: foo\.md \(expected <slug>\.<kind>\.md\)/)
+    const after = treeSnapshot(dir)
+    assert.deepEqual(after, before, 'the refusal must not write or delete a single byte')
+    assert.equal(after['changelog.d/foo.md'], 'An entry whose file name matches no kind.\n', 'the unclassified file survives')
+    assert.doesNotMatch(after['CHANGELOG.md'] ?? '', /## \[1\.0\.0\]/, 'the refused release wrote no section')
+    assert.doesNotMatch(after['CHANGELOG.md'] ?? '', /names no kind/, 'a file that names no kind is never published')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1856: check and release refuse the same file with the same message', () => {
+  const dir = releaseFixture()
+  try {
+    withUnclassifiableFragment(dir)
+    const line = 'bad name: foo.md (expected <slug>.<kind>.md)'
+    const check = runChangelogCli(dir, ['check'])
+    assert.equal(check.status, 1, 'check refuses the name today and must keep the same verdict')
+    assert.ok(check.stderr.includes(line), `check prints ${line}`)
+    const run = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14'])
+    assert.notEqual(run.status, 0, 'release refuses what check refuses')
+    assert.ok(run.stderr.includes(line), 'one rule, one message: release must not carry a second wording')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1856: the printed count is the number of entries the section holds', () => {
+  const dir = releaseFixture()
+  try {
+    writeFileSync(join(dir, 'changelog.d/1900.added.md'), 'An added entry.\n')
+    const run = runChangelogCli(dir, ['release', '0.8.0', '--date', '2026-12-14'])
+    assert.equal(run.status, 0, run.stderr)
+    const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8')
+    const start = changelog.indexOf('## [0.8.0]')
+    assert.ok(start >= 0, 'the release wrote its section')
+    const section = changelog.slice(start).split('\n## [')[0] ?? ''
+    const written = section.split('\n').filter((line) => line.startsWith('- ')).length
+    const printed = /released 0\.8\.0 \((\d+) fragments\)/.exec(run.stdout)
+    assert.ok(printed !== null, `the release names its count: ${run.stdout}`)
+    assert.equal(Number(printed[1]), written, 'the count names the entries actually written, not the directory listing')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// --- #1857: `--dry-run` printed `next` and returned before `planBump`, so a
+// tree the release refuses read green in the one mode a release is rehearsed in.
+// `#1799` put every refusal ahead of the writes; the rehearsal was never wired
+// to that plan, so it answered "the section renders" instead of "this tree can
+// be released".
+function versionlessTree(): string {
+  const dir = scratch()
+  writeFileSync(join(dir, 'package.json'), '{"name":"repro"}\n')
+  writeFileSync(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n')
+  mkdirSync(join(dir, 'changelog.d'))
+  writeFileSync(join(dir, 'changelog.d/1234.fixed.md'), 'A fixed entry.\n')
+  return dir
+}
+
+test('#1857: --dry-run rehearses the refusal the release makes, byte for byte', () => {
+  const dir = versionlessTree()
+  try {
+    const before = treeSnapshot(dir)
+    const dry = runChangelogCli(dir, ['release', '2.0.0', '--date', '2026-12-14', '--dry-run'])
+    const real = runChangelogCli(dir, ['release', '2.0.0', '--date', '2026-12-14'])
+    assert.match(real.stderr, /package\.json has no version like "1\.2\.3" \(it reads ""\); nothing was written/)
+    assert.notEqual(dry.status, 0, 'a dry run over a tree the release refuses must not exit 0')
+    assert.equal(dry.status, real.status, 'the rehearsal exits with the release code')
+    assert.equal(dry.stderr, real.stderr, 'the rehearsal prints the release message')
+    assert.equal(dry.stdout, '', 'a refused rehearsal reaches no console.log(next) line')
+    assert.deepEqual(treeSnapshot(dir), before, 'neither run touches the tree')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1857: a dry run that would succeed prints exactly the changelog the release writes', () => {
+  const dir = releaseFixture()
+  try {
+    const before = treeSnapshot(dir)
+    const dry = runChangelogCli(dir, ['release', '0.8.0', '--date', '2026-12-14', '--dry-run'])
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.deepEqual(treeSnapshot(dir), before, '--dry-run writes nothing')
+    const real = runChangelogCli(dir, ['release', '0.8.0', '--date', '2026-12-14'])
+    assert.equal(real.status, 0, real.stderr)
+    // `console.log` adds the line ending the file itself does not carry, so the
+    // comparison drops exactly one of them rather than trimming both sides.
+    assert.equal(readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'), dry.stdout.replace(/\n$/, ''), 'the rehearsal printed the file the release wrote')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// The two cards meet here: a bad name must be refused by the rehearsal with the
+// same code and the same message as by the release, or the operator's pre-flight
+// reads green at once for a file the release would destroy (#1856) and for a
+// release that cannot run (#1857).
+test('#1856+#1857: a fragment name that names no kind refuses the release and its rehearsal alike', () => {
+  const dir = releaseFixture()
+  try {
+    withUnclassifiableFragment(dir)
+    const before = treeSnapshot(dir)
+    const real = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14'])
+    const dry = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14', '--dry-run'])
+    assert.notEqual(real.status, 0, 'the release refuses a name that names no kind')
+    assert.equal(dry.status, real.status, 'the rehearsal refuses it with the same code')
+    assert.equal(dry.stderr, real.stderr, 'and with the same message')
+    assert.equal(dry.stdout, '', 'no section is printed for a tree that cannot be released')
+    assert.deepEqual(treeSnapshot(dir), before, 'neither run touches the tree')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// --- #1858: `preview` rendered only the kinds it knew, so a fragment whose name
+// named no kind vanished from the author's last read before a release while the
+// release deleted it. The preview answers "what will the release publish", so a
+// name it cannot classify is named on stderr and the command fails.
+function kindBlocks(text: string): Array<{ heading: string; entries: string[] }> {
+  const blocks: Array<{ heading: string; entries: string[] }> = []
+  let current: { heading: string; entries: string[] } | null = null
+  for (const line of text.split('\n')) {
+    if (line.startsWith('### ')) {
+      current = { heading: line, entries: [] }
+      blocks.push(current)
+    } else if (line.startsWith('- ') && current !== null) {
+      current.entries.push(line)
+    }
+  }
+  return blocks
+}
+
+test('#1858: preview refuses the tree check refuses, with the same message and no section', () => {
+  const dir = releaseFixture()
+  try {
+    withUnclassifiableFragment(dir)
+    const line = 'bad name: foo.md (expected <slug>.<kind>.md)'
+    const preview = runChangelogCli(dir, ['preview'])
+    const check = runChangelogCli(dir, ['check'])
+    assert.notEqual(preview.status, 0, 'a preview that hides a dropped change must not exit 0')
+    assert.equal(preview.status, 1, 'the refusal is check\'s own exit code')
+    assert.equal(preview.stderr.trim(), line, 'one message shape: the sentence check prints')
+    assert.equal(preview.stdout, '', 'a refused preview prints no "### <Kind>" heading and no entry')
+    assert.equal(check.status, 1, 'check refuses the same tree')
+    assert.ok(check.stderr.includes(line), 'and check keeps printing that sentence')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1858: a clean preview prints exactly the kind blocks the release writes', () => {
+  const dir = releaseFixture()
+  try {
+    const preview = runChangelogCli(dir, ['preview'])
+    assert.equal(preview.status, 0, preview.stderr)
+    const previewed = kindBlocks(preview.stdout)
+    assert.ok(previewed.length > 0, `the preview renders the valid fragment: ${preview.stdout}`)
+    assert.equal(previewed.length, 1, 'sections with no entries are not headings')
+    const real = runChangelogCli(dir, ['release', '0.8.0', '--date', '2026-12-14'])
+    assert.equal(real.status, 0, real.stderr)
+    const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8')
+    const start = changelog.indexOf('## [0.8.0]')
+    assert.ok(start >= 0, 'the release wrote its section')
+    const written = kindBlocks(changelog.slice(start).split('\n## [')[0] ?? '')
+    assert.deepEqual(previewed, written, 'the preview printed the blocks the release wrote')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// --- #1859: `release` inserted `## [<version>]` without asking whether the
+// changelog already carried it, so a retry of the version #1799 deliberately kept
+// retryable wrote a second section for one version and `version.mjs check` read
+// only the newest, so no gate noticed.
+function duplicateVersionTree(rows: string[]): string {
+  const dir = scratch()
+  writeFileSync(join(dir, 'package.json'), '{"name":"fledge","version":"1.0.0"}\n')
+  writeFileSync(join(dir, 'CHANGELOG.md'), `# Changelog\n\n## [Unreleased]\n\n${rows.join('\n\n')}\n`)
+  mkdirSync(join(dir, 'changelog.d'))
+  writeFileSync(join(dir, 'changelog.d/2000.fixed.md'), 'A fixed entry for one version.\n')
+  return dir
+}
+
+test('#1859: a version the changelog already carries refuses the release and leaves the tree byte-identical', () => {
+  const dir = duplicateVersionTree(['## [1.0.0] — 2026-12-01\n\n### Fixed\n\n- shipped already'])
+  try {
+    const before = treeSnapshot(dir)
+    const run = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14'])
+    assert.notEqual(run.status, 0, 'a second section for one version must not release')
+    assert.equal(run.stdout, '', 'a refusal prints no "released" line')
+    assert.match(run.stderr, /CHANGELOG\.md already has a section for 1\.0\.0/)
+    assert.match(run.stderr, /nothing was written/)
+    const after = treeSnapshot(dir)
+    assert.deepEqual(after, before, 'the refusal writes and deletes nothing')
+    const headings = (after['CHANGELOG.md'] ?? '').split('\n').filter((line) => line.startsWith('## [1.0.0]'))
+    assert.equal(headings.length, 1, 'the changelog still carries exactly one section for the version')
+    assert.equal(after['changelog.d/2000.fixed.md'], 'A fixed entry for one version.\n', 'the fragment survives for a retry at a new version')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1859: only the exact heading matches, so a pre-release or a look-alike version still releases', () => {
+  const cases: Array<{ label: string; rows: string[]; releases: boolean }> = [
+    { label: 'the version is already there', rows: ['## [1.0.0] — 2026-12-01\n\n### Fixed\n\n- shipped'], releases: false },
+    { label: 'only a pre-release of it is there', rows: ['## [1.0.0-rc.1] — 2026-12-01\n\n### Fixed\n\n- rc'], releases: true },
+    { label: 'a look-alike heading is not this version', rows: ['## [1x0x0] — 2026-12-01\n\n### Fixed\n\n- typo'], releases: true },
+    { label: 'no released section at all', rows: [], releases: true },
+  ]
+  for (const testCase of cases) {
+    const dir = duplicateVersionTree(testCase.rows)
+    try {
+      const before = treeSnapshot(dir)
+      const run = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14'])
+      if (testCase.releases) {
+        assert.equal(run.status, 0, `${testCase.label}: ${run.stderr}`)
+        assert.match(run.stdout, /released 1\.0\.0 \(1 fragments\)/, testCase.label)
+        const changelog = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8')
+        const headings = changelog.split('\n').filter((line) => line.startsWith('## [1.0.0]'))
+        assert.equal(headings.length, 1, `${testCase.label}: a new version writes one section`)
+      } else {
+        assert.notEqual(run.status, 0, `${testCase.label}: the release must refuse`)
+        assert.deepEqual(treeSnapshot(dir), before, `${testCase.label}: nothing is written`)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('#1859: --dry-run refuses the duplicate heading with the release\'s own code and message', () => {
+  const dir = duplicateVersionTree(['## [1.0.0] — 2026-12-01\n\n### Fixed\n\n- shipped already'])
+  try {
+    const before = treeSnapshot(dir)
+    const dry = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14', '--dry-run'])
+    const real = runChangelogCli(dir, ['release', '1.0.0', '--date', '2026-12-14'])
+    assert.notEqual(dry.status, 0, 'the rehearsal must not read green for a refused release')
+    assert.equal(dry.status, real.status, 'the rehearsal exits with the release code')
+    assert.equal(dry.stderr, real.stderr, 'and prints the release message')
+    assert.equal(dry.stdout, '', 'the refusal happens before the section is printed')
+    assert.deepEqual(treeSnapshot(dir), before, 'neither run touches the tree')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

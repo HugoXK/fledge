@@ -88,13 +88,24 @@ interface Fixture {
   output: string
 }
 
-function fixture(options: { fragments?: Record<string, string>; changelogIsFile?: boolean; missingDir?: boolean } = {}): Fixture {
+function fixture(options: { fragments?: Record<string, string>; changelogIsFile?: boolean; missingDir?: boolean; freshChangelog?: boolean } = {}): Fixture {
   const dir = mkdtempSync(join(tmpdir(), 'stranded-fragments-'))
   for (const file of SCRIPTS) {
     mkdirSync(join(dir, dirname(file)), { recursive: true })
     copyFileSync(file, join(dir, file))
   }
-  writeFileSync(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n' + NOTES_BEFORE)
+  // #1857: `--dry-run` rehearses the release, so it runs `planBump` too, and a
+  // tree with no `package.json` is one the release refuses. The fixture names the
+  // version the dry runs below release, so the plan is the `previous === version`
+  // no-op and the READMEs, lock and compose file are never read.
+  writeFileSync(join(dir, 'package.json'), '{"name":"fledge","version":"0.9.9"}\n')
+  // #1859: a release for a version the changelog already carries is refused, so a
+  // test that only needs the assembled section asks for a changelog without the
+  // released heading it is about to write.
+  writeFileSync(
+    join(dir, 'CHANGELOG.md'),
+    options.freshChangelog === true ? '# Changelog\n\n## [Unreleased]\n' : '# Changelog\n\n## [Unreleased]\n\n' + NOTES_BEFORE,
+  )
   if (options.missingDir === true) {
     // A tag cut before `changelog.d` existed: the directory is absent, which is
     // a tag that predates fragments rather than a read that failed.
@@ -286,7 +297,7 @@ test('a fragment body cannot forge the chain through the ordinary assembly path,
     ['PS', '\u2029'],
   ]
   for (const [label, separator] of separators) {
-    const tree = fixture({ fragments: { '999.fixed.md': forgedBody(separator) } })
+    const tree = fixture({ fragments: { '999.fixed.md': forgedBody(separator) }, freshChangelog: true })
     const released = runChangelog(tree.dir, ['release', '0.9.9', '--date', '2026-11-21', '--dry-run'])
     assert.equal(released.status, 0, `${label}: ${released.stderr}`)
     writeFileSync(join(tree.dir, 'CHANGELOG.md'), released.stdout)
@@ -504,7 +515,7 @@ test('a re-run of one tag posts no second line on #80', () => {
 // release deletes the fragments afterwards, so the mangled text is the only copy.
 test('#1808: a release publishes "$&" and "$$" in a fragment body literally', () => {
   const body = 'The quota page now prints the matched text as $& and the literal dollar as $$ in one sentence.'
-  const tree = fixture({ fragments: { '999.fixed.md': body } })
+  const tree = fixture({ fragments: { '999.fixed.md': body }, freshChangelog: true })
   const released = runChangelog(tree.dir, ['release', '0.9.9', '--date', '2026-12-10', '--dry-run'])
   assert.equal(released.status, 0, released.stderr)
   assert.ok(released.stdout.includes(`- ${body}`), released.stdout)
