@@ -111,6 +111,35 @@ function refused(options: ReleaseDispatchOptions, status: number, path: string):
   return new Error(`GitHub 403 on ${path}: RELEASE_DISPATCH_TOKEN needs ${readScopeFor(path)} on ${options.repo}.`)
 }
 
+function invalidPayload(path: string, field: string, expected: string): Error {
+  return new Error(`GitHub payload at ${path} has invalid field "${field}": expected ${expected}`)
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function objectAt(value: unknown, path: string, field: string): Record<string, unknown> {
+  if (!isObjectRecord(value)) throw invalidPayload(path, field, 'an object')
+  return value
+}
+
+function stringAt(value: unknown, path: string, field: string, nonEmpty = false): string {
+  if (typeof value !== 'string' || (nonEmpty && value === '')) {
+    throw invalidPayload(path, field, nonEmpty ? 'a non-empty string' : 'a string')
+  }
+  return value
+}
+
+function arrayAt(value: unknown, path: string, field: string): unknown[] {
+  if (!Array.isArray(value)) throw invalidPayload(path, field, 'an array')
+  return value
+}
+
+function objectArrayAt(value: unknown, path: string, field: string, itemField: string): Array<Record<string, unknown>> {
+  return arrayAt(value, path, field).map((item, index) => objectAt(item, path, `${itemField}[${index}]`))
+}
+
 async function json<T>(options: ReleaseDispatchOptions, path: string): Promise<T> {
   const response = await api(options, path)
   if (!response.ok) throw refused(options, response.status, path)
@@ -135,10 +164,13 @@ const MAX_PULL_PAGES = 3
 async function mergedPulls(options: ReleaseDispatchOptions, repo: string): Promise<ReleasePlanPr[]> {
   const out: ReleasePlanPr[] = []
   for (let page = 1; page <= MAX_PULL_PAGES; page += 1) {
-    const batch = await json<Array<{ number?: number; title?: string; labels?: Array<{ name?: string }>; merged_at?: string | null }>>(
-      options,
-      `/repos/${repo}/pulls?state=closed&per_page=${String(PULL_PAGE_SIZE)}&sort=updated&direction=desc&page=${String(page)}`,
-    )
+    const path = `/repos/${repo}/pulls?state=closed&per_page=${String(PULL_PAGE_SIZE)}&sort=updated&direction=desc&page=${String(page)}`
+    const batch = objectArrayAt(
+      await json<unknown>(options, path),
+      path,
+      'response',
+      'pulls',
+    ) as Array<{ number?: number; title?: string; labels?: Array<{ name?: string }>; merged_at?: string | null }>
     for (const pr of batch) {
       if (typeof pr.merged_at !== 'string' || pr.merged_at === '') continue
       out.push({
@@ -166,17 +198,28 @@ function decodePackage(content: { content?: string; encoding?: string }): string
 export async function previewRelease(options: ReleaseDispatchOptions): Promise<ReleaseDispatchPreview> {
   assertDispatchSettings(options)
   const repo = options.repo
-  const main = await json<{ sha: string; commit: { committer: { date: string } } }>(options, `/repos/${repo}/commits/main`)
-  const mainSha = main.sha
-  const mainDate = main.commit.committer.date
-  const tagsRaw = await json<Array<{ ref?: string }>>(options, `/repos/${repo}/git/matching-refs/tags/v`)
-  const tags = tagsRaw.map((entry) => String(entry.ref ?? '').replace(/^refs\/tags\//, '')).filter((tag) => VERSION.test(tag))
+  const mainPath = `/repos/${repo}/commits/main`
+  const main = objectAt(await json<unknown>(options, mainPath), mainPath, 'response')
+  const mainSha = stringAt(main.sha, mainPath, 'sha', true)
+  const mainCommit = objectAt(main.commit, mainPath, 'commit')
+  const mainCommitter = objectAt(mainCommit.committer, mainPath, 'commit.committer')
+  const mainDate = stringAt(mainCommitter.date, mainPath, 'commit.committer.date')
+  const tagsPath = `/repos/${repo}/git/matching-refs/tags/v`
+  const tagsRaw = objectArrayAt(await json<unknown>(options, tagsPath), tagsPath, 'response', 'refs') as Array<{ ref?: unknown }>
+  const tags = tagsRaw
+    .map((entry, index) => stringAt(entry.ref, tagsPath, `refs[${index}].ref`).replace(/^refs\/tags\//, ''))
+    .filter((tag) => VERSION.test(tag))
   const latestTag = latestTagOf(tags)
-  const latest = latestTag === ''
-    ? null
-    : await json<{ sha?: string; commit: { committer: { date: string } } }>(options, `/repos/${repo}/commits/${encodeURIComponent(latestTag)}`)
-  const latestTagSha = latest === null ? '' : String(latest.sha ?? '')
-  const latestTagCommittedAt = latest?.commit.committer.date ?? ''
+  let latestTagSha = ''
+  let latestTagCommittedAt = ''
+  if (latestTag !== '') {
+    const latestPath = `/repos/${repo}/commits/${encodeURIComponent(latestTag)}`
+    const latest = objectAt(await json<unknown>(options, latestPath), latestPath, 'response')
+    latestTagSha = stringAt(latest.sha, latestPath, 'sha', true)
+    const latestCommit = objectAt(latest.commit, latestPath, 'commit')
+    const latestCommitter = objectAt(latestCommit.committer, latestPath, 'commit.committer')
+    latestTagCommittedAt = stringAt(latestCommitter.date, latestPath, 'commit.committer.date')
+  }
   const isRelease = latestTag === ''
   const pkg = await json<{ content?: string; encoding?: string }>(options, `/repos/${repo}/contents/package.json?ref=${encodeURIComponent(mainSha)}`)
   const packageVersion = decodePackage(pkg)
@@ -184,12 +227,18 @@ export async function previewRelease(options: ReleaseDispatchOptions): Promise<R
   const fragments = Array.isArray(fragmentsRaw)
     ? fragmentsRaw.filter((entry) => entry.type === 'file' && String(entry.name ?? '').endsWith('.md') && String(entry.name ?? '').toLowerCase() !== 'readme.md').length
     : 0
-  const checks = await json<{ check_runs?: Array<{ id?: number; name?: string; conclusion?: string | null; status?: string }> }>(options, `/repos/${repo}/commits/${encodeURIComponent(mainSha)}/check-runs?per_page=100&check_name=ci-ok`)
-  const ciRuns = (checks.check_runs ?? []).filter((run) => run.name === 'ci-ok')
+  const checksPath = `/repos/${repo}/commits/${encodeURIComponent(mainSha)}/check-runs?per_page=100&check_name=ci-ok`
+  const checks = objectAt(await json<unknown>(options, checksPath), checksPath, 'response')
+  const rawCiRuns = checks.check_runs
+  const checkRuns = (rawCiRuns === undefined || rawCiRuns === null
+    ? []
+    : arrayAt(rawCiRuns, checksPath, 'check_runs').map((run, index) => objectAt(run, checksPath, `check_runs[${index}]`))) as Array<{ id?: number; name?: string; conclusion?: string | null; status?: string }>
+  const ciRuns = checkRuns.filter((run) => run.name === 'ci-ok')
   const ciOk = ciRuns.length === 0
     ? 'missing'
     : String(ciRuns.reduce((best, run) => (Number(run.id ?? 0) >= Number(best.id ?? 0) ? run : best)).conclusion ?? 'missing')
-  const pulls = await json<Array<{ number?: number; title?: string; html_url?: string; head?: { sha?: string; ref?: string } }>>(options, `/repos/${repo}/pulls?state=open&per_page=100`)
+  const pullsPath = `/repos/${repo}/pulls?state=open&per_page=100`
+  const pulls = objectArrayAt(await json<unknown>(options, pullsPath), pullsPath, 'response', 'pulls') as Array<{ number?: number; title?: string; html_url?: string; head?: { sha?: string; ref?: string } }>
   const openReleasePr = pulls.find((pr) => String(pr.title ?? '').startsWith('release: v') || String(pr.head?.ref ?? '').startsWith('release/v'))
   // The rule is `planRelease`, the function the nightly workflow calls: a feature
   // is a merged pull request whose title is `feat:`/`feature:` or which carries
